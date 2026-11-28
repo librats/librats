@@ -367,6 +367,12 @@ uint8_t* put_stream_header(uint8_t* out, uint64_t stream, uint64_t offset, size_
 /// whole message is written without its size and offset.
 size_t   live_header_size(uint64_t id, uint64_t lifetime, uint64_t size, uint64_t offset,
                           size_t len) noexcept;
+/// The same header in its piece form, which names the size and offset whatever
+/// `len` is — the most a LIVE header for this message at this offset can take with
+/// `len` bytes or fewer. What a message has to be measured by before it is cut,
+/// since cutting is what turns a whole message into a piece.
+size_t   live_piece_header_size(uint64_t id, uint64_t lifetime, uint64_t size, uint64_t offset,
+                                size_t len) noexcept;
 uint8_t* put_live_header(uint8_t* out, uint64_t id, uint64_t lifetime, uint64_t size,
                          uint64_t offset, size_t len) noexcept;
 

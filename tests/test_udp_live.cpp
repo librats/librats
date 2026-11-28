@@ -769,6 +769,29 @@ TEST(UdpLiveTest, ArriveWholeWhateverTheirSize) {
     EXPECT_EQ(st.live_expired, 0u);
 }
 
+// A message a little too big to go whole into the packet it starts is cut, and
+// the cut grows its header (a piece names its size and offset, a whole message
+// does not). Every size around one packet's room must still leave a datagram
+// the path can carry, and arrive whole.
+TEST(UdpLiveTest, AMessageCutToFitItsPacketStaysInsideIt) {
+    Pair p(false);
+    ASSERT_TRUE(p.connect());
+    size_t largest = 0;
+    p.net.hook = [&](Bytes& d, const Address&, const Address&) {
+        largest = (std::max)(largest, d.size());
+        return false;
+    };
+    std::vector<std::string> sent;
+    for (size_t size = 1000; size <= udp::kMaxDatagram; ++size) {
+        sent.emplace_back(size, static_cast<char>('a' + size % 26));
+        send_live(p, sent.back(), 5s);
+        ASSERT_TRUE(p.run_until([&] { return p.b.messages.size() == sent.size(); }))
+            << "a message of " << size << " bytes did not arrive";
+        ASSERT_LE(largest, udp::kMaxDatagram) << "a message of " << size << " bytes overran its packet";
+    }
+    for (const std::string& s : sent) EXPECT_EQ(count(p.b.messages, s), 1u);
+}
+
 // What a node relaying a message on gives the next hop: the time it has left
 // of what its sender gave it, not its lifetime afresh.
 TEST(UdpLiveTest, ArriveWithTheDeadlineTheirSenderGaveThem) {

@@ -1332,12 +1332,17 @@ uint8_t* UdpConnection::write_live(uint8_t* p, uint8_t* end, Clock::time_point n
             if (!first && (piece.symbol || (piece.offset == 0 && piece.len == piece.size &&
                                             piece.size <= kMaxUnsplitLive)))
                 return p;
-            // Cut to fit: as a piece the header may grow (it names the size and
-            // offset), and with a shorter length it can only shrink again.
-            hdr = live_header_size(piece.id, lifetime, piece.size, piece.offset, (std::min)(len, room));
+            // Cut to fit, measured as the piece the cut makes of it: a whole message
+            // has no size or offset in its header, and a cut one has both, so the
+            // header grows here even as the length shrinks. Measured by what was
+            // there before the cut, a message just too big to go whole was cut by
+            // the short header and written with the long one, past `end`. With a
+            // shorter length the piece header can only shrink again, so the cut
+            // fits the packet.
+            hdr = live_piece_header_size(piece.id, lifetime, piece.size, piece.offset,
+                                         (std::min)(len, room));
             if (hdr >= room) return p;
             len = room - hdr;
-            hdr = live_header_size(piece.id, lifetime, piece.size, piece.offset, len);
         }
 
         p = put_live_header(p, piece.id, lifetime, piece.size, piece.offset, len);

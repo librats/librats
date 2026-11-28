@@ -372,8 +372,14 @@ uint8_t* put_stream_header(uint8_t* out, uint64_t stream, uint64_t offset, size_
 size_t live_header_size(uint64_t id, uint64_t lifetime, uint64_t size, uint64_t offset,
                         size_t len) noexcept {
     const bool piece = offset != 0 || len != size;
-    return 1 + varint_size(id) + varint_size(lifetime) +
-           (piece ? varint_size(size) + varint_size(offset) : 0) + varint_size(len);
+    return piece ? live_piece_header_size(id, lifetime, size, offset, len)
+                 : 1 + varint_size(id) + varint_size(lifetime) + varint_size(len);
+}
+
+size_t live_piece_header_size(uint64_t id, uint64_t lifetime, uint64_t size, uint64_t offset,
+                              size_t len) noexcept {
+    return 1 + varint_size(id) + varint_size(lifetime) + varint_size(size) + varint_size(offset) +
+           varint_size(len);
 }
 
 uint8_t* put_live_header(uint8_t* out, uint64_t id, uint64_t lifetime, uint64_t size,
