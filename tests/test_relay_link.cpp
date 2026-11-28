@@ -7,6 +7,7 @@
 #include "librats/transport/relay_link.h"
 
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -400,6 +401,33 @@ public:
     /// reactor (its Link dies there), the only thread that touches that End.
     void circuit_released(uint32_t id) override { own(id).circuit.reset(); }
 
+    /// Hold back what is bound for the right end, to hand it over in one go: what
+    /// a poller does when the peer's last bytes and its FIN land together.
+    void hold_right() {
+        std::lock_guard<std::mutex> lock(held_mutex_);
+        holding_right_ = true;
+    }
+    size_t held() const {
+        std::lock_guard<std::mutex> lock(held_mutex_);
+        return held_.size();
+    }
+    /// Apply everything held to the right end in one task, and wake its connection
+    /// once with every event that produced plus `extra`.
+    void release_right(uint32_t extra) {
+        std::vector<std::function<uint32_t(End&)>> held;
+        {
+            std::lock_guard<std::mutex> lock(held_mutex_);
+            holding_right_ = false;
+            held.swap(held_);
+        }
+        right.reactor->post([this, held = std::move(held), extra] {
+            if (!right.circuit) return;
+            uint32_t events = extra;
+            for (const auto& fn : held) events |= fn(right);
+            right.reactor->wake(right.conn, events);
+        });
+    }
+
 private:
     End& own(uint32_t id) { return id == kLeftId ? left : right; }
     End& other(uint32_t id) { return id == kLeftId ? right : left; }
@@ -410,11 +438,22 @@ private:
     void deliver(uint32_t id, F fn) {
         End& dst = other(id);
         if (!dst.reactor) return;
+        if (&dst == &right) {
+            std::lock_guard<std::mutex> lock(held_mutex_);
+            if (holding_right_) {
+                held_.emplace_back(std::move(fn));
+                return;
+            }
+        }
         dst.reactor->post([&dst, fn = std::move(fn)] {
             if (!dst.circuit) return;   // that end's link is gone (circuit_released)
             dst.reactor->wake(dst.conn, fn(dst));
         });
     }
+
+    mutable std::mutex                          held_mutex_;
+    bool                                        holding_right_ = false;
+    std::vector<std::function<uint32_t(End&)>>  held_;
 };
 
 /// Records what a connection did, and answers one frame with another.
@@ -545,6 +584,66 @@ TEST(CircuitPlumbingTest, AFullNoiseHandshakeRunsOverARelayedStream) {
     left_reactor.close(relay->left.conn, CloseReason::LocalClose);
     ASSERT_TRUE(wait_for([&] { return right_delegate.closed() == 1; }))
         << "the far end was never told the circuit ended";
+    EXPECT_EQ(right_delegate.close_reason(), CloseReason::PeerClosed);
+
+    left_reactor.stop();
+    right_reactor.stop();
+}
+
+// The peer's last message and its FIN reported in one wake-up, with a hang-up
+// beside the readable event — what kqueue gives for a socket whose FIN rode in
+// with the data (EV_EOF on the read filter). The message is still the
+// application's, and the close is still a clean one: the reactor reads before it
+// acts on the hang-up.
+TEST(CircuitPlumbingTest, TheLastMessageBeforeAHangUpIsDelivered) {
+    auto relay = std::make_shared<LoopbackRelay>();
+
+    const Identity left_identity  = Identity::generate();
+    const Identity right_identity = Identity::generate();
+    NoiseSecurity  left_security(left_identity, "librats/test");
+    NoiseSecurity  right_security(right_identity, "librats/test");
+
+    RecordingDelegate left_delegate, right_delegate;
+    Reactor left_reactor(0, left_delegate, left_security);
+    Reactor right_reactor(1, right_delegate, right_security);
+    left_reactor.start();
+    right_reactor.start();
+
+    relay->left.reactor = &left_reactor;
+    relay->left.circuit = Circuit::opening(LoopbackRelay::kLeftId, relay);
+    relay->left.conn    = left_reactor.reserve_conn_id();
+    left_reactor.adopt_link(relay->left.conn, std::make_unique<RelayLink>(relay->left.circuit),
+                            ConnRole::Outbound, /*connected=*/false);
+    relay->right.reactor = &right_reactor;
+    relay->right.circuit = Circuit::accepted(LoopbackRelay::kRightId, relay,
+                                             relay->left.circuit->recv_window());
+    relay->right.conn    = right_reactor.reserve_conn_id();
+    right_reactor.adopt_link(relay->right.conn, std::make_unique<RelayLink>(relay->right.circuit),
+                             ConnRole::Inbound, /*connected=*/true);
+    const uint32_t peer_window = relay->right.circuit->recv_window();
+    left_reactor.post([&] {
+        left_reactor.wake(relay->left.conn, relay->left.circuit->on_accept(peer_window));
+    });
+    ASSERT_TRUE(wait_for([&] {
+        return left_delegate.established() == 1 && right_delegate.established() == 1;
+    }));
+
+    // The last message and the close, held back on their way to the right end...
+    relay->hold_right();
+    const std::string last = "the last word";
+    left_reactor.post([&] {
+        if (auto* c = left_reactor.find(relay->left.conn))
+            c->send(FrameHeader{MessageType::App, 0, 42}, ByteView(last));
+    });
+    left_reactor.post([&] { left_reactor.close(relay->left.conn, CloseReason::LocalClose); });
+    ASSERT_TRUE(wait_for([&] { return left_delegate.closed() == 1 && relay->held() == 2; }))
+        << "the message and the close never left the left end";
+
+    // ...then reported together, with the hang-up a poller adds to them.
+    relay->release_right(PollHup);
+    ASSERT_TRUE(wait_for([&] { return right_delegate.closed() == 1; }));
+    ASSERT_EQ(right_delegate.received().size(), 1u) << "the message that came before the FIN was lost";
+    EXPECT_EQ(Bytes(last.begin(), last.end()), right_delegate.received().front());
     EXPECT_EQ(right_delegate.close_reason(), CloseReason::PeerClosed);
 
     left_reactor.stop();

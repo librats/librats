@@ -40,8 +40,9 @@ enum PollFlags : uint32_t {
     PollNone = 0,
     PollIn   = 1 << 0,  ///< Socket is readable (data available or connection accepted)
     PollOut  = 1 << 1,  ///< Socket is writable (can send or connect completed)
-    PollErr  = 1 << 2,  ///< Error condition on socket
-    PollHup  = 1 << 3,  ///< Hang up / peer disconnected
+    PollErr  = 1 << 2,  ///< Error condition on socket. May come with PollIn: read first
+    PollHup  = 1 << 3,  ///< Hang up / peer disconnected. May come with PollIn and data still
+                        ///< buffered (kqueue's EV_EOF fires on the FIN): read first
 };
 
 inline uint32_t operator|(PollFlags a, PollFlags b) {

@@ -481,13 +481,18 @@ void Reactor::dispatch_events(ConnId id, uint32_t events) {
     // prevent. The map is empty on every turn that closes nothing, nearly all of them.
     if (!pending_close_.empty() && pending_close_.count(id)) return;
 
+    // Read first, and only then act on a hang-up or an error. Either can be
+    // reported with the peer's last bytes still waiting: kqueue raises EV_EOF the
+    // moment the FIN arrives, buffered data or not, and epoll raises EPOLLHUP /
+    // EPOLLERR beside EPOLLIN for data followed by a reset. Those bytes are owed to
+    // the application, and reading is also what tells a clean end from a broken
+    // one — the read itself meets the FIN (PeerClosed) or the reset (its error).
+    // on_error() is left for what the read did not settle: an error with nothing
+    // to read, or a hang-up on a connection that is still not done.
     bool keep = true;
-    if (events & (PollErr | PollHup)) {
-        keep = conn->on_error();
-    } else {
-        if (keep && (events & PollIn))  keep = conn->on_readable();
-        if (keep && (events & PollOut)) keep = conn->on_writable();
-    }
+    if (events & PollIn)                          keep = conn->on_readable();
+    if (keep && (events & (PollErr | PollHup)))   keep = conn->on_error();
+    if (keep && (events & PollOut))               keep = conn->on_writable();
 
     if (!keep) mark_for_close(id, conn->close_reason());
 }
