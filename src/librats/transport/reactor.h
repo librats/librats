@@ -262,11 +262,9 @@ private:
     void shutdown_connections();
 
     static constexpr int kMaxEvents = 256;
-    // Idle poll cap. Kept short as a stopgap for an IOCP quirk: connecting
-    // sockets live in WSAPoll-fallback mode and are only re-checked once per
-    // wait() iteration, so connect-completion latency is bounded by this value.
-    // Negligible idle cost; on epoll/kqueue the loop still wakes on real events,
-    // so this only caps idle latency.
+    // Idle poll cap: the longest the loop sleeps with no timer due. Every backend
+    // wakes on real events, so this only bounds how stale a missed wake-up can get
+    // (a node whose wakeup socket could not be opened relies on it entirely).
     static constexpr int kMaxPollMs = 50;
     /// Passes flush_dirty() makes over the connections booked for a write. More than
     /// one because a write can book another connection's write — see flush_dirty().

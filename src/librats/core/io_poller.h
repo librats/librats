@@ -7,7 +7,7 @@
  * Provides a unified interface over platform-specific I/O multiplexers:
  * - Linux:       epoll   (O(1) per event, scales to millions of fds)
  * - macOS/BSD:   kqueue  (O(1) per event, scales to millions of fds)
- * - Windows:     IOCP    (true async completion ports, O(1) per event)
+ * - Windows:     IOCP    (AFD poll requests completing on a port, O(1) per event)
  * 
  * Usage:
  *   auto poller = IOPoller::create();
@@ -71,8 +71,9 @@ struct PollResult {
  * Thread-safety:
  * - add/modify/remove: Safe to call from any thread. epoll_ctl is thread-safe on
  *   its own; the backends that keep a registration table of their own (kqueue,
- *   IOCP, poll) guard it with a mutex that wait() never takes, so a control call
- *   cannot stall the event loop.
+ *   IOCP, poll) guard it with a mutex that wait() holds only around its own
+ *   bookkeeping, never across the blocking wait, so a control call cannot stall
+ *   the event loop.
  * - wait: Should be called from a single I/O thread.
  * - add/modify/remove can be called concurrently with wait().
  */

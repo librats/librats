@@ -197,19 +197,18 @@ the caller comes back to an empty socket. That was the measured state of this co
 doubled wakeups *and* reads across the whole receive path.
 
 The two `recovery` rows must stay **equal**. On Windows an ICMP Port Unreachable
-for an earlier send is delivered to the next receive as an error, the arm that
-follows fails with it, and the poller hands the socket to its WSAPoll fallback so
-that it cannot be left holding nothing — correct, but a hop slower (measured at
-1.4x per datagram), and nothing else would ever move it back: `modify()` is the
-only other promotion path and the reactor never calls it on the mux socket. A gap
-between those rows means one transient ICMP packet now pins the busiest socket in
-the process to the slow path for the rest of its life.
+for an earlier send is delivered to the next receive as an error. The
+overlapped-receive backend that came before AFD polling failed its next arm on
+that error and moved the socket to a WSAPoll fallback — correct, but 1.4x slower
+per datagram, and nothing ever moved it back. The AFD backend has no fallback to
+fall into; a gap between those rows would mean one transient ICMP packet slows the
+busiest socket in the process for the rest of its life.
 
-`scale` is flat in the number of *idle* sockets, as it should be — the interesting
-row is `1 socket + a listener`, currently **1.4x**. A listen socket cannot carry
-overlapped I/O, so on Windows it lives in a second mechanism that is polled on
-every `wait()`; every server node pays that on every iteration of its reactor loop,
-whether or not anything is connecting.
+`scale` should be flat, listener included. Before AFD polling the
+`1 socket + a listener` row read **1.44x**: a listen socket cannot carry
+overlapped I/O, so it lived in a second mechanism polled on every `wait()`, and
+every server node paid that on every iteration of its reactor loop. An AFD poll
+covers a listen socket like any other, and the row now reads 1.00x.
 
 Loopback delivery is immediate, so these figures isolate the poller's own cost and
 nothing else. A real network adds latency to the wait, not to the work measured

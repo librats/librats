@@ -480,7 +480,57 @@ TEST_F(IOPollerTest, ModifyRemovesWriteInterest) {
         }
     }
     EXPECT_FALSE(writable) << "Should NOT be writable after removing write interest";
-    
+
+    poller_->remove(pair.client);
+    close_pair(pair);
+}
+
+// A full send buffer is not writable, and the poller must not say it is: its
+// owner would try, get would-block, and come straight back — a busy loop for as
+// long as the peer is behind, which is every bulk transfer that saturates its
+// path. Windows' zero-byte WSASend completes at once whatever the buffer holds,
+// which is exactly that loop. Room made by the peer reading is then reported.
+TEST_F(IOPollerTest, AFullSendBufferIsNotReportedWritableUntilThereIsRoom) {
+    auto pair = create_connected_pair();
+    const int small = 8 * 1024;   // quick to fill; the server reads nothing yet
+    setsockopt(pair.client, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&small), sizeof small);
+    setsockopt(pair.server, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&small), sizeof small);
+
+    std::vector<char> chunk(64 * 1024, 'x');
+    size_t filled = 0;
+    for (;;) {
+        const int n = send(pair.client, chunk.data(), static_cast<int>(chunk.size()), 0);
+        if (n <= 0) break;
+        filled += static_cast<size_t>(n);
+    }
+    ASSERT_GT(filled, 0u);
+
+    ASSERT_TRUE(poller_->add(pair.client, PollIn | PollOut));
+    PollResult results[8];
+    int writable_reports = 0, wakeups = 0;
+    const auto start = clock_t_::now();
+    while (ms_since(start) < 300) {
+        const int n = poller_->wait(results, 8, 50);
+        if (n > 0) ++wakeups;
+        for (int i = 0; i < n; ++i)
+            if (results[i].fd == pair.client && (results[i].events & PollOut)) ++writable_reports;
+    }
+    EXPECT_EQ(writable_reports, 0) << "a full send buffer was reported writable "
+                                   << writable_reports << " times in 300 ms";
+    EXPECT_LE(wakeups, 2) << "wait() kept waking with nothing to do";
+
+    // The peer reads: there is room, and the poller says so.
+    std::vector<char> sink(64 * 1024);
+    bool writable = false;
+    const auto drain_start = clock_t_::now();
+    while (!writable && ms_since(drain_start) < 2000) {
+        while (recv(pair.server, sink.data(), static_cast<int>(sink.size()), 0) > 0) {}
+        const int n = poller_->wait(results, 8, 20);
+        for (int i = 0; i < n; ++i)
+            if (results[i].fd == pair.client && (results[i].events & PollOut)) writable = true;
+    }
+    EXPECT_TRUE(writable) << "room made by the peer reading was never reported";
+
     poller_->remove(pair.client);
     close_pair(pair);
 }
@@ -595,11 +645,11 @@ TEST_F(IOPollerTest, DetectsConnectCompletion) {
 //=============================================================================
 // Datagram sockets
 //
-// A completion-port backend cannot get readiness on a datagram socket the way it
-// does on a stream one: the zero-byte WSARecv it would post completes with
+// A completion-port backend that gets readiness from overlapped receives cannot
+// treat a datagram socket like a stream one: a zero-byte WSARecv completes with
 // WSAEMSGSIZE and Windows DISCARDS the datagram that satisfied it, losing one
-// datagram per notification. The backend therefore probes with a one-byte
-// MSG_PEEK, which reports the same readiness while leaving the queue untouched.
+// datagram per notification. The backend before AFD polling had to probe with a
+// one-byte MSG_PEEK instead; an AFD poll consumes nothing on any socket type.
 //
 // Both properties below are invisible to a test that only asks "did PollIn
 // arrive?" — a probe that ATE the datagram raises PollIn just as convincingly.
@@ -832,12 +882,15 @@ TEST_F(IOPollerTest, FailedConnectWakesBlockedWait) {
     long long latency = 0;
     const uint32_t events = await_events(client, kWaitTimeoutMs, kBudgetMs, start, &latency);
 
-    // Which flag carries it is the backend's business — epoll raises
-    // EPOLLERR|EPOLLHUP|EPOLLOUT, kqueue an EV_EOF write event, WSAPoll
-    // POLLERR|POLLHUP|POLLWRNORM. The caller resolves the outcome with SO_ERROR
-    // either way; what matters here is that *something* is reported, promptly.
+    // epoll raises EPOLLERR|EPOLLHUP|EPOLLOUT, kqueue an EV_EOF write event, AFD
+    // its connect-fail event. Whatever else comes with it, an error or a hang-up
+    // must: the reactor settles those before it looks at PollOut, and on Windows
+    // TcpLink takes a PollOut that arrives alone as a completed connect without
+    // asking SO_ERROR (see TcpLink::connect_completed).
     EXPECT_NE(events, 0u)
         << "a refused connect must be reported (waited " << latency << " ms)";
+    EXPECT_NE(events & (PollErr | PollHup), 0u)
+        << "a refused connect must carry PollErr or PollHup (got " << events << ")";
     EXPECT_LT(latency, kBudgetMs)
         << "refused connect surfaced only after " << latency << " ms";
 

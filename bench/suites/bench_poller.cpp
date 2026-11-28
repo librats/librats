@@ -25,21 +25,20 @@
 //
 //   recovery   The same datagram socket before and after an unreachable
 //              destination. On Windows the ICMP report that comes back is handed
-//              to the next receive as an error, the arm that follows fails with
-//              it, and the poller hands the socket to its WSAPoll fallback so it
-//              cannot be left holding nothing. That fallback is correct but a hop
-//              slower (~1.3x per datagram when this was found), and nothing else
-//              would ever move the socket back — modify() is the only other
-//              promotion path and the reactor never calls it on the mux socket.
-//              So these two rows must stay EQUAL. A gap means one transient ICMP
-//              packet now pins the busiest socket in the process to the slow path
-//              for the rest of its life.
+//              to the next receive as an error. The overlapped-receive backend
+//              that preceded AFD polling failed its next arm on that error and
+//              moved the socket to a WSAPoll fallback — correct, but ~1.3x slower
+//              per datagram, and nothing ever moved it back. The AFD backend has
+//              no fallback to fall into, and these two rows must stay EQUAL: a gap
+//              means one transient ICMP packet slows the busiest socket in the
+//              process for the rest of its life.
 //
 //   scale      Per-event cost as the registered set grows, and what a listen
-//              socket adds. A listen socket cannot carry overlapped I/O, so on
-//              Windows it lives in a second mechanism that is polled on every
-//              wait() — which every server node pays on every reactor iteration,
-//              whether or not anything is connecting.
+//              socket adds. A listen socket cannot carry overlapped I/O, so the
+//              backend before AFD polling kept it in a second mechanism polled on
+//              every wait() — measured at 1.44x, paid by every server node on every
+//              reactor iteration. An AFD poll covers a listen socket like any
+//              other, so that row should now read the same as the one above it.
 
 #include "framework/bench.h"
 
@@ -247,10 +246,10 @@ void experiment_recovery() {
     close_socket(tx);
 
     b.report();
-    std::printf("  (these two rows must stay EQUAL. A gap means the socket was left on the\n"
-                "   fallback mechanism the poller moves it to when it cannot arm a receive —\n"
-                "   correct, but a hop slower, and nothing else would ever bring it back: one\n"
-                "   transient ICMP packet would pin the mux socket there for good.)\n");
+    std::printf("  (these two rows must stay EQUAL. A gap means an ICMP error left the socket\n"
+                "   on a slower path than it started on — what the overlapped-receive backend\n"
+                "   before AFD polling did, for good: one transient ICMP packet pinned the mux\n"
+                "   socket to its WSAPoll fallback.)\n");
 }
 
 //=============================================================================
@@ -300,10 +299,10 @@ void experiment_scale() {
 
     b.report();
     std::printf("  (the idle sockets never carry a byte, so whatever they add is the poller's own\n"
-                "   bookkeeping. The listener row is the interesting one on Windows: a listen\n"
-                "   socket cannot carry overlapped I/O, so it lives in a second mechanism that is\n"
-                "   polled on every wait() — a cost every server node pays on every iteration of\n"
-                "   its reactor loop, whether or not anything is connecting.)\n");
+                "   bookkeeping. The listener row should read as the one above it: before AFD\n"
+                "   polling a listen socket lived in a second mechanism polled on every wait(),\n"
+                "   1.44x here — a cost every server node paid on every iteration of its\n"
+                "   reactor loop, whether or not anything was connecting.)\n");
 }
 
 } // namespace

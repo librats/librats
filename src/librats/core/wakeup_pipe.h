@@ -31,7 +31,10 @@ namespace librats {
 class WakeupPipe {
 public:
     WakeupPipe() {
-        sock_ = create_udp_socket(0, "127.0.0.1", AddressFamily::IPv4);
+        // Owners construct this in their own constructors, which may well run
+        // before anything has initialised Winsock (Node::start() does, later).
+        init_socket_library();
+        sock_ =create_udp_socket(0, "127.0.0.1", AddressFamily::IPv4);
         if (is_valid_socket(sock_)) {
             sockaddr_in addr;
             socklen_t len = sizeof(addr);

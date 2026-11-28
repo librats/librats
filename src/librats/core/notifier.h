@@ -11,9 +11,8 @@
  *   reader_  ── registered in the poller for PollIn, drained on wake
  *   writer_  ── signal() writes one byte, making reader_ readable
  *
- * A connected TCP socket is the happy path for every backend — epoll, kqueue,
- * and crucially IOCP (where a bare UDP socket does not give reliable readiness).
- * If construction fails the notifier degrades to a no-op: fd() is invalid and
+ * A connected TCP socket is the plainest thing every backend — epoll, kqueue,
+ * IOCP — reports readiness for. If construction fails the notifier degrades to a no-op: fd() is invalid and
  * signal() does nothing, so the reactor simply falls back to its poll timeout.
  */
 
@@ -26,6 +25,11 @@ namespace librats {
 class Notifier {
 public:
     Notifier() {
+        // A reactor, and with it this, is built when its Node is constructed —
+        // before Node::start() initialises Winsock. Without this the first node
+        // in a process gets no sockets here, and every task posted to it waits
+        // out the poll timeout.
+        init_socket_library();
         socket_t listener = create_tcp_server(0, 1, "127.0.0.1", AddressFamily::IPv4);
         if (!is_valid_socket(listener)) return;
 

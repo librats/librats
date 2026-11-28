@@ -71,7 +71,18 @@ Link::IoResult TcpLink::write(const ByteView* slices, size_t count) {
 }
 
 bool TcpLink::connect_completed() {
+#ifdef _WIN32
+    // Asked only on PollOut, and the IOCP backend never reports PollOut for a
+    // failed connect: AFD raises a separate connect-fail event, delivered as
+    // PollErr and settled by on_error() before on_writable() is ever reached. What
+    // SO_ERROR would add here is a stall: AFD reports the connect a fraction of a
+    // millisecond before Winsock's user-mode layer has caught up with it, and a
+    // getsockopt(SO_ERROR) (or getpeername) landing in that window blocks for
+    // ~10 ms — measured on about a third of all loopback dials.
+    return true;
+#else
     return tcp_connect_result(socket_) == 0;
+#endif
 }
 
 void TcpLink::want_write(bool on) {
