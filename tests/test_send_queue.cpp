@@ -228,6 +228,41 @@ TEST(SendQueueTest, PacksSmallMessagesAndGivesTheMemoryBack) {
     EXPECT_EQ(q.allocated(), 0u) << "an empty queue still holds memory of its own";
 }
 
+// A sender that respects backpressure tops the queue up from the writable edge,
+// which is the low mark, not empty — so a lane carrying a long transfer never
+// drains. What it holds must follow its backlog, not everything that ever went
+// through it.
+TEST(SendQueueTest, ALaneThatNeverDrainsHoldsOnlyItsBacklog) {
+    SendQueue q;
+    ChainedSendBuffer out;
+    uint64_t nonce = 0;
+    constexpr size_t kBacklog = 16;
+    const std::string big(SendQueue::kPackLimit + 1, 'b');   // a chunk of its own each
+    const std::string small(100, 's');                       // packed with others
+    for (size_t i = 0; i < kBacklog; ++i) q.push(lane(MessageType::FileChunk), ByteView(big));
+    size_t peak = 0;
+    for (int i = 0; i < 20000; ++i) {
+        q.push(lane(MessageType::FileChunk), ByteView(i % 3 ? big : small));
+        ASSERT_TRUE(q.seal_next(kPlain, nonce++, out, Deadline{}));
+        out.clear();
+        ASSERT_FALSE(q.empty());
+        peak = (std::max)(peak, q.slots());
+    }
+    EXPECT_LE(peak, 4 * kBacklog) << "dead slots pile up behind a lane that never drains";
+
+    while (!q.empty()) q.seal_next(kPlain, nonce++, out, Deadline{});
+    EXPECT_EQ(q.allocated(), 0u);
+}
+
+TEST(SendQueueTest, ADrainedLaneGivesBackTheSlotsABacklogGrew) {
+    SendQueue q;
+    const std::string big(SendQueue::kPackLimit + 1, 'b');
+    for (int i = 0; i < 1000; ++i) q.push(lane(MessageType::FileChunk), ByteView(big));
+    EXPECT_GE(q.slots(), 1000u);
+    seal_all(q, kPlain);
+    EXPECT_LE(q.slots(), SendQueue::kMaxRetainedSlots);
+}
+
 // ── Live messages ───────────────────────────────────────────────────────────
 
 // A type's live messages are a lane of their own, at Priority::Live: behind ping,

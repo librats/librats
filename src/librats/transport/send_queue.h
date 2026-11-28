@@ -81,6 +81,9 @@ public:
     /// so a steady stream of small messages allocates nothing, while a connection
     /// that has gone quiet holds no spare memory of its own.
     static constexpr size_t kMaxPooledChunks = 4;
+    /// Chunk slots a drained lane keeps for its next burst. Past this the array a
+    /// backlog grew is handed back.
+    static constexpr size_t kMaxRetainedSlots = 64;
 
     /// Free this thread's pool. A thread that ran queues calls it on its way out,
     /// once the last of them is gone (see send_queue.cpp for why the pool cannot
@@ -104,6 +107,13 @@ public:
     size_t size()      const noexcept { return bytes_; }
     /// Memory the queue holds, spare capacity included — what a backlog mark weighs.
     size_t allocated() const noexcept { return allocated_; }
+    /// Chunk slots the lanes hold, in use or spare. Bounded by the backlog, not by
+    /// how much has ever gone through: what a long transfer must not grow.
+    size_t slots() const noexcept {
+        size_t n = 0;
+        for (const Lane& lane : lanes_) n += lane.chunks.capacity();
+        return n;
+    }
 
     /// Frame and seal the next message in scheduling order as one block —
     /// `[u32 length][sealed message]` — onto the end of `out`, under `nonce`.

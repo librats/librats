@@ -169,9 +169,24 @@ void SendQueue::settle_live(Lane& lane, bool delivered) {
 
 void SendQueue::next_chunk(Lane& lane) noexcept {
     if (++lane.head == lane.chunks.size()) {
-        lane.chunks.clear();
+        // Drained. The slots are kept for the next burst, unless a backlog grew
+        // them past the steady-state working set: then the array goes back too.
+        if (lane.chunks.capacity() > kMaxRetainedSlots) std::vector<Bytes>().swap(lane.chunks);
+        else                                            lane.chunks.clear();
         lane.head = 0;
         lane.tail_packs = false;
+        return;
+    }
+    // A lane that never drains — and one a sender keeps topped up from the
+    // writable edge never does, the edge being the low mark, not empty — would
+    // otherwise keep a dead slot for every chunk it ever held, for as long as the
+    // transfer or the stream lasts. Its dead front goes once it is half the
+    // vector, so the moves are paid for by the slots they retire. The live chunks
+    // keep their buffers (a move), and the tail keeps being the tail.
+    if (lane.head * 2 >= lane.chunks.size()) {
+        lane.chunks.erase(lane.chunks.begin(),
+                          lane.chunks.begin() + static_cast<std::ptrdiff_t>(lane.head));
+        lane.head = 0;
     }
 }
 
