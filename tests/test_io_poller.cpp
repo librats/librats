@@ -535,6 +535,54 @@ TEST_F(IOPollerTest, AFullSendBufferIsNotReportedWritableUntilThereIsRoom) {
     close_pair(pair);
 }
 
+// One wait() can take several looks at the completion port: a socket that raised
+// write interest has its narrower request cancelled and re-issued, and wait()
+// goes back for that answer instead of returning empty-handed. Any other socket
+// whose completion that same look absorbed and filtered to nothing must be
+// watched again before it goes back — otherwise it sits with no request for the
+// rest of the wait, and data arriving meanwhile is not seen until the wait times
+// out. Here B narrows away write interest while its writable completion is
+// queued, and A, whose send buffer is full, widens to write interest in the same
+// batch, so the second look blocks.
+TEST_F(IOPollerTest, AFilteredCompletionDoesNotLeaveItsSocketUnwatched) {
+    auto a = create_connected_pair();
+    const int small = 8 * 1024;
+    setsockopt(a.client, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&small), sizeof small);
+    setsockopt(a.server, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&small), sizeof small);
+    std::vector<char> chunk(64 * 1024, 'x');
+    while (send(a.client, chunk.data(), static_cast<int>(chunk.size()), 0) > 0) {}
+    ASSERT_TRUE(poller_->add(a.client, PollIn));
+    PollResult results[8];
+    poller_->wait(results, 8, 0);
+
+    auto b = create_connected_pair();
+    ASSERT_TRUE(poller_->add(b.client, PollIn | PollOut));   // writable: answers at once
+    ASSERT_TRUE(poller_->modify(b.client, PollIn));          // ...with what is no longer watched
+    ASSERT_TRUE(poller_->modify(a.client, PollIn | PollOut)); // full: will not answer
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+
+    const auto start = clock_t_::now();
+    std::thread peer([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        send(b.server, "x", 1, 0);
+    });
+    long long seen_at = -1;
+    while (seen_at < 0 && ms_since(start) < 3000) {
+        const int n = poller_->wait(results, 8, 1000);
+        for (int i = 0; i < n; ++i)
+            if (results[i].fd == b.client && (results[i].events & PollIn)) seen_at = ms_since(start);
+    }
+    peer.join();
+    ASSERT_GE(seen_at, 0) << "data on B was never reported";
+    EXPECT_LT(seen_at, 500) << "data that arrived at ~50 ms was reported only at " << seen_at
+                            << " ms: B was left unwatched until the wait timed out";
+
+    poller_->remove(a.client);
+    poller_->remove(b.client);
+    close_pair(a);
+    close_pair(b);
+}
+
 //=============================================================================
 // Disconnect / HUP detection
 //=============================================================================

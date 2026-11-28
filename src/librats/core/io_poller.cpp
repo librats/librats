@@ -653,11 +653,7 @@ public:
             std::lock_guard<std::mutex> lock(mutex_);
             // Poll again what the last batch reported, now that the caller has
             // dealt with it (see the header comment).
-            for (const socket_t fd : pending_poll_) {
-                const auto it = active_.find(fd);
-                if (it != active_.end()) update(it->second);
-            }
-            pending_poll_.clear();
+            repoll_reported();
             count = report_failures(results, max_results);
         }
 
@@ -690,6 +686,12 @@ public:
                 for (ULONG i = 0; i < dequeued; ++i)
                     count = absorb(entries[i], results, count, repolled);
                 count += report_failures(results + count, max_results - count);
+                // Nothing for the caller, so nothing the caller still has to act
+                // on: whatever was absorbed here was filtered out, and its socket
+                // must be watched again before this loops back into the wait —
+                // left for the next wait(), it would sit with no request at all
+                // for the rest of this one, deaf to whatever arrived meanwhile.
+                if (count == 0) repoll_reported();
                 collect_garbage();
             }
 
@@ -770,6 +772,15 @@ private:
         if (!afd) return kNoGroup;
         groups_.push_back(Group{afd, 1});
         return groups_.size() - 1;
+    }
+
+    /// Issue a fresh request for every socket in pending_poll_. Called under mutex.
+    void repoll_reported() {
+        for (const socket_t fd : pending_poll_) {
+            const auto it = active_.find(fd);
+            if (it != active_.end()) update(it->second);
+        }
+        pending_poll_.clear();
     }
 
     /// Bring the socket's request in line with what it watches. Called under mutex.
