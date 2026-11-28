@@ -19,6 +19,15 @@ constexpr size_t kRecvChunk = 16 * 1024;  ///< bytes offered to each read()
 /// arrived — a big block still costs a handful of reallocations, not tens.
 constexpr size_t kMaxEagerReserve = 1024 * 1024;
 
+/// Ceiling on a block before the handshake is done, i.e. from a peer nobody has
+/// authenticated yet. A Noise message is at most 65535 bytes, and a plaintext one
+/// is a 16-bit-length protocol id and a key — 65569 at the very most; nothing a
+/// handshake sends comes near the 64 MiB a block may claim. Without this, four
+/// bytes from an anonymous socket would have rx_ hold everything it streams
+/// after them — up to 64 MiB, for as long as the establish deadline — before the
+/// handshaker ever saw the block and refused it.
+constexpr size_t kMaxHandshakeBlock = 64 * 1024 + 64;
+
 } // namespace
 
 StreamTransport::StreamTransport(std::unique_ptr<Link> link, ConnRole role,
@@ -138,6 +147,11 @@ bool StreamTransport::process_blocks() {
     // reallocate rx_ under the views into it).
     while (!rx_.empty()) {
         const auto block = framer::try_take_block(rx_.data(), rx_.size());
+        // Judged by the length prefix alone, as soon as it is in: what an anonymous
+        // peer claims must not be what it gets to make us buffer.
+        if (phase_ != Phase::Established &&
+            block.needed > framer::kLengthPrefixSize + kMaxHandshakeBlock)
+            return fail(CloseReason::HandshakeFailed);
         if (block.status == framer::Block::Incomplete) {
             rx_need_ = block.needed;  // 0 while even the length prefix is short
             break;

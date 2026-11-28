@@ -251,6 +251,40 @@ TEST(StreamTransportTest, DeliversWhatArrivedBeforeTheFinAndThenReportsTheClose)
     EXPECT_EQ(p.b->error_reason(), CloseReason::PeerClosed);
 }
 
+// Before the handshake the peer is anonymous, and the length it puts in front of
+// a block is only its word. A claim no handshake message could need is refused on
+// the prefix, not buffered up to the 64 MiB a block may be once the peer is known.
+TEST(StreamTransportTest, AnAnonymousPeerCannotMakeItBufferAHugeBlock) {
+    Identity bob = Identity::generate();
+    NoiseSecurity b_sec(bob);
+    auto in  = std::make_shared<Pipe>();
+    auto out = std::make_shared<Pipe>();
+    StreamTransport b(std::make_unique<MemoryLink>(in, out), ConnRole::Inbound, b_sec);
+    RecordingSink sink;
+    b.attach(2, sink);
+    ASSERT_TRUE(b.start());
+
+    // A block claiming 1 MiB, and the first of what it streams behind the claim.
+    in->bytes = {0x00, 0x10, 0x00, 0x00};
+    in->bytes.insert(in->bytes.end(), 16 * 1024, 0xAB);
+    EXPECT_FALSE(b.on_readable()) << "an anonymous 1 MiB claim was buffered, not refused";
+    EXPECT_EQ(b.error_reason(), CloseReason::HandshakeFailed);
+    EXPECT_FALSE(sink.established);
+}
+
+// ...while the largest handshake message librats really sends still goes through:
+// plaintext's, with a protocol id at its 16-bit limit.
+TEST(StreamTransportTest, TheLargestRealHandshakeMessageStillFits) {
+    Identity alice = Identity::generate(), bob = Identity::generate();
+    // The id on the wire is the protocol behind a fixed tag, under a 16-bit length.
+    const std::string protocol(0xFFFF - protocol_id("").size(), 'p');
+    PlaintextSecurity a_sec(alice, protocol), b_sec(bob, protocol);
+    Pair p(a_sec, b_sec);
+    p.connect();
+    EXPECT_EQ(p.a_sink.remote, bob.id);
+    EXPECT_EQ(p.b_sink.remote, alice.id);
+}
+
 TEST(StreamTransportTest, RefusesNothingItCanCarryAndReportsWhatItCannot) {
     Identity alice = Identity::generate(), bob = Identity::generate();
     NoiseSecurity a_sec(alice), b_sec(bob);
