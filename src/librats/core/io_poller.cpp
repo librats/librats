@@ -290,6 +290,16 @@ public:
             }
             if (kevents[i].filter == EVFILT_WRITE) {
                 flags |= PollOut;
+                // The socket can send no more: reset, or a connect that failed —
+                // which kqueue reports as nothing but this write event. Without
+                // the hang-up it would read as a completed connect, where epoll
+                // says EPOLLERR|EPOLLHUP and AFD its connect-fail event.
+                if (kevents[i].flags & EV_EOF) flags |= PollHup;
+            }
+            // With EV_EOF, fflags carries the socket's pending error (ECONNREFUSED,
+            // ECONNRESET, ...), if it has one.
+            if ((kevents[i].flags & EV_EOF) && kevents[i].fflags != 0) {
+                flags |= PollErr;
             }
             if (kevents[i].flags & EV_ERROR) {
                 flags |= PollErr;

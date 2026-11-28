@@ -488,8 +488,15 @@ TEST_F(IOPollerTest, ModifyRemovesWriteInterest) {
 // A full send buffer is not writable, and the poller must not say it is: its
 // owner would try, get would-block, and come straight back — a busy loop for as
 // long as the peer is behind, which is every bulk transfer that saturates its
-// path. Windows' zero-byte WSASend completes at once whatever the buffer holds,
-// which is exactly that loop. Room made by the peer reading is then reported.
+// path. Windows' zero-byte WSASend completed at once whatever the buffer held,
+// which was exactly that loop. Room made by the peer reading is then reported.
+//
+// Driven the way a real owner drives it: on every writable report, write until
+// the socket takes no more. That is what keeps the test honest on every backend.
+// A report is false only if that first write takes nothing — space that opened
+// as in-flight data drained to the peer is real room, and kqueue rightly reports
+// it. And kqueue reports by edge (EV_CLEAR): it owes nothing more until the room
+// it reported has been used, so the owner has to use it.
 TEST_F(IOPollerTest, AFullSendBufferIsNotReportedWritableUntilThereIsRoom) {
     auto pair = create_connected_pair();
     const int small = 8 * 1024;   // quick to fill; the server reads nothing yet
@@ -497,39 +504,43 @@ TEST_F(IOPollerTest, AFullSendBufferIsNotReportedWritableUntilThereIsRoom) {
     setsockopt(pair.server, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&small), sizeof small);
 
     std::vector<char> chunk(64 * 1024, 'x');
-    size_t filled = 0;
-    for (;;) {
-        const int n = send(pair.client, chunk.data(), static_cast<int>(chunk.size()), 0);
-        if (n <= 0) break;
-        filled += static_cast<size_t>(n);
-    }
-    ASSERT_GT(filled, 0u);
+    // Write until the socket takes nothing; how much it took.
+    const auto fill = [&] {
+        size_t taken = 0;
+        for (;;) {
+            const int n = send(pair.client, chunk.data(), static_cast<int>(chunk.size()), 0);
+            if (n <= 0) return taken;
+            taken += static_cast<size_t>(n);
+        }
+    };
+    ASSERT_GT(fill(), 0u);
 
     ASSERT_TRUE(poller_->add(pair.client, PollIn | PollOut));
     PollResult results[8];
-    int writable_reports = 0, wakeups = 0;
+    int reports = 0, false_reports = 0;
     const auto start = clock_t_::now();
     while (ms_since(start) < 300) {
         const int n = poller_->wait(results, 8, 50);
-        if (n > 0) ++wakeups;
-        for (int i = 0; i < n; ++i)
-            if (results[i].fd == pair.client && (results[i].events & PollOut)) ++writable_reports;
+        for (int i = 0; i < n; ++i) {
+            if (results[i].fd != pair.client || !(results[i].events & PollOut)) continue;
+            ++reports;
+            if (fill() == 0) ++false_reports;
+        }
     }
-    EXPECT_EQ(writable_reports, 0) << "a full send buffer was reported writable "
-                                   << writable_reports << " times in 300 ms";
-    EXPECT_LE(wakeups, 2) << "wait() kept waking with nothing to do";
+    EXPECT_EQ(false_reports, 0) << false_reports << " of " << reports
+                                << " writable reports in 300 ms came with no room to write";
 
-    // The peer reads: there is room, and the poller says so.
+    // The peer reads: there is room, and the poller says so — and means it.
     std::vector<char> sink(64 * 1024);
-    bool writable = false;
+    size_t written = 0;
     const auto drain_start = clock_t_::now();
-    while (!writable && ms_since(drain_start) < 2000) {
+    while (written == 0 && ms_since(drain_start) < 2000) {
         while (recv(pair.server, sink.data(), static_cast<int>(sink.size()), 0) > 0) {}
         const int n = poller_->wait(results, 8, 20);
         for (int i = 0; i < n; ++i)
-            if (results[i].fd == pair.client && (results[i].events & PollOut)) writable = true;
+            if (results[i].fd == pair.client && (results[i].events & PollOut)) written += fill();
     }
-    EXPECT_TRUE(writable) << "room made by the peer reading was never reported";
+    EXPECT_GT(written, 0u) << "room made by the peer reading was never reported";
 
     poller_->remove(pair.client);
     close_pair(pair);
