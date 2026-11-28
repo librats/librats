@@ -169,13 +169,18 @@ std::unique_ptr<DhtClient> DhtDiscovery::make_client(AddressFamily family) {
         LOG_WARN("dht-discovery", label << " DHT client failed to start (skipping this family)");
         return nullptr;
     }
-
-    const std::vector<HostEndpoint> nodes =
-        config_.bootstrap_nodes.empty() ? DhtClient::get_default_bootstrap_nodes() : config_.bootstrap_nodes;
-    if (!nodes.empty()) client->bootstrap(nodes);
-
     LOG_INFO("dht-discovery", label << " DHT on UDP port " << client->get_port());
     return client;
+}
+
+void DhtDiscovery::bootstrap_clients() {
+    const std::vector<HostEndpoint> nodes =
+        config_.bootstrap_nodes.empty() ? DhtClient::get_default_bootstrap_nodes() : config_.bootstrap_nodes;
+    if (nodes.empty()) return;
+    for (DhtClient* client : {dht_.get(), dht6_.get()}) {
+        if (!running_.load()) return;  // stopping; the next seed's lookup is not waited for
+        if (client) client->bootstrap(nodes);
+    }
 }
 
 void DhtDiscovery::start() {
@@ -385,6 +390,7 @@ void DhtDiscovery::loop() {
         stun_due = Clock::now() + (answered ? config_.stun_every : config_.stun_every * 10);
         return announced_port() != before;
     };
+    bootstrap_clients();
     if (config_.discover_external_ip) ask_stun();
 
     // Every key announced anew: its last announce forgotten.
