@@ -73,7 +73,3 @@ yarn-error.log
 !.yarn/releases
 !.yarn/sdks
 !.yarn/versions
-
-# Xcode derived data when building with an explicit -derivedDataPath
-ios/build-dd/
-ios/build-rel/

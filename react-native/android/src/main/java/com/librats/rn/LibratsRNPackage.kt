@@ -7,30 +7,24 @@ import com.facebook.react.uimanager.ViewManager
 import com.margelo.nitro.librats.LibratsRNOnLoad
 
 /**
- * Exports no native modules and no view managers -- the HybridObject reaches JS
- * through Nitro's JSI registry, not through the React bridge.
+ * Exports no modules and no views: the HybridObjects reach JS through Nitro's
+ * registry, not the React bridge. It exists for two reasons anyway.
  *
- * It exists for two reasons anyway:
- *
- *  1. It loads the native library. Nitrogen generates LibratsRNOnLoad with an
- *     idempotent initializeNative(), but nothing calls it on its own; doing it
- *     here means libLibratsRN.so is loaded (and JNI_OnLoad has registered every
- *     autolinked HybridObject) before any JS can ask for one.
- *
- *  2. React Native's Android autolinking requires it. The CLI scans a package's
- *     android/ sources for a class implementing ReactPackage and skips the
- *     dependency entirely when it finds none -- so without this class the Gradle
- *     project is never added to the build, and the module silently does not exist
- *     on Android. (iOS has no equivalent requirement; the podspec is enough.)
+ * 1. React Native's Android autolinking looks for a class implementing
+ *    ReactPackage and silently skips a dependency that has none, so without it
+ *    the Gradle project is never added and the module does not exist on Android.
+ * 2. It loads the native library. Nitrogen generates an idempotent
+ *    LibratsRNOnLoad.initializeNative() but nothing calls it; doing it here means
+ *    libLibratsRN.so is loaded, and JNI_OnLoad has registered every HybridObject,
+ *    before any JS asks for one.
  */
 class LibratsRNPackage : ReactPackage {
   init {
     LibratsRNOnLoad.initializeNative()
   }
 
-  override fun createNativeModules(
-    reactContext: ReactApplicationContext
-  ): List<NativeModule> = emptyList()
+  override fun createNativeModules(reactContext: ReactApplicationContext): List<NativeModule> =
+    emptyList()
 
   override fun createViewManagers(
     reactContext: ReactApplicationContext

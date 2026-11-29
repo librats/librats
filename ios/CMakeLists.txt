@@ -1,88 +1,76 @@
 cmake_minimum_required(VERSION 3.19)
 
 # ---------------------------------------------------------------------------
-# iOS module for librats.
+# Apple build of librats: one slice of CLibrats.xcframework.
 #
-# Mirrors android/src/main/cpp/CMakeLists.txt: it does NOT duplicate the source
-# list. The root CMakeLists.txt owns LIBRARY_SOURCES and the generated
-# version.h / features.h; this file only configures that build for the platform
-# and pulls it in with add_subdirectory.
+# Like android/src/main/cpp/CMakeLists.txt it never duplicates the source list.
+# The root CMakeLists.txt owns LIBRARY_SOURCES and the generated version.h /
+# features.h; this file only configures that build for an Apple platform and
+# pulls it in with add_subdirectory. `cmake --install` then stages the static
+# library, the header tree and the module map the slice is assembled from.
 #
-# The toolchain itself comes from the caller (CMAKE_SYSTEM_NAME=iOS plus the
-# sysroot/arch), because a device build and a simulator build differ only in
-# those flags and both are needed to assemble an XCFramework. Use
-# build-xcframework.sh, or configure directly:
+# The platform comes from the caller, because the slices differ only in it.
+# build-xcframework.sh drives all of them; one by hand:
 #
-#   cmake -S ios -B build/ios-device \
-#         -DCMAKE_SYSTEM_NAME=iOS \
-#         -DCMAKE_OSX_ARCHITECTURES=arm64 \
-#         -DCMAKE_OSX_SYSROOT=iphoneos \
+#   cmake -S ios -B build/ios-device -DCMAKE_SYSTEM_NAME=iOS \
+#         -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 \
 #         -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0
+#   cmake -S ios -B build/ios-macos -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
+#         -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
 # ---------------------------------------------------------------------------
 
-project(librats_ios C CXX)
+project(librats_apple C CXX)
 
-if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
-    message(FATAL_ERROR
-        "This module targets iOS. Pass -DCMAKE_SYSTEM_NAME=iOS (see the header "
-        "comment), or build the root CMakeLists.txt directly for macOS.")
+if(NOT APPLE)
+    message(FATAL_ERROR "ios/ builds librats for Apple platforms; configure it on macOS.")
 endif()
 
-# A try_compile for iOS would link a full executable, which the SDK expects to be
-# signed and bundled — so the root's check_cxx_source_compiles() would fail for
-# reasons unrelated to what it asks. Restricting try_compile to a static library
-# keeps those probes meaningful.
-#
-# One consequence worth knowing: the root's HAVE_BUILTIN_ATOMIC64 probe becomes a
-# compile check rather than a link check, so it always reports "builtin". That is
-# the correct answer for every iOS target anyway — all of them are 64-bit (arm64,
-# or x86_64 on the simulator), where a 64-bit std::atomic is lock-free in
-# hardware and needs no libatomic. Revisit only if a 32-bit Apple target returns.
-set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    # A try_compile for iOS links a full executable, which the SDK expects to be
+    # signed and bundled, so the root's check_cxx_source_compiles() probes would
+    # fail for reasons unrelated to what they ask. Compiling them to a static
+    # library keeps them meaningful. The one consequence: the HAVE_BUILTIN_ATOMIC64
+    # probe becomes a compile check and always says "builtin" -- the right answer
+    # for every iOS target, all of which are 64-bit.
+    set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+    set(RATS_CROSSCOMPILING ON CACHE BOOL "Cross-compiling to iOS" FORCE)
+endif()
 
 set(LIBRATS_SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/..)
-set(LIBRATS_BINARY_DIR ${CMAKE_BINARY_DIR}/librats_native)
-
 if(NOT EXISTS "${LIBRATS_SOURCE_DIR}/CMakeLists.txt")
-    message(FATAL_ERROR
-        "librats root CMakeLists.txt not found at ${LIBRATS_SOURCE_DIR}. "
-        "Build the iOS module from within the repository.")
+    message(FATAL_ERROR "librats root CMakeLists.txt not found at ${LIBRATS_SOURCE_DIR}.")
 endif()
 
-# Options for the iOS cross-compile. A static library is deliberate: it links
-# straight into the app binary, so there is no embedded dylib to code-sign and
-# no dynamic-loader work at launch.
-set(RATS_BUILD_CLIENT    OFF CACHE BOOL "No rats-client executable on iOS"    FORCE)
-set(RATS_BUILD_EXAMPLES  OFF CACHE BOOL "No examples on iOS"                  FORCE)
-set(RATS_BUILD_TESTS     OFF CACHE BOOL "GoogleTest host binaries cannot run on-device" FORCE)
-set(RATS_CROSSCOMPILING  ON  CACHE BOOL "Cross-compiling to iOS"              FORCE)
-set(RATS_BINDINGS        ON  CACHE BOOL "The C ABI is what Swift imports"      FORCE)
-set(RATS_STATIC_LIBRARY  ON  CACHE BOOL "Static: no dylib to sign or embed"    FORCE)
-set(RATS_SHARED_LIBRARY  OFF CACHE BOOL ""                                     FORCE)
+# Static on purpose: it links into the app binary, so there is no embedded dylib
+# to code-sign and no dynamic-loader work at launch.
+set(RATS_STATIC_LIBRARY ON  CACHE BOOL "" FORCE)
+set(RATS_SHARED_LIBRARY OFF CACHE BOOL "" FORCE)
+# The C ABI is what Swift imports; React Native uses the C++ headers of the same
+# slice, so both are built and installed.
+set(RATS_BINDINGS       ON  CACHE BOOL "" FORCE)
+set(RATS_INSTALL        ON  CACHE BOOL "" FORCE)
+set(RATS_BUILD_CLIENT   OFF CACHE BOOL "" FORCE)
+set(RATS_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+# GoogleTest host binaries cannot run on a device; the Swift package's own tests
+# cover this build instead (see README.md).
+set(RATS_BUILD_TESTS    OFF CACHE BOOL "" FORCE)
 
-# Install rules stay ON: `cmake --install` is how the header tree (including the
-# generated version.h / features.h) is staged for the XCFramework.
-set(RATS_INSTALL         ON  CACHE BOOL "Staged into the XCFramework"          FORCE)
-
-add_subdirectory(${LIBRATS_SOURCE_DIR} ${LIBRATS_BINARY_DIR})
+add_subdirectory(${LIBRATS_SOURCE_DIR} ${CMAKE_BINARY_DIR}/librats)
 
 if(NOT TARGET rats)
-    message(FATAL_ERROR "librats target 'rats' was not created by the root CMakeLists.txt")
+    message(FATAL_ERROR "the root CMakeLists.txt did not create the 'rats' target")
 endif()
 
-# Bitcode has been removed from Xcode and is rejected by the App Store; make sure
-# nothing re-adds it. `-fembed-bitcode` would also conflict with the static
-# archive we hand to xcodebuild -create-xcframework.
-set_target_properties(rats PROPERTIES
-    XCODE_ATTRIBUTE_ENABLE_BITCODE NO
-)
+# Bitcode is gone from Xcode and rejected by the App Store; keep anything from
+# re-adding it to the archive handed to xcodebuild -create-xcframework.
+set_target_properties(rats PROPERTIES XCODE_ATTRIBUTE_ENABLE_BITCODE NO)
 
-# The module map lets Swift `import LibRats` against the C ABI directly — no
-# Objective-C or C++ shim layer, which is the whole reason the iOS binding is
-# smaller than the JNI one. Staged next to the headers it describes, because
-# clang resolves a module map's header paths relative to the map's own directory.
+# The module map is what makes the C ABI importable from Swift (`import CLibrats`)
+# with no shim. clang resolves its header paths relative to the map, so it sits at
+# the root of the header tree, beside librats/.
+include(GNUInstallDirs)
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/module.modulemap
         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 
-message(STATUS "librats iOS: ${CMAKE_OSX_SYSROOT} arch=${CMAKE_OSX_ARCHITECTURES} "
-               "min=${CMAKE_OSX_DEPLOYMENT_TARGET}")
+message(STATUS "librats apple slice: ${CMAKE_SYSTEM_NAME} sysroot=${CMAKE_OSX_SYSROOT} "
+               "arch=${CMAKE_OSX_ARCHITECTURES} min=${CMAKE_OSX_DEPLOYMENT_TARGET}")

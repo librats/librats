@@ -3,13 +3,8 @@
 
 #include "LibratsRNOnLoad.hpp"
 
-// Registers the Nitro HybridObjects listed under "autolinking" in nitro.json
-// (here: RatsNode -> HybridRatsNode) when Android loads libLibratsRN.so.
-//
-// Note the symbol is registerAllNatives(); the example in the generated
-// LibratsRNOnLoad.hpp header still says registerNatives(), which does not exist.
+// Registers the HybridObjects listed under "autolinking" in nitro.json
+// (NativeNode, NativeLibrary) when Android loads libLibratsRN.so.
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
-  return facebook::jni::initialize(vm, [] {
-    margelo::nitro::librats::registerAllNatives();
-  });
+  return facebook::jni::initialize(vm, [] { margelo::nitro::librats::registerAllNatives(); });
 }

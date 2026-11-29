@@ -1,13 +1,16 @@
 {
   "name": "react-native-librats",
   "version": "0.1.0",
-  "description": "React Native bindings for librats - P2P networking, via Nitro Modules",
+  "description": "React Native bindings for librats: encrypted peer-to-peer networking, via Nitro Modules",
   "main": "src/index.ts",
   "types": "src/index.ts",
+  "react-native": "src/index.ts",
   "files": [
     "src",
     "cpp",
-    "android",
+    "android/build.gradle",
+    "android/CMakeLists.txt",
+    "android/src",
     "ios",
     "nitrogen/generated",
     "nitro.json",
@@ -18,24 +21,22 @@
     "prepare": "nitrogen",
     "nitrogen": "nitrogen",
     "typecheck": "tsc --noEmit",
-    "clean": "rm -rf nitrogen/generated"
+    "clean": "rm -rf nitrogen/generated ios/CLibrats.xcframework"
   },
-  "keywords": [
-    "react-native",
-    "librats",
-    "p2p",
-    "nitro",
-    "networking"
-  ],
+  "keywords": ["react-native", "librats", "p2p", "nitro", "networking"],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/DEgITx/librats.git",
+    "directory": "react-native"
+  },
   "peerDependencies": {
     "react-native": "*",
-    "react-native-nitro-modules": "*"
+    "react-native-nitro-modules": ">=0.37.0"
   },
   "devDependencies": {
-    "nitrogen": "^0.37.0",
-    "react-native": "^0.87.0",
-    "react-native-nitro-modules": "^0.37.0",
-    "typescript": "^5.5.0"
+    "nitrogen": "^0.37.2",
+    "react-native-nitro-modules": "^0.37.2",
+    "typescript": "^5.9.0"
   }
 }

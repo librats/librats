@@ -98,8 +98,8 @@ Projects and companies building on librats:
 - **Node.js**: N-API native addon (`RatsNode`) with TypeScript definitions ([npm package](https://www.npmjs.com/package/librats))
 - **Java/Android**: JNI wrapper with a high-level Java API (`com.librats.RatsNode`)
 - **Python**: ctypes package with a Pythonic `RatsNode`
-- **React Native**: [`react-native/`](react-native), a [Nitro Modules](https://nitro.margelo.com) HybridObject written once in C++ and shared by iOS and Android. Messaging, peer events, file transfer and pub/sub
-- **iOS**: [`ios/`](ios), the core built as an `XCFramework`; Swift imports the C ABI directly with `import LibRats`
+- **Swift (iOS, macOS)**: [`ios/`](ios), a Swift package (`Librats`) over the C ABI, with the core linked in as an `XCFramework`
+- **React Native**: [`react-native/`](react-native), a [Nitro Modules](https://nitro.margelo.com) module written once in C++ and shared by iOS and Android, with a TypeScript `RatsNode` on top
 
 ## 🚀 Quick Start
 
@@ -830,8 +830,8 @@ node.start();   // discovery uses a hash derived from your protocol identity
 | **Android (Java)** | JNI Wrapper | ✅ **Fully Supported** | High-level Java API for Android apps |
 | **Node.js** | N-API Addon | ✅ **Fully Supported** | `RatsNode` + TypeScript definitions ([npm](https://www.npmjs.com/package/librats)) |
 | **Python** | ctypes Package | ✅ **Fully Supported** | `RatsNode` with context-manager lifecycle |
-| **React Native** | Nitro Modules (C++) | 🔶 **In Development** | One C++ HybridObject for both platforms ([`react-native/`](react-native)). Messaging, peer events, file transfer, pub/sub; no discovery yet. Verified on simulator + emulator |
-| **iOS / Swift** | C ABI via modulemap | 🔶 **In Development** | `XCFramework` build of the core ([`ios/`](ios)); `import LibRats` reaches the C ABI directly. No idiomatic Swift wrapper yet |
+| **React Native** | Nitro Modules (C++) | 🔶 **In Development** | One C++ implementation for both platforms ([`react-native/`](react-native)); everything the C ABI offers but BitTorrent and storage. The C++ is exercised on a desktop host; not yet run on a device |
+| **iOS / Swift** | Swift package over the C ABI | 🔶 **In Development** | `Librats` package ([`ios/`](ios)) covering the C ABI but BitTorrent, with tests that run on the Mac and on a simulator; not yet compiled in this form |
 | **Rust** | FFI Bindings | 📋 **Planned** | Safe bindings with tokio async support |
 | **Go** | CGO Bindings | 📋 **Future** | CGO wrapper for Go applications |
 | **C#/.NET** | P/Invoke | 📋 **Future** | .NET bindings for Windows/Linux/macOS |
@@ -919,12 +919,12 @@ cmake .. -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK/build/cmake/android.toolchain.cmake
          -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-21 \
          -DRATS_CROSSCOMPILING=ON -DRATS_BUILD_TESTS=OFF
 
-# Build for iOS -- device + simulator slices and the XCFramework.
+# Build for Apple platforms -- device, simulator and macOS slices in one XCFramework.
 # Driven by its own script, not by `cmake ..`, so run it from the repository root.
-cd .. && ios/build-xcframework.sh     # -> build/ios/LibRats.xcframework
+cd .. && ios/build-xcframework.sh     # -> ios/build/CLibrats.xcframework
 ```
 
-See [`ios/README.md`](ios/README.md) for how to consume that from Xcode, and
+See [`ios/README.md`](ios/README.md) for the Swift package built on it, and
 [`react-native/README.md`](react-native/README.md) for the React Native package.
 
 ### Integrating librats Into Your Application

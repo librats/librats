@@ -16,6 +16,7 @@
         #pragma comment(lib, "version.lib")
     #endif
 #elif __APPLE__
+    #include <TargetConditionals.h>
     #include <sys/utsname.h>
     #include <sys/sysctl.h>
     #include <unistd.h>
@@ -164,7 +165,11 @@ uint64_t get_available_memory_mb() {
 #elif __APPLE__
 
 std::string get_os_name() {
+#if TARGET_OS_IPHONE
+    return "iOS";
+#else
     return "macOS";
+#endif
 }
 
 std::string get_os_version() {
@@ -189,6 +194,12 @@ std::string get_cpu_model() {
     char buffer[256];
     size_t size = sizeof(buffer);
     if (sysctlbyname("machdep.cpu.brand_string", buffer, &size, NULL, 0) == 0) {
+        return std::string(buffer);
+    }
+    // Apple silicon phones have no brand string; the hardware model ("iPhone15,2")
+    // is the closest thing to one.
+    size = sizeof(buffer);
+    if (sysctlbyname("hw.machine", buffer, &size, NULL, 0) == 0) {
         return std::string(buffer);
     }
     return "Unknown";

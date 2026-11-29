@@ -244,7 +244,7 @@
                         <i class="fas fa-code"></i>
                     </div>
                     <h3>One C ABI, Many Languages</h3>
-                    <p>Every binding sits on the same C API: Node.js, Java/Android, Python and React Native ship today; Swift imports the C ABI directly on iOS. Anything with a C FFI can bind it the same way.</p>
+                    <p>Node.js, Java/Android, Python and Swift all sit on the same C API; React Native calls the C++ API directly, once for both platforms. Anything with a C FFI can bind it the same way.</p>
                     <div class="feature-badge">C · Node.js · Java · Python · RN · Swift</div>
                 </div>
             </div>
@@ -629,19 +629,17 @@ int main() {
                                     <i class="fas fa-copy"></i>
                                 </button>
                             </div>
-                            <pre><code id="reactnative-code">import { createNode, encodeUtf8, decodeUtf8 } from 'react-native-librats'
+                            <pre><code id="reactnative-code">import { RatsNode, decodeUtf8 } from 'react-native-librats'
 
-// One C++ implementation drives both iOS and Android -- no JNI bridge,
-// no Swift wrapper. `protocol` is bound into the Noise handshake, so it
-// must be identical on every platform of your app.
-const node = createNode({
+// One C++ implementation drives both iOS and Android. `protocol` is bound
+// into the Noise handshake, so it must be identical on every platform.
+const node = new RatsNode({
   listenPort: 8080,
   protocol: 'myapp/1.0',
   dataDir: appWritablePath,   // keeps a stable identity across restarts
 })
 
-// Handlers go on before start(): librats stores them without a lock and
-// reads them from reactor threads, so registering later throws.
+// Every on…() returns an unsubscribe function, so it fits a useEffect cleanup.
 node.onPeerConnected((peerId) =&gt; console.log('connected', peerId))
 node.onMessage('chat', (peerId, data) =&gt; {
   console.log(peerId, decodeUtf8(data))   // Hermes has no TextDecoder
@@ -649,13 +647,13 @@ node.onMessage('chat', (peerId, data) =&gt; {
 
 node.start()
 node.connect('192.168.1.42', 8080)
-node.broadcast('chat', encodeUtf8('hello from React Native'))
+node.broadcast('chat', 'hello from React Native')   // strings go as UTF-8
 
 // A node owns live sockets and threads, and iOS tears them down when the
 // app suspends. Stop on background, start on resume.
 AppState.addEventListener('change', (state) =&gt; {
   if (state === 'active') node.start()
-  else node.stop()
+  else if (node.isRunning) node.stop()
 })</code></pre>
                         </div>
                     </div>
@@ -1373,7 +1371,7 @@ make -j$(nproc)
                                         In Development
                                     </span>
                                 </td>
-                                <td>One C++ HybridObject shared by iOS and Android, no JNI bridge, no Swift wrapper. Messaging, peer events, file transfer and pub/sub; no discovery yet. Verified on simulator and emulator (<a href="https://github.com/DEgITx/librats/tree/master/react-native" target="_blank" rel="noopener">react-native/</a>)</td>
+                                <td>One C++ implementation shared by iOS and Android, with a TypeScript <code>RatsNode</code> on top. Everything the C API offers but BitTorrent and storage. Exercised on a desktop host; not yet run on a device (<a href="https://github.com/DEgITx/librats/tree/master/react-native" target="_blank" rel="noopener">react-native/</a>)</td>
                             </tr>
                             <tr class="platform-row in-development">
                                 <td>
@@ -1382,14 +1380,14 @@ make -j$(nproc)
                                         <strong>iOS / Swift</strong>
                                     </div>
                                 </td>
-                                <td>C ABI via modulemap</td>
+                                <td>Swift package over the C ABI</td>
                                 <td>
                                     <span class="status-badge in-development">
                                         <i class="fas fa-cog"></i>
                                         In Development
                                     </span>
                                 </td>
-                                <td>The core builds as an <code>XCFramework</code> (device + simulator); Swift reaches the C ABI directly with <code>import LibRats</code>. No idiomatic Swift wrapper yet (<a href="https://github.com/DEgITx/librats/tree/master/ios" target="_blank" rel="noopener">ios/</a>)</td>
+                                <td>The <code>Librats</code> Swift package over an <code>XCFramework</code> of the core (device, simulator, macOS). Covers the C API but BitTorrent; tests run on the Mac and a simulator. Not yet compiled in this form (<a href="https://github.com/DEgITx/librats/tree/master/ios" target="_blank" rel="noopener">ios/</a>)</td>
                             </tr>
                         </tbody>
                     </table>

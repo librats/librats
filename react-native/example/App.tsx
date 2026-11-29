@@ -1,380 +1,170 @@
 /**
- * librats React Native example.
- *
- * Three self-verifying tests, each run with a pair of nodes inside this one
- * process so a single device is enough to prove the binding works:
- *
- *   chat   - one node dials the other over the loopback, they complete a Noise
- *            handshake, and a message comes back echoed.
- *   file   - one node offers a 512 KiB file, the other accepts it, and the
- *            received bytes are compared against what was sent.
- *   pubsub - both subscribe to a topic, the mesh forms, one publishes, and the
- *            other receives it (as does the publisher itself).
+ * Verifies react-native-librats on one device: each test creates two nodes in
+ * this process, dials one from the other over the loopback, and checks that what
+ * goes in comes out. The same checks as the Swift package tests in ios/, driven
+ * through JS.
  */
 import React, { useCallback, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  Platform,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TouchableOpacity,
-  View,
-} from 'react-native';
-// Named exports only -- this package has no default export.
-import {
-  CachesDirectoryPath,
-  exists,
-  mkdir,
-  readFile,
-  unlink,
-  writeFile,
-} from '@dr.pogodin/react-native-fs';
-import {
-  createNode,
-  decodeUtf8,
-  encodeUtf8,
-  type RatsNode,
-} from 'react-native-librats';
+import { Button, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { CachesDirectoryPath, mkdir, readFile, unlink, writeFile } from '@dr.pogodin/react-native-fs';
+import { RatsNode, decodeUtf8, libraryVersion, setLogLevel } from 'react-native-librats';
+import type { FileCompletion } from 'react-native-librats';
 
-type Status = 'idle' | 'running' | 'pass' | 'fail';
+setLogLevel('warn');
 
-const CHANNEL = 'chat';
-const MESSAGE = 'hello from react native';
+const TIMEOUT_MS = 15000;
 
-const TOPIC = 'example/announcements';
-const GOSSIP = 'published over gossipsub';
-
-// Comfortably larger than the 256 KiB default progress interval, so the transfer
-// produces several progress events rather than completing in one step.
-const FILE_BYTES = 512 * 1024;
-
-const CACHE = CachesDirectoryPath;
-const TEMP_DIR = `${CACHE}/rats-transfers`;
-const SOURCE = `${CACHE}/rats-source.txt`;
-const DEST = `${CACHE}/rats-received.txt`;
-
-function timeout(ms: number, what: string): Promise<never> {
-  return new Promise((_resolve, reject) =>
-    setTimeout(() => reject(new Error(`${what} within ${ms / 1000}s`)), ms),
-  );
+/** Resolves with the first value `listen` reports, or rejects after `ms`. */
+function first<T>(what: string, listen: (resolve: (value: T) => void) => () => void, ms = TIMEOUT_MS) {
+  return new Promise<T>((resolve, reject) => {
+    let unsubscribe = () => {};
+    const timer = setTimeout(() => {
+      unsubscribe();
+      reject(new Error(`no ${what} within ${ms} ms`));
+    }, ms);
+    unsubscribe = listen((value) => {
+      clearTimeout(timer);
+      unsubscribe();
+      resolve(value);
+    });
+  });
 }
 
-/** Poll until `check` holds. GossipSub forms its mesh on a heartbeat, so the
- *  interesting states here arrive a beat or two after the call that triggers them. */
-async function waitUntil(
-  check: () => boolean,
-  ms: number,
-  what: string,
-): Promise<void> {
-  const deadline = Date.now() + ms;
-  while (Date.now() < deadline) {
-    if (check()) return;
-    await new Promise<void>(resolve => setTimeout(() => resolve(), 100));
+/** A listening server and a dial-only client; `setUp` runs before either starts. */
+async function connectedPair(
+  log: (line: string) => void,
+  setUp: (server: RatsNode, client: RatsNode) => void = () => {},
+) {
+  const server = new RatsNode();
+  const client = new RatsNode({ dialOnly: true });
+  setUp(server, client);
+  const connected = first<string>('handshake', (done) => client.onPeerConnected(done));
+  server.start();
+  client.start();
+  log(`server ${server.localId.slice(0, 12)}... on port ${server.listenPort}`);
+  client.connect('127.0.0.1', server.listenPort);
+  const peer = await connected;
+  log(`handshake over ${client.peerInfo(peer)?.transport ?? '?'}`);
+  return { server, client };
+}
+
+async function chatTest(log: (line: string) => void) {
+  const { server, client } = await connectedPair(log, (s, c) => {
+    // The server echoes whatever lands on "chat" back to its sender.
+    s.onMessage('chat', (peerId, data) => s.send(peerId, 'chat', data));
+    c.onMessage('chat', () => {}); // the channel must exist before start
+  });
+  try {
+    const echoed = first<string>('echo', (done) => client.onMessage('chat', (_, data) => done(decodeUtf8(data))));
+    const text = `hello from ${Platform.OS} 👋`;
+    client.send(server.localId, 'chat', text);
+    const got = await echoed;
+    if (got !== text) throw new Error(`echo mismatch: ${got}`);
+    log(`echo verified: "${got}"`);
+
+    const gone = first<string>('disconnect', (done) => client.onPeerDisconnected((_, reason) => done(reason)));
+    client.disconnect(server.localId);
+    log(`disconnect reason: ${await gone}`);
+  } finally {
+    client.dispose();
+    server.dispose();
   }
-  throw new Error(`${what} within ${ms / 1000}s`);
 }
 
-function Demo() {
-  const [log, setLog] = useState<string[]>([]);
-  const [status, setStatus] = useState<Status>('idle');
-  const nodes = useRef<RatsNode[]>([]);
+async function fileTest(log: (line: string) => void) {
+  const dir = `${CachesDirectoryPath}/librats-example`;
+  await mkdir(`${dir}/tmp-a`);
+  await mkdir(`${dir}/tmp-b`);
+  const source = `${dir}/source.txt`;
+  const dest = `${dir}/received.txt`;
+  await unlink(dest).catch(() => {});
+  const body = 'librats file transfer test line\n'.repeat(16384); // 512 KiB
+  await writeFile(source, body, 'utf8');
 
-  const append = useCallback((line: string) => {
-    setLog(prev => [...prev, line]);
-  }, []);
+  const { server, client } = await connectedPair(log, (s, c) => {
+    s.enableFileTransfer({ tempDirectory: `${dir}/tmp-a` });
+    c.enableFileTransfer({ tempDirectory: `${dir}/tmp-b` });
+    s.onFileOffer((offer) => {
+      log(`offer: ${offer.name}, ${offer.size} bytes`);
+      s.acceptFile(offer.peerId, offer.transferId, dest);
+    });
+  });
+  try {
+    let progressEvents = 0;
+    const offProgress = server.onFileProgress(() => progressEvents++);
+    const done = first<FileCompletion>('completion', (resolve) => server.onFileComplete(resolve), 30000);
+    if (client.sendFile(server.localId, source) === 0) throw new Error('source not readable');
+    const completion = await done;
+    offProgress();
+    if (!completion.success) throw new Error('transfer failed');
+    const received = await readFile(dest, 'utf8');
+    if (received !== body) throw new Error('received bytes differ');
+    log(`${body.length} bytes received and identical, ${progressEvents} progress events`);
+  } finally {
+    client.dispose();
+    server.dispose();
+  }
+}
 
-  const stopAll = useCallback(() => {
-    for (const node of nodes.current) {
-      node.stop();
+async function pubsubTest(log: (line: string) => void) {
+  const { server, client } = await connectedPair(log, (s, c) => {
+    s.enablePubSub();
+    c.enablePubSub();
+  });
+  try {
+    const got = first<string>('publish', (done) =>
+      server.subscribe('rooms/test', (peerId, data) => {
+        if (peerId === client.localId) done(decodeUtf8(data)); // not our own echo
+      }),
+    );
+    const offClient = client.subscribe('rooms/test', () => {});
+    // Subscriptions are announced asynchronously and the mesh forms on the
+    // heartbeat: publish until a message gets through.
+    const timer = setInterval(() => client.publish('rooms/test', 'ping'), 250);
+    try {
+      log(`received "${await got}" over the mesh`);
+    } finally {
+      clearInterval(timer);
+      offClient();
     }
-    nodes.current = [];
-  }, []);
+  } finally {
+    client.dispose();
+    server.dispose();
+  }
+}
 
-  /** A connected pair with file transfer and pub/sub enabled on both.
-   *
-   *  `setup` runs once both nodes exist and their subsystems are enabled, but
-   *  before either one starts -- which is where every on*() registration has to
-   *  go. librats stores those handlers without a lock and dispatches them from
-   *  reactor threads, so registering on a running node is a data race, and the
-   *  binding throws rather than let one happen. subscribe() is the exception:
-   *  it takes the PubSub mutex and is safe at any time. */
-  const connectPair = useCallback(
-    async (setup?: (server: RatsNode, client: RatsNode) => void) => {
-      const server = createNode({ listenPort: 0, protocol: 'example/1.0' });
-      const client = createNode({
-        listenPort: 0,
-        protocol: 'example/1.0',
-        dialOnly: true, // the usual shape for a mobile peer
-      });
-      nodes.current = [server, client];
+export default function App() {
+  const [lines, setLines] = useState<string[]>([`librats ${libraryVersion()}`]);
+  const busy = useRef(false);
+  const log = useCallback((line: string) => setLines((all) => [...all, line]), []);
 
-      // Subsystems are opt-in and must be attached before start().
-      await mkdir(TEMP_DIR);
-      server.enableFileTransfer({ tempDirectory: TEMP_DIR });
-      client.enableFileTransfer({ tempDirectory: TEMP_DIR });
-
-      // A brisk heartbeat so mesh formation happens in a test-friendly time; the
-      // 1000ms default is tuned for real meshes, not for a two-node loopback.
-      server.enablePubSub({ heartbeatIntervalMs: 200 });
-      client.enablePubSub({ heartbeatIntervalMs: 200 });
-
-      setup?.(server, client);
-
-      // Both directions are needed, and they are different ids: each side's
-      // onPeerConnected reports *the other* node. Sending to the wrong one is
-      // silent -- sendFile still returns a transfer id, because it only checks that
-      // the file is readable, not that the peer exists.
-      const serverSawClient = new Promise<string>(resolve => {
-        server.onPeerConnected(resolve);
-      });
-      const clientSawServer = new Promise<string>(resolve => {
-        client.onPeerConnected(resolve);
-      });
-
-      if (!server.start()) throw new Error('server failed to start');
-      if (!client.start()) throw new Error('client failed to start');
-
-      client.connect('127.0.0.1', server.listenPort);
-      const [clientId, serverId] = await Promise.race([
-        Promise.all([serverSawClient, clientSawServer]),
-        timeout(15000, 'no handshake'),
-      ]);
-      return { server, client, clientId, serverId };
+  const run = useCallback(
+    (name: string, test: (log: (line: string) => void) => Promise<void>) => async () => {
+      if (busy.current) return;
+      busy.current = true;
+      log(`--- ${name}`);
+      try {
+        await test(log);
+        log('PASS');
+      } catch (e) {
+        log(`FAIL: ${e instanceof Error ? e.message : String(e)}`);
+      } finally {
+        busy.current = false;
+      }
     },
-    [],
+    [log],
   );
-
-  const runChat = useCallback(async () => {
-    stopAll();
-    setLog([]);
-    setStatus('running');
-    try {
-      // The resolver is captured before connectPair() so the handler can be
-      // registered inside setup, while the nodes are still stopped.
-      let resolveEcho!: (text: string) => void;
-      const echoed = new Promise<string>(resolve => {
-        resolveEcho = resolve;
-      });
-
-      const { client, serverId } = await connectPair((srv, cli) => {
-        srv.onMessage(CHANNEL, (from, data) => {
-          srv.send(from, CHANNEL, data); // echo straight back
-        });
-        cli.onMessage(CHANNEL, (_from, data) => resolveEcho(decodeUtf8(data)));
-      });
-      append(
-        `handshake with ${serverId.slice(0, 8)} over ` +
-          `${client.peerInfo(serverId)?.transport ?? 'nothing'}`,
-      );
-
-      client.send(serverId, CHANNEL, encodeUtf8(MESSAGE));
-      const reply = await Promise.race([echoed, timeout(15000, 'no echo')]);
-      if (reply !== MESSAGE) throw new Error(`echo mismatch: "${reply}"`);
-      append(`echo verified: "${reply}"`);
-
-      stopAll();
-      setStatus('pass');
-    } catch (error) {
-      append(`ERROR: ${error instanceof Error ? error.message : String(error)}`);
-      stopAll();
-      setStatus('fail');
-    }
-  }, [append, connectPair, stopAll]);
-
-  const runFile = useCallback(async () => {
-    stopAll();
-    setLog([]);
-    setStatus('running');
-    try {
-      // Contents are cheap to verify but not uniform, so a truncated or
-      // misordered transfer cannot pass by accident.
-      const unit = 'librats-file-transfer-';
-      const body = unit
-        .repeat(Math.ceil(FILE_BYTES / unit.length))
-        .slice(0, FILE_BYTES);
-      await writeFile(SOURCE, body, 'utf8');
-      if (await exists(DEST)) {
-        await unlink(DEST);
-      }
-      append(`wrote source: ${FILE_BYTES} bytes`);
-
-      // Settled from inside setup, so the callbacks are registered while the
-      // nodes are still stopped.
-      let progressEvents = 0;
-      let resolveDone!: (path: string) => void;
-      let rejectDone!: (error: Error) => void;
-      const done = new Promise<string>((resolve, reject) => {
-        resolveDone = resolve;
-        rejectDone = reject;
-      });
-
-      const { server, clientId } = await connectPair((_srv, cli) => {
-        // The receiver decides what to do with each offer. Ignoring one would
-        // occupy the sender until it times out.
-        cli.onFileOffer(offer => {
-          append(
-            `offer: "${offer.name}" ${offer.size} bytes, ` +
-              `${offer.files.length} file(s)${offer.isDirectory ? ', directory' : ''}`,
-          );
-          cli.acceptFile(offer.peerId, offer.transferId, DEST);
-        });
-
-        cli.onFileProgress(p => {
-          progressEvents += 1;
-          if (progressEvents === 1) {
-            append(
-              `first progress: ${p.percent.toFixed(0)}% ` +
-                `(${p.direction}, ${p.status}) ` +
-                `${(p.transferRateBps / 1024).toFixed(0)} KiB/s`,
-            );
-          }
-        });
-
-        cli.onFileComplete((_id, _peerId, success, path) => {
-          if (success) {
-            resolveDone(path);
-          } else {
-            rejectDone(new Error('transfer reported failure'));
-          }
-        });
-      });
-      append(`handshake with ${clientId.slice(0, 8)}`);
-
-      const transferId = server.sendFile(clientId, SOURCE);
-      if (transferId === 0) throw new Error('sendFile rejected the source path');
-      append(`sending, transfer id ${transferId}`);
-
-      const path = await Promise.race([
-        done,
-        timeout(60000, 'transfer incomplete'),
-      ]);
-      append(`complete: ${path.replace(CACHE, '<cache>')}`);
-      append(`progress events: ${progressEvents}`);
-
-      // Verify the bytes actually arrived intact, not just that an event fired.
-      const received = await readFile(DEST, 'utf8');
-      if (received.length !== body.length) {
-        throw new Error(`size mismatch: ${received.length} vs ${body.length}`);
-      }
-      if (received !== body) throw new Error('content mismatch');
-      append(`verified ${received.length} bytes byte-for-byte`);
-
-      const stats = server.transferStats();
-      append(
-        `sender stats: ${stats.bytesSent} bytes sent, ${stats.completed} completed`,
-      );
-
-      stopAll();
-      setStatus('pass');
-    } catch (error) {
-      append(`ERROR: ${error instanceof Error ? error.message : String(error)}`);
-      stopAll();
-      setStatus('fail');
-    }
-  }, [append, connectPair, stopAll]);
-
-  const runPubSub = useCallback(async () => {
-    stopAll();
-    setLog([]);
-    setStatus('running');
-    try {
-      const { server, client, clientId } = await connectPair();
-      append(`handshake with ${clientId.slice(0, 8)}`);
-
-      // Both sides subscribe, so the publisher pushes along a real mesh rather
-      // than the short-lived fanout set used for unsubscribed topics.
-      const received = new Promise<string>(resolve => {
-        client.subscribe(TOPIC, (_peerId, _topic, data) =>
-          resolve(decodeUtf8(data)),
-        );
-      });
-      // A subscribed publisher also hears its own message, tagged with its own
-      // peer id -- which is how a chat UI tells its messages apart from a
-      // peer's, so it is worth asserting rather than treating as noise.
-      const heardSelf = new Promise<string>(resolve => {
-        server.subscribe(TOPIC, peerId => resolve(peerId));
-      });
-
-      if (!client.isSubscribed(TOPIC)) throw new Error('subscribe did not register');
-      append(`subscribed topics: ${client.subscribedTopics().join(', ')}`);
-
-      // SUBSCRIBE is announced asynchronously and GRAFT rides the heartbeat, so
-      // publishing straight away would reach nobody.
-      await waitUntil(
-        () => server.meshPeers(TOPIC).includes(clientId),
-        15000,
-        'mesh did not form',
-      );
-      append(
-        `mesh formed: ${server.meshPeers(TOPIC).length} peer(s), ` +
-          `${server.topicPeers(TOPIC).length} known subscriber(s)`,
-      );
-
-      server.publish(TOPIC, encodeUtf8(GOSSIP));
-      const got = await Promise.race([received, timeout(15000, 'no gossip')]);
-      if (got !== GOSSIP) throw new Error(`payload mismatch: "${got}"`);
-      append(`subscriber received: "${got}"`);
-
-      const selfId = await Promise.race([
-        heardSelf,
-        timeout(15000, 'publisher did not hear itself'),
-      ]);
-      if (selfId !== server.localId) {
-        throw new Error(`self-delivery tagged ${selfId.slice(0, 8)}, not own id`);
-      }
-      append(`publisher heard itself, tagged ${selfId.slice(0, 8)} (own id)`);
-
-      client.unsubscribe(TOPIC);
-      if (client.isSubscribed(TOPIC)) throw new Error('unsubscribe did not take');
-      append('unsubscribed');
-
-      stopAll();
-      setStatus('pass');
-    } catch (error) {
-      append(`ERROR: ${error instanceof Error ? error.message : String(error)}`);
-      stopAll();
-      setStatus('fail');
-    }
-  }, [append, connectPair, stopAll]);
-
-  const busy = status === 'running';
 
   return (
-    <View style={styles.screen}>
-      <Text style={styles.title}>librats</Text>
-      <Text style={styles.subtitle}>two nodes, one device</Text>
-
-      <View style={styles.row}>
-        <TouchableOpacity
-          style={[styles.button, busy && styles.buttonDisabled]}
-          onPress={runChat}
-          disabled={busy}>
-          <Text style={styles.buttonText}>chat test</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.button, busy && styles.buttonDisabled]}
-          onPress={runFile}
-          disabled={busy}>
-          <Text style={styles.buttonText}>file test</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.button, busy && styles.buttonDisabled]}
-          onPress={runPubSub}
-          disabled={busy}>
-          <Text style={styles.buttonText}>pubsub test</Text>
-        </TouchableOpacity>
+    <View style={styles.root}>
+      <View style={styles.buttons}>
+        <Button title="chat test" onPress={run('chat', chatTest)} />
+        <Button title="file test" onPress={run('file', fileTest)} />
+        <Button title="pubsub test" onPress={run('pubsub', pubsubTest)} />
       </View>
-
-      <View style={styles.statusRow}>
-        {busy && <ActivityIndicator />}
-        {status === 'pass' && <Text style={styles.pass}>PASS</Text>}
-        {status === 'fail' && <Text style={styles.fail}>FAIL</Text>}
-      </View>
-
-      <ScrollView style={styles.log} contentContainerStyle={styles.logContent}>
-        {log.map((line, i) => (
-          <Text key={i} style={styles.logLine}>
+      <ScrollView style={styles.log}>
+        {lines.map((line, i) => (
+          <Text key={i} style={styles.line}>
             {line}
           </Text>
         ))}
@@ -383,41 +173,12 @@ function Demo() {
   );
 }
 
-export default function App() {
-  return <Demo />;
-}
-
+// Plain padding instead of a safe-area library: react-native-safe-area-context's
+// Fabric component has needed debug-only React Native symbols the prebuilt core
+// does not export, which fails the iOS link.
 const styles = StyleSheet.create({
-  // Explicit top inset instead of a safe-area library: this is a test harness,
-  // and one less native dependency is one less thing that can fail to link.
-  screen: {
-    flex: 1,
-    backgroundColor: '#0d1117',
-    paddingHorizontal: 20,
-    paddingTop: Platform.OS === 'ios' ? 60 : 32,
-    paddingBottom: 20,
-  },
-  title: { fontSize: 32, fontWeight: '700', color: '#e6edf3' },
-  subtitle: { fontSize: 14, color: '#8b949e', marginBottom: 20 },
-  row: { flexDirection: 'row', gap: 8 },
-  button: {
-    flex: 1,
-    backgroundColor: '#238636',
-    paddingVertical: 14,
-    borderRadius: 8,
-    alignItems: 'center',
-  },
-  buttonDisabled: { backgroundColor: '#30363d' },
-  buttonText: { color: '#fff', fontSize: 14, fontWeight: '600' },
-  statusRow: { height: 40, justifyContent: 'center', alignItems: 'center' },
-  pass: { color: '#3fb950', fontSize: 20, fontWeight: '700' },
-  fail: { color: '#f85149', fontSize: 20, fontWeight: '700' },
-  log: { flex: 1, backgroundColor: '#161b22', borderRadius: 8 },
-  logContent: { padding: 12 },
-  logLine: {
-    color: '#c9d1d9',
-    fontFamily: 'Menlo',
-    fontSize: 11,
-    marginBottom: 4,
-  },
+  root: { flex: 1, paddingTop: 60, paddingHorizontal: 16, backgroundColor: '#fff' },
+  buttons: { flexDirection: 'row', justifyContent: 'space-around', marginBottom: 12 },
+  log: { flex: 1 },
+  line: { fontFamily: Platform.select({ ios: 'Menlo', default: 'monospace' }), fontSize: 12, color: '#222' },
 });

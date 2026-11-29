@@ -9,11 +9,11 @@
     "androidCxxLibName": "LibratsRN"
   },
   "autolinking": {
-    "RatsNode": {
-      "all": {
-        "language": "c++",
-        "implementationClassName": "HybridRatsNode"
-      }
+    "NativeNode": {
+      "all": { "language": "c++", "implementationClassName": "HybridNativeNode" }
+    },
+    "NativeLibrary": {
+      "all": { "language": "c++", "implementationClassName": "HybridNativeLibrary" }
     }
   },
   "ignorePaths": ["node_modules", "example"]

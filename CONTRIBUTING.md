@@ -428,8 +428,8 @@ librats/
 ├── nodejs/                     # Node.js bindings
 ├── python/                     # Python bindings
 ├── android/                    # Android integration (JNI + Java API)
-├── react-native/               # React Native package (Nitro Modules, C++)
-├── ios/                        # iOS XCFramework build of the core
+├── ios/                        # Swift package over the C ABI + XCFramework build
+├── react-native/               # React Native package (Nitro Modules, C++ + TypeScript)
 ├── .github/workflows/          # CI configuration
 ├── CMakeLists.txt             # Build configuration
 └── README.md                  # Project documentation
@@ -473,10 +473,8 @@ When contributing language bindings:
 - **Node.js**: `nodejs/` - Native addon with TypeScript support
 - **Python**: `python/` - ctypes-based wrapper
 - **Android/Java**: `android/` - JNI integration
-- **iOS**: `ios/` - XCFramework of the core; Swift imports the C API directly
-- **React Native**: `react-native/` - Nitro module over the C++ API (not the C API)
-- **React Native**: `react-native/` - one C++ Nitro Modules `HybridObject` shared by iOS and Android
-- **iOS**: `ios/` - `XCFramework` build of the core; Swift imports the C ABI directly
+- **Swift (iOS, macOS)**: `ios/` - the `Librats` Swift package over the C ABI, with the core as an `XCFramework`
+- **React Native**: `react-native/` - one C++ Nitro Modules implementation over the C++ API (not the C API), shared by iOS and Android, with a TypeScript `RatsNode` on top
 
 ## Documentation
 
