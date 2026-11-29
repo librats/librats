@@ -238,11 +238,11 @@ TEST(SendQueueTest, ALaneThatNeverDrainsHoldsOnlyItsBacklog) {
     uint64_t nonce = 0;
     constexpr size_t kBacklog = 16;
     const std::string big(SendQueue::kPackLimit + 1, 'b');   // a chunk of its own each
-    const std::string small(100, 's');                       // packed with others
+    const std::string little(100, 's');                       // packed with others
     for (size_t i = 0; i < kBacklog; ++i) q.push(lane(MessageType::FileChunk), ByteView(big));
     size_t peak = 0;
     for (int i = 0; i < 20000; ++i) {
-        q.push(lane(MessageType::FileChunk), ByteView(i % 3 ? big : small));
+        q.push(lane(MessageType::FileChunk), ByteView(i % 3 ? big : little));
         ASSERT_TRUE(q.seal_next(kPlain, nonce++, out, Deadline{}));
         out.clear();
         ASSERT_FALSE(q.empty());

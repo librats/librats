@@ -499,9 +499,9 @@ TEST_F(IOPollerTest, ModifyRemovesWriteInterest) {
 // it reported has been used, so the owner has to use it.
 TEST_F(IOPollerTest, AFullSendBufferIsNotReportedWritableUntilThereIsRoom) {
     auto pair = create_connected_pair();
-    const int small = 8 * 1024;   // quick to fill; the server reads nothing yet
-    setsockopt(pair.client, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&small), sizeof small);
-    setsockopt(pair.server, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&small), sizeof small);
+    const int buffer_bytes = 8 * 1024;   // quick to fill; the server reads nothing yet
+    setsockopt(pair.client, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&buffer_bytes), sizeof buffer_bytes);
+    setsockopt(pair.server, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&buffer_bytes), sizeof buffer_bytes);
 
     std::vector<char> chunk(64 * 1024, 'x');
     // Write until the socket takes nothing; how much it took.
@@ -557,9 +557,9 @@ TEST_F(IOPollerTest, AFullSendBufferIsNotReportedWritableUntilThereIsRoom) {
 // batch, so the second look blocks.
 TEST_F(IOPollerTest, AFilteredCompletionDoesNotLeaveItsSocketUnwatched) {
     auto a = create_connected_pair();
-    const int small = 8 * 1024;
-    setsockopt(a.client, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&small), sizeof small);
-    setsockopt(a.server, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&small), sizeof small);
+    const int buffer_bytes = 8 * 1024;
+    setsockopt(a.client, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&buffer_bytes), sizeof buffer_bytes);
+    setsockopt(a.server, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&buffer_bytes), sizeof buffer_bytes);
     std::vector<char> chunk(64 * 1024, 'x');
     while (send(a.client, chunk.data(), static_cast<int>(chunk.size()), 0) > 0) {}
     ASSERT_TRUE(poller_->add(a.client, PollIn));
