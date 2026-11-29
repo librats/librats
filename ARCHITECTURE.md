@@ -659,9 +659,10 @@ Everything non-C++ except React Native is built on one C ABI:
 - **Threading is the same as C++:** callbacks fire on a reactor thread — don't
   block in them — and node callbacks must be registered before `rats_start()`.
 
-The Node.js (`nodejs/`), Python (`python/`), Java/Android (`android/`) and Swift
-(`ios/`, a Swift package over an `XCFramework` of the core) wrappers sit on top of
-this C ABI. React Native (`react-native/`) is the exception: one C++ Nitro Modules
+The Node.js (`nodejs/`), Python (`python/`), Java/Android (`android/`), Swift
+(`ios/`, a Swift package over an `XCFramework` of the core) and Rust (`rust/`, the
+`librats` crate over `librats-sys`, whose build script runs the root CMake)
+wrappers sit on top of this C ABI. React Native (`react-native/`) is the exception: one C++ Nitro Modules
 implementation, shared by iOS and Android, that calls the C++ `Node` API itself,
 with a TypeScript class over it. **The rule for
 contributors:** when you add a public C++ capability that should be reachable
@@ -692,7 +693,7 @@ The directory tree mirrors the layers in this document:
 | `src/librats/bindings` | the C ABI all FFI bindings build on |
 | `tests/` | GoogleTest suites — one `test_*.cpp` per area |
 | `bench/` | benchmark suites (see `bench/README.md`) |
-| `nodejs/`, `python/`, `android/`, `ios/`, `react-native/` | the language bindings and mobile packages (all over the C ABI except React Native, which uses the C++ API) |
+| `nodejs/`, `python/`, `android/`, `ios/`, `rust/`, `react-native/` | the language bindings and mobile packages (all over the C ABI except React Native, which uses the C++ API) |
 
 ---
 

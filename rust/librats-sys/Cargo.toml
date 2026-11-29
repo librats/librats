@@ -1,0 +1,18 @@
+[package]
+name = "librats-sys"
+description = "Raw FFI bindings to the librats C ABI, and a build of the C++ core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+links = "rats"
+build = "build.rs"
+
+[features]
+# Compile the core with RATS_SEARCH_FEATURES (the BitTorrent client). Without it
+# the rats_bt_* calls exist and return RATS_ERR_NOT_ENABLED.
+bittorrent = []
+
+[build-dependencies]
+cmake = "0.1"
+cc = "1"

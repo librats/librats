@@ -1,0 +1,38 @@
+name: Rust
+
+on:
+  push:
+    branches: [main, master]
+    paths: ['rust/**', 'src/**', 'cmake/**', 'CMakeLists.txt', '.github/workflows/rust.yml']
+  pull_request:
+    branches: [main, master]
+    paths: ['rust/**', 'src/**', 'cmake/**', 'CMakeLists.txt', '.github/workflows/rust.yml']
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    defaults:
+      run:
+        working-directory: rust
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test
+
+      - name: Test (release, BitTorrent)
+        run: cargo test --release --features librats/bittorrent

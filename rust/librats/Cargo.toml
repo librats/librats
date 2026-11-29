@@ -1,0 +1,16 @@
+[package]
+name = "librats"
+description = "Safe Rust API for librats: encrypted peer-to-peer networking"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords = ["p2p", "networking", "dht", "nat-traversal", "noise"]
+categories = ["network-programming", "api-bindings"]
+
+[features]
+# Build the core with its BitTorrent client and expose Node::enable_bittorrent.
+bittorrent = ["librats-sys/bittorrent"]
+
+[dependencies]
+librats-sys = { path = "../librats-sys", version = "0.1.0" }

@@ -429,6 +429,7 @@ librats/
 ├── python/                     # Python bindings
 ├── android/                    # Android integration (JNI + Java API)
 ├── ios/                        # Swift package over the C ABI + XCFramework build
+├── rust/                       # Rust crates: librats (safe API) over librats-sys (FFI + core build)
 ├── react-native/               # React Native package (Nitro Modules, C++ + TypeScript)
 ├── .github/workflows/          # CI configuration
 ├── CMakeLists.txt             # Build configuration
@@ -474,6 +475,7 @@ When contributing language bindings:
 - **Python**: `python/` - ctypes-based wrapper
 - **Android/Java**: `android/` - JNI integration
 - **Swift (iOS, macOS)**: `ios/` - the `Librats` Swift package over the C ABI, with the core as an `XCFramework`
+- **Rust**: `rust/` - the `librats` crate over `librats-sys` (hand-written FFI declarations, checked against the C struct layout by a test); `cargo test` in `rust/` builds the core and runs two-node tests
 - **React Native**: `react-native/` - one C++ Nitro Modules implementation over the C++ API (not the C API), shared by iOS and Android, with a TypeScript `RatsNode` on top
 
 ## Documentation
