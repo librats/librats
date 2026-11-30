@@ -36,10 +36,20 @@
  * This stage covers the case where the two ends share a peer — the same topology
  * HolePunch already relies on for its rendezvous, and the one a bootstrap or DHT
  * mesh produces on its own. The initiator asks a few of its peers "do you hold
- * this id?" (Probe) and opens a circuit with the first that says yes. Probing
+ * this id?" (Probe) and opens a circuit with the best that says yes. Probing
  * first, rather than opening with everybody at once, is what keeps a successful
  * search from producing three redundant connections to the same peer — each with
  * its own handshake — for the peer table to then tear two of down.
+ *
+ * The best is one that forwards datagrams on both legs — an end-to-end datagram
+ * connection, which sees its whole path and goes quiet when either leg does —
+ * opened through as it answers; others are waited on for a moment (Config::settle)
+ * in case one such comes — unless every peer asked has answered already, yes or
+ * no (ProbeNone), and with only noes the attempt ends there. And a relay through which the target was just lost, its
+ * connection broken rather than closed, comes last for a while (avoid_lost): a
+ * relay whose own leg to the target keeps breaking — a network that blocks it —
+ * would otherwise win every attempt and lose every circuit, with another peer of
+ * both ends standing by.
  *
  * Not covered here, deliberately: reaching a peer with whom we share NO peer. That
  * needs reservations (a node asking a relay to hold a slot for it) and a way to
@@ -96,6 +106,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -112,7 +123,8 @@ public:
 
         /// Peers asked whether they hold a target, per attempt. Small: each probe
         /// is a question to somebody who probably cannot help, and one useful
-        /// answer is all an attempt needs.
+        /// answer is all an attempt needs. A relay the target was lost through
+        /// (avoid_lost) is asked on top of these, last.
         size_t max_probes = 3;
 
         /// Circuits this node may hold open as a client at once. Bounds both memory
@@ -127,6 +139,22 @@ public:
         /// How long after a failed attempt before the same target may be tried
         /// again. Only an attempt WE started ever ends in one.
         std::chrono::milliseconds cooldown{60000};
+
+        /// How long an attempt waits, once a relay has answered, for one that
+        /// forwards datagrams on both legs, before it opens through the best it
+        /// has. One that does is opened through as it answers, and the best is
+        /// taken at once when every peer asked has answered. Only a peer that
+        /// stays silent — an older one, or one past its request budget — is
+        /// waited for. Checked on the tick: up to `tick` longer.
+        std::chrono::milliseconds settle{400};
+
+        /// How long a relay through which a peer was lost — its connection
+        /// broken (reset, gone silent), not closed — comes after every other
+        /// relay of that peer: asked still, and taken if nobody else holds the
+        /// peer. Our own link to the relay going is not counted against it, and
+        /// clears what was; nor is the relay ending a circuit at its own cap
+        /// (max_circuit_duration). 0: never.
+        std::chrono::milliseconds avoid_lost{std::chrono::minutes(10)};
 
         // ── Accepting circuits opened to us ─────────────────────────────────
 
@@ -143,6 +171,12 @@ public:
         /// spends real bandwidth on somebody else's connection, so it is opted into
         /// rather than assumed. A mesh in which nobody serves cannot relay at all.
         bool serve = false;
+
+        /// When serving, whom this node carries circuits between: asked of every
+        /// Probe and Open with the peer asking and the peer it asks for. Unset,
+        /// any two it holds directly — set, a room's member can carry the room's
+        /// members, and nobody else, through itself. Runs on a reactor thread.
+        std::function<bool(const PeerId& from, const PeerId& to)> may_carry;
 
         /// Circuits this node will carry for others at once.
         size_t max_circuits = 32;

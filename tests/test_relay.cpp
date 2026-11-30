@@ -70,6 +70,7 @@ constexpr uint8_t kOpOpen    = 1;
 constexpr uint8_t kOpDeny    = 4;
 constexpr uint8_t kOpProbe   = 8;
 constexpr uint8_t kOpProbeOk = 9;
+constexpr uint8_t kOpProbeNone = 11;
 
 constexpr uint8_t kDenyNoTarget      = 0;
 constexpr uint8_t kDenyNotPermitted  = 1;
@@ -343,9 +344,10 @@ TEST(RelayE2E, ARelayRefusesATargetItDoesNotHold) {
         << "the relay neither carried nor refused the request";
     EXPECT_EQ(*watcher.deny_reason(), kDenyNoTarget);
 
-    // And it does not even admit to knowing a stranger when asked.
+    // And it does not even admit to knowing a stranger when asked: it says no.
     client.send(hub.local_id(), MessageType::Relay, ByteView(probe_request(stranger)));
-    std::this_thread::sleep_for(300ms);
+    ASSERT_TRUE(wait_for([&] { return watcher.count_of(kOpProbeNone) == 1u; }, 5s))
+        << "the relay left the probe unanswered";
     EXPECT_EQ(watcher.count_of(kOpProbeOk), 0u);
 
     client.stop();
@@ -370,6 +372,14 @@ TEST(RelayE2E, ANodeThatDoesNotServeSaysSo) {
                 ByteView(open_request(2, client.local_id())));
     ASSERT_TRUE(wait_for([&] { return watcher.deny_reason().has_value(); }, 5s));
     EXPECT_EQ(*watcher.deny_reason(), kDenyNotPermitted);
+
+    // And a probe is answered no, so the asker need not wait for it.
+    std::array<uint8_t, PeerId::kSize> raw{};
+    raw[0] = 0xEE;
+    const PeerId stranger = *PeerId::from_bytes(ByteView(raw.data(), raw.size()));
+    client.send(hub.local_id(), MessageType::Relay, ByteView(probe_request(stranger)));
+    ASSERT_TRUE(wait_for([&] { return watcher.count_of(kOpProbeNone) == 1u; }, 5s));
+    EXPECT_EQ(watcher.count_of(kOpProbeOk), 0u);
 
     client.stop();
     hub.stop();
@@ -398,10 +408,10 @@ TEST(RelayE2E, CircuitsAreNotChained) {
     ASSERT_TRUE(wait_for([&] { return watcher.deny_reason().has_value(); }, 5s));
     EXPECT_EQ(*watcher.deny_reason(), kDenyLoop) << "a circuit was extended into a chain";
 
-    // Nor will it point anyone at a peer it only reaches by relay.
+    // Nor will it point anyone at a peer it only reaches by relay: it says no.
     onward.send(trio.a.local_id(), MessageType::Relay,
                 ByteView(probe_request(trio.b.local_id())));
-    std::this_thread::sleep_for(300ms);
+    ASSERT_TRUE(wait_for([&] { return watcher.count_of(kOpProbeNone) == 1u; }, 5s));
     EXPECT_EQ(watcher.count_of(kOpProbeOk), 0u);
 
     onward.stop();
@@ -953,4 +963,403 @@ TEST(RelayE2E, ATargetThatDoesNotTakeDatagramsGetsAByteStream) {
     a.stop();
     target.stop();
     hub.stop();
+}
+
+// A relay may be told whom it carries — a room's member its fellow members, and
+// nobody else. Asked for anyone else it says nothing to the probe and refuses
+// the open, and it carries them once it may.
+TEST(RelayE2E, ARelayCarriesOnlyWhomItMay) {
+    auto allowed = std::make_shared<std::atomic<bool>>(false);
+    Relay::Config hub = serving();
+    hub.may_carry = [allowed](const PeerId&, const PeerId&) { return allowed->load(); };
+    Relay::Config ends;
+    ends.open_timeout = 500ms;
+    ends.cooldown     = 0ms;
+    Trio trio(hub, ends);
+    ASSERT_TRUE(trio.start());
+
+    ASSERT_TRUE(trio.relay_a->connect_via_relay(trio.b.local_id()));
+    ASSERT_TRUE(wait_for([&] { return trio.relay_a->attempts() == 0u; }, 5s));
+    EXPECT_FALSE(trio.a.peer(trio.b.local_id()).has_value())
+        << "carried between peers it was told not to";
+    EXPECT_EQ(trio.relay_hub->carried_circuits(), 0u);
+
+    allowed->store(true);
+    ASSERT_TRUE(trio.relay_a->connect_via_relay(trio.b.local_id()));
+    EXPECT_TRUE(wait_for([&] { return relayed(trio.a, trio.b.local_id()); }));
+}
+
+namespace {
+
+/// A and B, and two relays of both: `forwarding` holds both over UDP, so it
+/// forwards datagrams end to end; `streaming` holds B over TCP, so through it a
+/// circuit is a byte stream.
+struct TwoRelays {
+    Node   forwarding{listening_config()};
+    Node   streaming{listening_config(TransportKind::Tcp)};
+    Node   a{listening_config()};
+    Node   b{listening_config()};
+    Relay* relay_forwarding = nullptr;
+    Relay* relay_streaming  = nullptr;
+    Relay* relay_a          = nullptr;
+
+    explicit TwoRelays(Relay::Config a_config = Relay::Config(),
+                       Relay::Config forwarding_config = serving()) {
+        relay_forwarding = forwarding.add_subsystem(std::make_unique<Relay>(std::move(forwarding_config)));
+        relay_streaming  = streaming.add_subsystem(std::make_unique<Relay>(serving()));
+        relay_a          = a.add_subsystem(std::make_unique<Relay>(std::move(a_config)));
+        b.add_subsystem(std::make_unique<Relay>(Relay::Config()));
+    }
+
+    bool start() {
+        if (!forwarding.start() || !streaming.start() || !a.start() || !b.start()) return false;
+        a.connect("127.0.0.1", forwarding.listen_port());
+        a.connect("127.0.0.1", streaming.listen_port());
+        b.connect("127.0.0.1", forwarding.listen_port());
+        streaming.connect("127.0.0.1", b.listen_port());   // the streaming relay's TCP
+        return wait_for([this] {
+            return forwarding.peer_count() == 2 && streaming.peer_count() == 2 &&
+                   relay_a->serves(forwarding.local_id()) &&
+                   relay_a->serves(streaming.local_id());
+        });
+    }
+
+    ~TwoRelays() {
+        a.stop();
+        b.stop();
+        forwarding.stop();
+        streaming.stop();
+    }
+};
+
+} // namespace
+
+// Of two relays that both hold the target, the one through which the circuit is
+// an end-to-end datagram connection is taken, whichever answered first.
+TEST(RelayE2E, ARelayThatForwardsDatagramsIsTakenFirst) {
+    TwoRelays net;
+    ASSERT_TRUE(net.start());
+    ASSERT_EQ(transport_to(net.streaming, net.b.local_id()), TransportKind::Tcp);
+
+    ASSERT_TRUE(net.relay_a->connect_via_relay(net.b.local_id()));
+    ASSERT_TRUE(wait_for([&] { return relayed(net.a, net.b.local_id()); }));
+    EXPECT_EQ(net.relay_forwarding->forwarded_circuits(), 1u);
+    EXPECT_EQ(net.relay_streaming->carried_circuits(), 0u);
+}
+
+// A relay whose leg to the target broke — a network that blocks it, say — would
+// win every attempt and lose every circuit. The target lost through it, the next
+// attempt goes through another relay of both, though this one would rank first.
+TEST(RelayE2E, ARelayAPeerWasLostThroughComesLast) {
+    TwoRelays net;
+    ASSERT_TRUE(net.start());
+
+    ASSERT_TRUE(net.relay_a->connect_via_relay(net.b.local_id()));
+    ASSERT_TRUE(wait_for([&] { return relayed(net.a, net.b.local_id()); }));
+    ASSERT_EQ(net.relay_forwarding->carried_circuits(), 1u);
+
+    // B's link to the relay breaks, and with it the circuit: A loses B.
+    const auto leg = net.b.peer(net.forwarding.local_id());
+    ASSERT_TRUE(leg.has_value());
+    leg->disconnect();
+    ASSERT_TRUE(wait_for([&] { return !net.a.peer(net.b.local_id()).has_value(); }))
+        << "A never noticed the circuit end";
+
+    // And comes back, the relay holding B again as before.
+    net.b.connect("127.0.0.1", net.forwarding.listen_port());
+    ASSERT_TRUE(wait_for([&] { return net.forwarding.peer_count() == 2; }));
+
+    ASSERT_TRUE(net.relay_a->connect_via_relay(net.b.local_id()));
+    ASSERT_TRUE(wait_for([&] { return relayed(net.a, net.b.local_id()); }));
+    EXPECT_EQ(net.relay_streaming->carried_circuits(), 1u)
+        << "the attempt went back through the relay B was just lost through";
+    EXPECT_EQ(net.relay_forwarding->carried_circuits(), 0u);
+}
+
+// A circuit the relay itself ended at its cap (max_circuit_duration) was not lost:
+// no leg broke, and the relay does not come last for it — the next attempt takes
+// it first again, as the one that forwards datagrams end to end.
+TEST(RelayE2E, ACircuitEndedAtTheRelaysCapDoesNotCountAgainstIt) {
+    Relay::Config capped = serving();
+    capped.max_circuit_duration = std::chrono::seconds(1);
+    TwoRelays net(Relay::Config(), std::move(capped));
+    ASSERT_TRUE(net.start());
+
+    ASSERT_TRUE(net.relay_a->connect_via_relay(net.b.local_id()));
+    ASSERT_TRUE(wait_for([&] { return relayed(net.a, net.b.local_id()); }));
+    ASSERT_EQ(net.relay_forwarding->carried_circuits(), 1u);
+
+    // The relay ends it at its cap, and A loses B with it.
+    ASSERT_TRUE(wait_for([&] { return !net.a.peer(net.b.local_id()).has_value(); }))
+        << "the relay never ended the circuit at its cap";
+    ASSERT_TRUE(wait_for([&] { return net.relay_forwarding->carried_circuits() == 0u; }));
+
+    ASSERT_TRUE(net.relay_a->connect_via_relay(net.b.local_id()));
+    ASSERT_TRUE(wait_for([&] { return relayed(net.a, net.b.local_id()); }));
+    EXPECT_EQ(net.relay_forwarding->forwarded_circuits(), 1u)
+        << "the relay was held to blame for its own cap";
+    EXPECT_EQ(net.relay_streaming->carried_circuits(), 0u);
+}
+
+// It is our own link to the relay that went, not the relay's leg to the target:
+// that is no reason to put the relay last, and the next attempt takes it first
+// again — it forwards datagrams end to end.
+TEST(RelayE2E, LosingOurOwnLinkToARelayDoesNotCountAgainstIt) {
+    TwoRelays net;
+    ASSERT_TRUE(net.start());
+
+    ASSERT_TRUE(net.relay_a->connect_via_relay(net.b.local_id()));
+    ASSERT_TRUE(wait_for([&] { return relayed(net.a, net.b.local_id()); }));
+    ASSERT_EQ(net.relay_forwarding->carried_circuits(), 1u);
+
+    // A's own link to the relay goes, and the circuit with it.
+    const auto link = net.a.peer(net.forwarding.local_id());
+    ASSERT_TRUE(link.has_value());
+    link->disconnect();
+    ASSERT_TRUE(wait_for([&] { return !net.a.peer(net.b.local_id()).has_value(); }))
+        << "A never noticed the circuit end";
+    ASSERT_TRUE(wait_for([&] { return net.relay_forwarding->carried_circuits() == 0u; }));
+
+    net.a.connect("127.0.0.1", net.forwarding.listen_port());
+    ASSERT_TRUE(wait_for([&] {
+        return net.forwarding.peer_count() == 2 && net.relay_a->serves(net.forwarding.local_id());
+    }));
+
+    ASSERT_TRUE(net.relay_a->connect_via_relay(net.b.local_id()));
+    ASSERT_TRUE(wait_for([&] { return relayed(net.a, net.b.local_id()); }));
+    EXPECT_EQ(net.relay_forwarding->carried_circuits(), 1u)
+        << "the relay was held to blame for A's own link";
+    EXPECT_EQ(net.relay_streaming->carried_circuits(), 0u);
+}
+
+// A relay the target was lost through comes last, but is still asked: with more
+// peers than max_probes, none of which holds the target, it is the only way there
+// and must not be the one the cut leaves out.
+TEST(RelayE2E, ARelayAPeerWasLostThroughIsStillAsked) {
+    Relay::Config ends;
+    ends.max_probes = 2;
+    Node   x{listening_config()};
+    Node   decoy1{listening_config()};
+    Node   decoy2{listening_config()};
+    Node   a{listening_config()};
+    Node   b{listening_config()};
+    Relay* relay_x = x.add_subsystem(std::make_unique<Relay>(serving()));
+    Relay* relay_1 = decoy1.add_subsystem(std::make_unique<Relay>(serving()));
+    Relay* relay_2 = decoy2.add_subsystem(std::make_unique<Relay>(serving()));
+    Relay* relay_a = a.add_subsystem(std::make_unique<Relay>(ends));
+    b.add_subsystem(std::make_unique<Relay>(Relay::Config()));
+    ASSERT_TRUE(x.start() && decoy1.start() && decoy2.start() && a.start() && b.start());
+
+    // A knows only X at first, so the first circuit goes through it.
+    a.connect("127.0.0.1", x.listen_port());
+    b.connect("127.0.0.1", x.listen_port());
+    ASSERT_TRUE(wait_for([&] { return x.peer_count() == 2 && relay_a->serves(x.local_id()); }));
+    ASSERT_TRUE(relay_a->connect_via_relay(b.local_id()));
+    ASSERT_TRUE(wait_for([&] { return relayed(a, b.local_id()); }));
+
+    // B's link to X breaks, and A loses B through X.
+    const auto leg = b.peer(x.local_id());
+    ASSERT_TRUE(leg.has_value());
+    leg->disconnect();
+    ASSERT_TRUE(wait_for([&] { return !a.peer(b.local_id()).has_value(); }));
+    b.connect("127.0.0.1", x.listen_port());
+    ASSERT_TRUE(wait_for([&] { return x.peer_count() == 2; }));
+
+    // Now A has more relays than it asks, and only X holds B.
+    a.connect("127.0.0.1", decoy1.listen_port());
+    a.connect("127.0.0.1", decoy2.listen_port());
+    ASSERT_TRUE(wait_for([&] {
+        return relay_a->serves(decoy1.local_id()) && relay_a->serves(decoy2.local_id());
+    }));
+
+    ASSERT_TRUE(relay_a->connect_via_relay(b.local_id()));
+    EXPECT_TRUE(wait_for([&] { return relayed(a, b.local_id()); }))
+        << "the relay the target was lost through was never asked";
+    EXPECT_EQ(relay_x->carried_circuits(), 1u);
+    EXPECT_EQ(relay_1->carried_circuits() + relay_2->carried_circuits(), 0u);
+
+    a.stop();
+    b.stop();
+    decoy1.stop();
+    decoy2.stop();
+    x.stop();
+}
+
+// Of the two relays asked, one holds the target over TCP — a byte stream, not the
+// best there could be — and the other does not hold it at all and says so. With
+// nobody left to hear from there is nothing to wait for: the circuit opens at
+// once, not after `settle`.
+TEST(RelayE2E, WithEveryRelayHeardFromTheBestIsTakenAtOnce) {
+    Relay::Config ends;
+    ends.settle       = 30s;   // what the attempt would wait, were it to wait
+    ends.open_timeout = 60s;
+    Node   decoy{listening_config()};
+    Node   streaming{listening_config(TransportKind::Tcp)};
+    Node   a{listening_config()};
+    Node   b{listening_config()};
+    Relay* relay_decoy     = decoy.add_subsystem(std::make_unique<Relay>(serving()));
+    Relay* relay_streaming = streaming.add_subsystem(std::make_unique<Relay>(serving()));
+    Relay* relay_a         = a.add_subsystem(std::make_unique<Relay>(ends));
+    b.add_subsystem(std::make_unique<Relay>(Relay::Config()));
+    ASSERT_TRUE(decoy.start() && streaming.start() && a.start() && b.start());
+
+    a.connect("127.0.0.1", decoy.listen_port());
+    a.connect("127.0.0.1", streaming.listen_port());
+    streaming.connect("127.0.0.1", b.listen_port());   // the streaming relay's TCP
+    ASSERT_TRUE(wait_for([&] {
+        return decoy.peer_count() == 1 && streaming.peer_count() == 2 &&
+               relay_a->serves(decoy.local_id()) && relay_a->serves(streaming.local_id());
+    }));
+    ASSERT_EQ(transport_to(streaming, b.local_id()), TransportKind::Tcp);
+
+    ASSERT_TRUE(relay_a->connect_via_relay(b.local_id()));
+    EXPECT_TRUE(wait_for([&] { return relayed(a, b.local_id()); }, 10s))
+        << "the attempt waited out settle with every relay asked heard from";
+    EXPECT_EQ(relay_streaming->carried_circuits(), 1u);
+    EXPECT_EQ(relay_decoy->carried_circuits(), 0u);
+
+    a.stop();
+    b.stop();
+    decoy.stop();
+    streaming.stop();
+}
+
+// Every relay asked says no: there is no answer still to come, and the attempt
+// ends there rather than at its open_timeout.
+TEST(RelayE2E, AnAttemptEveryRelayRefusesEndsAtOnce) {
+    Relay::Config hub = serving();
+    hub.may_carry = [](const PeerId&, const PeerId&) { return false; };
+    Relay::Config ends;
+    ends.open_timeout = 60s;
+    Trio trio(hub, ends);
+    ASSERT_TRUE(trio.start());
+
+    ASSERT_TRUE(trio.relay_a->connect_via_relay(trio.b.local_id()));
+    EXPECT_TRUE(wait_for([&] { return trio.relay_a->attempts() == 0u; }, 10s))
+        << "the attempt went on with every relay asked having said no";
+    EXPECT_FALSE(trio.a.peer(trio.b.local_id()).has_value());
+    EXPECT_EQ(trio.relay_hub->carried_circuits(), 0u);
+}
+
+// Told not to carry a pair, a relay refuses the Open itself, not only the probe:
+// a client that opens without asking first gets no circuit either.
+TEST(RelayE2E, ARelayToldNotToCarryRefusesTheOpen) {
+    Relay::Config config = serving();
+    config.may_carry = [](const PeerId&, const PeerId&) { return false; };
+    Node   hub(listening_config());
+    Node   client(listening_config());
+    Node   target(listening_config());
+    Relay* relay_hub = hub.add_subsystem(std::make_unique<Relay>(config));
+
+    Watcher watcher(client);   // no Relay subsystem: the test reads the wire itself
+    ASSERT_TRUE(hub.start() && client.start() && target.start());
+    client.connect("127.0.0.1", hub.listen_port());
+    target.connect("127.0.0.1", hub.listen_port());
+    ASSERT_TRUE(wait_for([&] { return hub.peer_count() == 2; }));
+
+    client.send(hub.local_id(), MessageType::Relay, ByteView(open_request(2, target.local_id())));
+    ASSERT_TRUE(wait_for([&] { return watcher.deny_reason().has_value(); }, 5s))
+        << "the relay neither carried nor refused the request";
+    EXPECT_EQ(*watcher.deny_reason(), kDenyNotPermitted);
+    EXPECT_EQ(relay_hub->carried_circuits(), 0u);
+
+    client.stop();
+    target.stop();
+    hub.stop();
+}
+
+// A and B open to each other at once, each through a relay of its own, and the two
+// circuits cross. The peer table keeps the one the smaller id opened (the other is
+// held as a standby a while, then closed) — at the smaller id's end the circuit
+// that came up first, and not the newer leg. Losing it counts against ITS relay:
+// the next attempt goes through the other one.
+TEST(RelayE2E, CrossingCircuitsCountALossAgainstTheRelayOfTheOneKept) {
+    std::atomic<int> rerouted{0};   // outlives the nodes, whose handlers count here
+    Node a{listening_config()};
+    Node b{listening_config()};
+    Node r1{listening_config()};   // carries what A opens, at first
+    Node r2{listening_config()};   // carries what B opens, at first
+    auto anyone = std::make_shared<std::atomic<bool>>(false);
+    Relay::Config c1 = serving();
+    c1.may_carry = [anyone, &a](const PeerId& from, const PeerId&) {
+        return anyone->load() || from == a.local_id();
+    };
+    Relay::Config c2 = serving();
+    c2.may_carry = [anyone, &b](const PeerId& from, const PeerId&) {
+        return anyone->load() || from == b.local_id();
+    };
+    Relay* relay_r1 = r1.add_subsystem(std::make_unique<Relay>(c1));
+    Relay* relay_r2 = r2.add_subsystem(std::make_unique<Relay>(c2));
+    Relay* relay_a  = a.add_subsystem(std::make_unique<Relay>(Relay::Config()));
+    Relay* relay_b  = b.add_subsystem(std::make_unique<Relay>(Relay::Config()));
+    a.on_peer_rerouted([&rerouted](const Peer&) { ++rerouted; });
+    b.on_peer_rerouted([&rerouted](const Peer&) { ++rerouted; });
+    ASSERT_TRUE(r1.start() && r2.start() && a.start() && b.start());
+
+    for (Node* end : {&a, &b}) {
+        end->connect("127.0.0.1", r1.listen_port());
+        end->connect("127.0.0.1", r2.listen_port());
+    }
+    ASSERT_TRUE(wait_for([&] {
+        return r1.peer_count() == 2 && r2.peer_count() == 2 &&
+               relay_a->serves(r1.local_id()) && relay_a->serves(r2.local_id()) &&
+               relay_b->serves(r1.local_id()) && relay_b->serves(r2.local_id());
+    }));
+
+    ASSERT_TRUE(relay_a->connect_via_relay(b.local_id()));
+    ASSERT_TRUE(relay_b->connect_via_relay(a.local_id()));
+    // The crossing this test is about: at each end the circuit up second either
+    // replaces the first (a reroute, counted) or is held as a standby — and where
+    // both ends hold it, nobody closes it before its time, so it is there to be
+    // seen. Whichever it is depends on the order they came up in.
+    bool crossed = false;
+    ASSERT_TRUE(wait_for([&] {
+        crossed = crossed || rerouted.load() > 0 || a.standbys() > 0 || b.standbys() > 0;
+        return crossed && relayed(a, b.local_id()) && relayed(b, a.local_id());
+    })) << "the two circuits did not cross";
+
+    // S opened the circuit kept, through its relay; L's is closed.
+    const bool a_smaller = a.local_id() < b.local_id();
+    Node&  s        = a_smaller ? a : b;
+    Node&  l        = a_smaller ? b : a;
+    Relay* relay_s  = a_smaller ? relay_a : relay_b;
+    Relay* relay_l  = a_smaller ? relay_b : relay_a;
+    Node&  kept     = a_smaller ? r1 : r2;
+    Relay* kept_r   = a_smaller ? relay_r1 : relay_r2;
+    Relay* other_r  = a_smaller ? relay_r2 : relay_r1;
+
+    // From here on either relay carries anyone. The circuit not kept goes — a
+    // standby past its time — so that losing the one kept is losing the peer.
+    anyone->store(true);
+    ASSERT_TRUE(wait_for([&] {
+        return a.standbys() == 0 && b.standbys() == 0 && other_r->carried_circuits() == 0u;
+    })) << "the standby was never closed";
+    ASSERT_TRUE(relayed(s, l.local_id()));
+    ASSERT_EQ(kept_r->carried_circuits(), 1u);
+
+    // L's link to the kept relay breaks, and with it the circuit: S loses L.
+    const auto leg = l.peer(kept.local_id());
+    ASSERT_TRUE(leg.has_value());
+    leg->disconnect();
+    ASSERT_TRUE(wait_for([&] { return !s.peer(l.local_id()).has_value(); }))
+        << "S never noticed the circuit end";
+    ASSERT_TRUE(wait_for([&] { return kept_r->carried_circuits() == 0u; }));
+
+    l.connect("127.0.0.1", kept.listen_port());
+    ASSERT_TRUE(wait_for([&] {
+        return kept.peer_count() == 2 && relay_l->serves(kept.local_id());
+    }));
+
+    // Both relays hold L over UDP again and would rank alike; the one L was lost
+    // through comes last.
+    ASSERT_TRUE(relay_s->connect_via_relay(l.local_id()));
+    ASSERT_TRUE(wait_for([&] { return relayed(s, l.local_id()); }));
+    EXPECT_EQ(other_r->carried_circuits(), 1u)
+        << "the loss was held against the relay of the circuit not kept";
+    EXPECT_EQ(kept_r->carried_circuits(), 0u);
+
+    a.stop();
+    b.stop();
+    r1.stop();
+    r2.stop();
 }

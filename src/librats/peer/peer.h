@@ -30,6 +30,11 @@ class RATS_API Peer {
 public:
     const PeerId& id() const noexcept { return id_; }
 
+    /// The connection this handle names — for a handle an event brought, the one
+    /// the event is about, which need not be the peer's live link by the time it
+    /// is looked at.
+    const PeerRoute& route() const noexcept { return route_; }
+
     /// Send bytes on a named application channel, to this peer over whichever
     /// connection currently serves it.
     ///

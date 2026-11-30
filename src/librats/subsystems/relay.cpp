@@ -32,10 +32,12 @@ namespace {
 //     op=4 Deny     [u8 reason]             relay → client, or target → relay → client
 //     op=5 Data     [bytes]                 end to end, through the relay
 //     op=6 Credit   [u32 bytes]             end to end, through the relay
-//     op=7 Close    [u8 reason]             either end, or the relay
+//     op=7 Close    [u8 reason]             either end, or the relay (0 orderly,
+//                                           1 error, 2 the relay's cap)
 //     op=8 Probe    [32B dst]               client → relay        (circuit = 0)
-//     op=9 ProbeOk  [32B dst]               relay  → client       (circuit = 0)
+//     op=9 ProbeOk  [32B dst][u8 flags]     relay  → client       (circuit = 0)
 //     op=10 Serving —                       relay  → every peer   (circuit = 0)
+//     op=11 ProbeNone [32B dst]             relay  → client       (circuit = 0)
 //
 // `circuit` is scoped to the LINK the message travels on, never globally: the
 // relay holds two ids for one circuit, one per side, and translates between them.
@@ -53,6 +55,19 @@ namespace {
 // Credit are never used on it. No cid, or a target that does not echo it, means
 // the circuit is the byte stream of transport/relay_link.h.
 //
+// ProbeOk's flag kProbeDatagrams says the relay's leg to the target is a datagram
+// connection it can forward: with the client's own leg one too, the circuit will
+// be an end-to-end datagram connection, which the client takes first. An older
+// relay sends no flags, and is taken for one whose leg is not.
+//
+// ProbeNone is the other answer: this node will not carry a circuit to `dst` now
+// (it does not hold it directly, does not serve, is full, or may not carry the
+// pair). Every probe within the asker's request budget gets one answer or the
+// other, so a client that has heard from everyone it asked decides at once
+// rather than waiting out Config::settle for a yes that is not coming. Past the
+// budget a probe gets nothing. An older node never says ProbeNone; its silence
+// is waited out as before.
+//
 // Serving is a relay saying, as a peer connects (and again when it reroutes), that
 // it carries circuits for others: a client asks those first (Probe), and HolePunch
 // sends its rendezvous through them first — the public node two strangers both
@@ -64,16 +79,17 @@ namespace {
 constexpr uint8_t kVersion    = 1;
 constexpr size_t  kHeaderSize = 6;   // ver + op + u32 circuit
 
-constexpr uint8_t kOpOpen     = 1;
-constexpr uint8_t kOpIncoming = 2;
-constexpr uint8_t kOpAccept   = 3;
-constexpr uint8_t kOpDeny     = 4;
-constexpr uint8_t kOpData     = 5;
-constexpr uint8_t kOpCredit   = 6;
-constexpr uint8_t kOpClose    = 7;
-constexpr uint8_t kOpProbe    = 8;
-constexpr uint8_t kOpProbeOk  = 9;
-constexpr uint8_t kOpServing  = 10;
+constexpr uint8_t kOpOpen      = 1;
+constexpr uint8_t kOpIncoming  = 2;
+constexpr uint8_t kOpAccept    = 3;
+constexpr uint8_t kOpDeny      = 4;
+constexpr uint8_t kOpData      = 5;
+constexpr uint8_t kOpCredit    = 6;
+constexpr uint8_t kOpClose     = 7;
+constexpr uint8_t kOpProbe     = 8;
+constexpr uint8_t kOpProbeOk   = 9;
+constexpr uint8_t kOpServing   = 10;
+constexpr uint8_t kOpProbeNone = 11;
 
 constexpr uint8_t kDenyNoTarget     = 0;  ///< the relay does not hold that peer
 constexpr uint8_t kDenyNotPermitted = 1;  ///< relaying is off here
@@ -82,9 +98,15 @@ constexpr uint8_t kDenyRefused      = 3;  ///< the target itself said no
 constexpr uint8_t kDenyLoop         = 4;  ///< one end is itself only reachable by relay
 
 constexpr uint8_t kOfferDatagrams = 0x01;  ///< Open: our leg can carry forwarded datagrams
+constexpr uint8_t kProbeDatagrams = 0x01;  ///< ProbeOk: so can the relay's leg to the target
 
 constexpr uint8_t kCloseNormal = 0;  ///< an orderly end of stream
 constexpr uint8_t kCloseError  = 1;  ///< anything else
+/// The relay ending a circuit at its own cap (Config::max_circuit_duration): an
+/// error to the connection, like kCloseError, but no leg broke, so the relay is
+/// not held to have lost the peer (Config::avoid_lost). An older node takes it
+/// for kCloseError, which is all it was before.
+constexpr uint8_t kCloseLimit  = 2;
 
 /// Reserved: a message that is about no particular circuit (Probe / ProbeOk).
 constexpr uint32_t kNoCircuit = 0;
@@ -232,10 +254,22 @@ struct Relay::State : public std::enable_shared_from_this<Relay::State> {
         size_t                                requests = 0;
     };
 
+    /// A relay that said it holds the target.
+    struct Answer {
+        PeerId via;
+        /// Both legs datagram connections: the circuit would be an end-to-end one.
+        bool   datagrams = false;
+    };
+
     /// One search for a way to reach a peer.
     struct Attempt {
         Clock::time_point   deadline{};
-        std::vector<PeerId> ready;              ///< relays that said they hold the target
+        std::vector<Answer> ready;              ///< relays that said they hold the target
+        /// Relays asked that have not answered yet, either way. Once it is empty
+        /// there is nothing more to wait for.
+        std::vector<PeerId> waiting;
+        /// From the first answer on: when the best so far is opened through.
+        Clock::time_point   settle = (Clock::time_point::max)();
         bool                opening = false;    ///< a circuit is in flight right now
         PeerId              via;                ///< the relay it is in flight through
         uint32_t            circuit = kNoCircuit;
@@ -260,6 +294,15 @@ struct Relay::State : public std::enable_shared_from_this<Relay::State> {
     std::unordered_map<PeerId, Attempt, PeerId::Hash>           attempts;
     std::unordered_map<PeerId, Clock::time_point, PeerId::Hash> cooldown;
     std::unordered_set<PeerId, PeerId::Hash>                    serving;  ///< said Serving
+    /// Relayed peers of ours: the relay their connection runs through.
+    std::unordered_map<PeerId, PeerId, PeerId::Hash>            carried_by;
+    /// A relay through which a peer was lost, and until when it comes last for it
+    /// (Config::avoid_lost).
+    struct Avoided {
+        PeerId            via;
+        Clock::time_point until{};
+    };
+    std::unordered_map<PeerId, Avoided, PeerId::Hash>           avoided;
     size_t outbound_circuits = 0;
     size_t inbound_circuits  = 0;
     size_t carried_circuits  = 0;
@@ -269,6 +312,7 @@ struct Relay::State : public std::enable_shared_from_this<Relay::State> {
     void handle(const Peer& from, ByteView payload);
     void handle_probe(const PeerId& from, ByteView body);
     void handle_probe_ok(const PeerId& from, ByteView body);
+    void handle_probe_none(const PeerId& from, ByteView body);
     void handle_open(const PeerId& from, uint32_t circuit, ByteView body);
     void handle_incoming(const PeerId& from, uint32_t circuit, ByteView body);
     void handle_accept(const PeerId& from, uint32_t circuit, ByteView body);
@@ -280,7 +324,10 @@ struct Relay::State : public std::enable_shared_from_this<Relay::State> {
     void on_peer_connected(const Peer& peer);
     /// Tell `peer` this node carries circuits, if it does (Serving).
     void tell_serving(const PeerId& peer);
-    void on_peer_disconnected(const PeerId& id);
+    void on_peer_disconnected(const PeerId& id, CloseReason reason);
+    /// Note which relay a relayed peer of ours runs through, or that it no
+    /// longer runs through one.
+    void note_carrier(const Peer& peer);
     void on_peer_writable(const PeerId& id);
 
     // — the client half —
@@ -302,6 +349,14 @@ struct Relay::State : public std::enable_shared_from_this<Relay::State> {
     bool     spend_request(const PeerId& peer);
     /// Caller holds the mutex.
     bool     in_cooldown(const PeerId& target) const;
+    /// Caller holds the mutex. Whether `via` comes last for `target` now.
+    bool     avoids(const PeerId& target, const PeerId& via, Clock::time_point now) const;
+    /// How good an answer is, lower better: forwarding datagrams end to end
+    /// first, a relay `target` was lost through last. Caller holds the mutex.
+    int      rank(const PeerId& target, const Answer& answer, Clock::time_point now) const;
+    /// Take `from` off the relays `attempt` is waiting to hear from. False when it
+    /// was not there: never asked, or already answered. Caller holds the mutex.
+    static bool take_answer(Attempt& attempt, const PeerId& from);
     /// Take a circuit we terminate out of the tables, and say what to do with it.
     /// The circuit is NOT closed here — the caller does that outside the mutex.
     struct Dropped {
@@ -437,6 +492,7 @@ void Relay::State::handle(const Peer& from, ByteView payload) {
     switch (op) {
         case kOpProbe:    handle_probe(peer, body); break;
         case kOpProbeOk:  handle_probe_ok(peer, body); break;
+        case kOpProbeNone: handle_probe_none(peer, body); break;
         case kOpOpen:     handle_open(peer, circuit, body); break;
         case kOpIncoming: handle_incoming(peer, circuit, body); break;
         case kOpAccept:   handle_accept(peer, circuit, body); break;
@@ -456,23 +512,37 @@ void Relay::State::handle(const Peer& from, ByteView payload) {
 // ── The relay half: answering for peers we hold ─────────────────────────────
 
 void Relay::State::handle_probe(const PeerId& from, ByteView body) {
-    if (!config.serve) return;
     if (body.size() < PeerId::kSize) return;
     const auto dst = PeerId::from_bytes(ByteView(body.data(), PeerId::kSize));
     if (!dst || *dst == from || *dst == network->local_id()) return;
 
+    // Past its budget a peer's probe gets nothing, not even a no: answering costs
+    // a message, and a flood of probes must not turn into a flood of answers.
+    bool full = false;
     {
         std::lock_guard<std::mutex> lock(mutex);
         if (!spend_request(from)) return;
-        if (carried_circuits >= config.max_circuits) return;
+        full = carried_circuits >= config.max_circuits;
     }
+
+    // Within it, every probe is answered one way or the other, so the asker
+    // need not wait for a yes that is not coming (ProbeNone).
+    const auto none = [&] {
+        Bytes msg = message(kOpProbeNone, kNoCircuit, PeerId::kSize);
+        append_id(msg, *dst);
+        send(from, msg);
+    };
+    if (!config.serve || full) return none();
 
     // Only a peer we hold DIRECTLY counts. Answering for a peer we ourselves reach
     // through a relay would offer a chain, and the open would be refused anyway.
-    if (reach_of(*network, *dst) != Reach::Direct) return;
+    const auto dst_wire = transport_of(*network, *dst);
+    if (reach_of(dst_wire) != Reach::Direct) return none();
+    if (config.may_carry && !config.may_carry(from, *dst)) return none();
 
-    Bytes msg = message(kOpProbeOk, kNoCircuit, PeerId::kSize);
+    Bytes msg = message(kOpProbeOk, kNoCircuit, PeerId::kSize + 1);
     append_id(msg, *dst);
+    msg.push_back(circuits && *dst_wire == TransportKind::Udp ? kProbeDatagrams : 0);
     send(from, msg);
 }
 
@@ -501,6 +571,11 @@ void Relay::State::handle_open(const PeerId& from, uint32_t circuit, ByteView bo
         // a circuit on. Either way there is nothing new to set up.
         if (link.forwards.count(circuit) || link.legs.count(circuit)) return;
     }
+    // The application's word, asked past the budget as a probe's is: a flood of
+    // Opens costs the opener its requests, not the application a call apiece.
+    // Outside the mutex — it is the application's code.
+    if (config.may_carry && !config.may_carry(from, *dst))
+        return deny(from, circuit, kDenyNotPermitted);
 
     // Neither end may itself be relayed. This is the rule that keeps circuits from
     // being chained: a chain multiplies one peer's bytes across several relays and
@@ -852,6 +927,13 @@ void Relay::State::handle_close(const PeerId& from, uint32_t circuit, ByteView b
 
     const Dropped dropped = take_leg(from, circuit);
     if (!dropped.found) return;
+    if (reason == kCloseLimit) {
+        // The relay's own cap, not a broken leg: forget that the peer runs through
+        // it before the close below reports the peer gone, which it may do at once.
+        std::lock_guard<std::mutex> lock(mutex);
+        if (auto it = carried_by.find(dropped.target); it != carried_by.end() && it->second == from)
+            carried_by.erase(it);
+    }
     const bool orderly = reason == kCloseNormal;
     if (dropped.circuit) {
         wake(dropped.route, dropped.circuit->on_closed(
@@ -871,20 +953,61 @@ void Relay::State::handle_probe_ok(const PeerId& from, ByteView body) {
     const auto target = PeerId::from_bytes(ByteView(body.data(), PeerId::kSize));
     if (!target) return;
 
+    // End to end over datagrams when the relay's leg to the target is one and
+    // ours to the relay is too.
+    const bool relays_datagrams =
+        body.size() > PeerId::kSize && (body.data()[PeerId::kSize] & kProbeDatagrams) != 0;
+    const Answer answer{from, relays_datagrams && circuits &&
+                                  transport_of(*network, from) == TransportKind::Udp};
+
     bool open_now = false;
     {
         std::lock_guard<std::mutex> lock(mutex);
         auto it = attempts.find(*target);
         if (it == attempts.end()) return;            // no attempt, or it already ended
-        if (std::find(it->second.ready.begin(), it->second.ready.end(), from) !=
-            it->second.ready.end())
-            return;
-        it->second.ready.push_back(from);
-        // The first useful answer is acted on at once; the rest are kept in case
-        // this one refuses or dies, which is the whole reason for keeping them.
-        open_now = !it->second.opening;
+        Attempt& attempt = it->second;
+        // Only an answer to a question this attempt asked, and only once: one
+        // nobody asked, or a second from a relay already heard, is dropped.
+        if (!take_answer(attempt, from)) return;
+        attempt.ready.push_back(answer);
+        const auto now = Clock::now();
+        if (attempt.settle == (Clock::time_point::max)()) attempt.settle = now + config.settle;
+        // The best answer there can be is acted on at once, and so is the one
+        // that leaves nobody to hear from; any other waits out `settle` (tick)
+        // for a better. The rest are kept in case the one taken refuses or
+        // dies, which is the whole reason for keeping them.
+        open_now = !attempt.opening &&
+                   (rank(*target, answer, now) == 0 || attempt.waiting.empty());
     }
     if (open_now) advance(*target);
+}
+
+void Relay::State::handle_probe_none(const PeerId& from, ByteView body) {
+    if (body.size() < PeerId::kSize) return;
+    const auto target = PeerId::from_bytes(ByteView(body.data(), PeerId::kSize));
+    if (!target) return;
+
+    bool open_now = false;
+    bool give_up  = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        auto it = attempts.find(*target);
+        if (it == attempts.end()) return;
+        Attempt& attempt = it->second;
+        if (!take_answer(attempt, from)) return;
+        // Still somebody to hear from, or a circuit in flight: nothing to decide.
+        if (!attempt.waiting.empty() || attempt.opening) return;
+        // Everybody has answered: the best of the yeses now, or, with none left
+        // to try, the attempt is over — there is no answer still to come.
+        open_now = !attempt.ready.empty();
+        give_up  = attempt.ready.empty();
+    }
+    if (open_now) {
+        advance(*target);
+    } else if (give_up) {
+        LOG_DEBUG("relay", "No relay holds " << target->short_hex());
+        finish_attempt(*target, /*succeeded=*/false);
+    }
 }
 
 bool Relay::State::begin_attempt(const PeerId& target) {
@@ -906,13 +1029,26 @@ bool Relay::State::begin_attempt(const PeerId& target) {
         if (info.id == target || info.transport == TransportKind::Relay) continue;
         candidates.push_back(info.id);
     }
+    // A relay the target was lost through is asked after the others, and always:
+    // should nobody else hold the target it is the only way there, and the cut
+    // to max_probes below must not take it. Chosen last all the same (rank).
+    std::optional<PeerId> lost_through;
     {
-        // Those that said they carry circuits first: the rest most likely do not.
         std::lock_guard<std::mutex> lock(mutex);
+        const auto now = Clock::now();
+        if (auto it = avoided.find(target); it != avoided.end() && now < it->second.until) {
+            const auto at = std::find(candidates.begin(), candidates.end(), it->second.via);
+            if (at != candidates.end()) {
+                lost_through = *at;
+                candidates.erase(at);
+            }
+        }
+        // Those that said they carry circuits first: the rest most likely do not.
         std::stable_partition(candidates.begin(), candidates.end(),
                               [&](const PeerId& id) { return serving.count(id) != 0; });
     }
     if (candidates.size() > config.max_probes) candidates.resize(config.max_probes);
+    if (lost_through && config.max_probes > 0) candidates.push_back(*lost_through);
     if (candidates.empty()) return false;
 
     {
@@ -920,6 +1056,7 @@ bool Relay::State::begin_attempt(const PeerId& target) {
         if (attempts.count(target)) return false;         // another caller got here first
         Attempt attempt;
         attempt.deadline = Clock::now() + config.open_timeout;
+        attempt.waiting  = candidates;
         attempts.emplace(target, std::move(attempt));
     }
 
@@ -948,8 +1085,13 @@ void Relay::State::advance(const PeerId& target) {
         // against the cap and leave the attempt to time out with relays to spare.
         if (outbound_circuits >= config.max_outbound_circuits) return;
 
-        via = it->second.ready.back();
-        it->second.ready.pop_back();
+        // The best of those that answered, the first of them among equals.
+        const auto now  = Clock::now();
+        auto       best = it->second.ready.begin();
+        for (auto a = best; a != it->second.ready.end(); ++a)
+            if (rank(target, *a, now) < rank(target, *best, now)) best = a;
+        via = best->via;
+        it->second.ready.erase(best);
 
         PeerLink& link = links[via];
         id      = allocate_id(link, via);
@@ -998,6 +1140,7 @@ void Relay::State::on_peer_connected(const Peer& peer) {
     if (!running.load()) return;
     tell_serving(peer.id());
     finish_attempt(peer.id(), /*succeeded=*/true);
+    note_carrier(peer);
 
     if (!config.upgrade_with_hole_punch) return;
     const auto info = peer.info();
@@ -1020,7 +1163,56 @@ void Relay::State::tell_serving(const PeerId& peer) {
     network->send(peer, MessageType::Relay, ByteView(msg));
 }
 
-void Relay::State::on_peer_disconnected(const PeerId& id) {
+void Relay::State::note_carrier(const Peer& peer) {
+    const auto info = peer.info();
+    std::lock_guard<std::mutex> lock(mutex);
+    // Not knowing is safe — nothing is held against any relay — and so it is
+    // where this starts; holding a loss against the wrong one is not.
+    carried_by.erase(peer.id());
+    if (!info || info->transport != TransportKind::Relay) return;
+    // The circuit the event is about, by its connection: of two circuits crossing
+    // (both ends opening at once, through different relays), the one the peer
+    // table took — which need not be the newer, nor the first one up.
+    for (const auto& [carrier, link] : links) {
+        for (const auto& [circuit, leg] : link.legs) {
+            if (leg.route == peer.route()) {
+                carried_by[peer.id()] = carrier;
+                return;
+            }
+        }
+    }
+}
+
+void Relay::State::on_peer_disconnected(const PeerId& id, CloseReason reason) {
+    {
+        // A relayed peer lost — not closed by either end, and not by our own
+        // stopping — counts against its relay for a while (Config::avoid_lost).
+        std::lock_guard<std::mutex> lock(mutex);
+        if (auto carrier = carried_by.find(id); carrier != carried_by.end()) {
+            const bool lost = reason == CloseReason::PeerReset ||
+                              reason == CloseReason::IdleTimeout;
+            if (lost && config.avoid_lost.count() > 0 && running.load()) {
+                LOG_INFO("relay", "Lost " << id.short_hex() << " through "
+                          << carrier->second.short_hex() << "; other relays first for a while");
+                avoided[id] = Avoided{carrier->second, Clock::now() + config.avoid_lost};
+            }
+            carried_by.erase(carrier);
+        }
+        // And if `id` is a relay, it is our own link to it that went, not its leg
+        // to anyone: the peers it carried for us close below through no fault of
+        // its, and what it was held to have lost goes too — a datagram circuit
+        // through it falls silent with that link, and may well have timed out
+        // first, counting our own loss against the relay.
+        for (auto it = carried_by.begin(); it != carried_by.end();) {
+            if (it->second == id) it = carried_by.erase(it);
+            else                  ++it;
+        }
+        for (auto it = avoided.begin(); it != avoided.end();) {
+            if (it->second.via == id) it = avoided.erase(it);
+            else                      ++it;
+        }
+    }
+
     // Everything riding this link is over: the circuits we terminate through it,
     // and the ones we were carrying across it.
     std::unordered_map<uint32_t, Leg>     legs;
@@ -1118,6 +1310,23 @@ bool Relay::State::spend_request(const PeerId& peer) {
 bool Relay::State::in_cooldown(const PeerId& target) const {
     auto it = cooldown.find(target);
     return it != cooldown.end() && Clock::now() < it->second;
+}
+
+bool Relay::State::avoids(const PeerId& target, const PeerId& via, Clock::time_point now) const {
+    auto it = avoided.find(target);
+    return it != avoided.end() && it->second.via == via && now < it->second.until;
+}
+
+int Relay::State::rank(const PeerId& target, const Answer& answer, Clock::time_point now) const {
+    if (avoids(target, answer.via, now)) return 2;
+    return answer.datagrams ? 0 : 1;
+}
+
+bool Relay::State::take_answer(Attempt& attempt, const PeerId& from) {
+    auto it = std::find(attempt.waiting.begin(), attempt.waiting.end(), from);
+    if (it == attempt.waiting.end()) return false;
+    attempt.waiting.erase(it);
+    return true;
 }
 
 Relay::State::Dropped Relay::State::take_leg(const PeerId& carrier, uint32_t circuit) {
@@ -1235,9 +1444,16 @@ void Relay::State::tick() {
             if (now >= it->second) it = cooldown.erase(it);
             else                   ++it;
         }
+        for (auto it = avoided.begin(); it != avoided.end();) {
+            if (now >= it->second.until) it = avoided.erase(it);
+            else                         ++it;
+        }
         for (const auto& [target, attempt] : attempts) {
-            if (now >= attempt.deadline)                       timed_out.push_back(target);
-            else if (!attempt.opening && !attempt.ready.empty()) to_advance.push_back(target);
+            if (now >= attempt.deadline) {
+                timed_out.push_back(target);
+            } else if (!attempt.opening && !attempt.ready.empty() && now >= attempt.settle) {
+                to_advance.push_back(target);
+            }
         }
 
         for (auto& [peer, link] : links) {
@@ -1269,7 +1485,7 @@ void Relay::State::tick() {
     }
     for (const PeerId& target : to_advance) advance(target);
     for (const auto& [peer, circuit] : expired)
-        close_carried(peer, circuit, kCloseError, /*tell_far=*/true, /*tell_near=*/true);
+        close_carried(peer, circuit, kCloseLimit, /*tell_far=*/true, /*tell_near=*/true);
     for (const auto& [peer, circuit] : unanswered) abandon_leg(peer, circuit);
     for (const Credit& credit : credits) {
         Bytes msg = message(kOpCredit, credit.circuit, 4);
@@ -1293,6 +1509,8 @@ void Relay::State::shutdown() {
     links.clear();
     attempts.clear();
     cooldown.clear();
+    carried_by.clear();
+    avoided.clear();
     outbound_circuits = 0;
     inbound_circuits  = 0;
     carried_circuits  = 0;
@@ -1323,11 +1541,14 @@ void Relay::attach(NodeContext& ctx) {
                    [state](const Peer& peer, ByteView payload) { state->handle(peer, payload); });
     ctx.network.on_peer_connected([state](const Peer& peer) { state->on_peer_connected(peer); });
     ctx.network.on_peer_disconnected(
-        [state](const PeerId& id, CloseReason) { state->on_peer_disconnected(id); });
+        [state](const PeerId& id, CloseReason reason) { state->on_peer_disconnected(id, reason); });
     ctx.network.on_peer_writable([state](const Peer& peer) { state->on_peer_writable(peer.id()); });
     // Serving may have gone on the link that lost.
+    // And a relayed peer may have moved to a direct link, or another relay.
     ctx.network.on_peer_rerouted([state](const Peer& peer) {
-        if (state->running.load()) state->tell_serving(peer.id());
+        if (!state->running.load()) return;
+        state->tell_serving(peer.id());
+        state->note_carrier(peer);
     });
 
     services_ = &ctx.services;
