@@ -84,7 +84,7 @@ int main() {
 - librats::PeerExchange — PEX: grow the mesh from peers' peers
 - librats::ReconnectionService — re-dial dropped peers with backoff
 - librats::StorageManager — distributed key-value store (requires `RATS_STORAGE`)
-- librats::Bittorrent — BitTorrent client sharing the node's DHT (requires `RATS_SEARCH_FEATURES`)
+- librats::Bittorrent — BitTorrent client sharing the node's DHT (requires `RATS_BITTORRENT`)
 
 ## Security
 
@@ -110,7 +110,8 @@ enabled with `rats_enable_*()` before `rats_start()`, and fallible calls return
 | `RATS_BINDINGS` | Build the C ABI — default ON |
 | `RATS_INSTALL` | Generate install/export targets (`find_package(rats)`) — default ON |
 | `RATS_STORAGE` | Enable distributed key-value storage — default OFF |
-| `RATS_SEARCH_FEATURES` | Enable BitTorrent features — default OFF |
+| `RATS_BITTORRENT` | Enable the BitTorrent client — default OFF |
+| `RATS_DHT_SPIDER` | Enable DHT spider mode (info-hash crawler) — default OFF |
 | `RATS_SHARED_LIBRARY` / `RATS_STATIC_LIBRARY` | Library linkage — default static |
 | `RATS_ENABLE_ASAN` / `RATS_ENABLE_TSAN` | Sanitizer builds (mutually exclusive) — default OFF |
 

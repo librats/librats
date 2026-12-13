@@ -866,7 +866,7 @@ TEST(NodeCApiTest, ALibraryAttachesASubsystemOfItsOwn) {
     EXPECT_EQ(other.destroyed, 1);
 }
 
-#ifndef RATS_SEARCH_FEATURES
+#ifndef RATS_BITTORRENT
 TEST(NodeCApiTest, BitTorrentIsUnavailableWithoutTheFeature) {
     rats_t node = make_server();
     EXPECT_EQ(rats_enable_bittorrent(node, nullptr), RATS_ERR_NOT_ENABLED);

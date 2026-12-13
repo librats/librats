@@ -42,10 +42,11 @@ set(LIBRATS_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/..")
 # librats/util/rats_export.h includes the generated librats/util/features.h, so
 # every source compiled straight in here needs it on the include path. The parent
 # tree's copy lives in its binary dir and this is a standalone project that never
-# configures it, so generate our own: all three switches OFF, which is exactly
+# configures it, so generate our own: every switch OFF, which is exactly
 # what the suites want — they measure core/, wire/ and util/ code that no feature
 # flag touches, and a static-linked bench must not see RATS_IMPORT_DLL.
-set(RATS_SEARCH_FEATURES OFF)
+set(RATS_BITTORRENT OFF)
+set(RATS_DHT_SPIDER OFF)
 set(RATS_STORAGE OFF)
 set(RATS_IMPORT_DLL OFF)
 set(LIBRATS_GENERATED_INCLUDE "${CMAKE_CURRENT_BINARY_DIR}/generated")

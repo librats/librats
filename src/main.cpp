@@ -23,8 +23,8 @@
 //   --no-pex               disable peer exchange (PEX)
 //   --no-reconnect         disable auto-reconnection (persists targets under --data)
 //   --no-ping              disable liveness ping
-//   --no-bittorrent        disable BitTorrent      (only with RATS_SEARCH_FEATURES)
-//   --bt-port <port>       BitTorrent listen port  (only with RATS_SEARCH_FEATURES; default 6881)
+//   --no-bittorrent        disable BitTorrent      (only with RATS_BITTORRENT)
+//   --bt-port <port>       BitTorrent listen port  (only with RATS_BITTORRENT; default 6881)
 //
 // Pub/sub, typed JSON messaging and file transfer are always enabled. Type
 // "/help" once running for the interactive command list.
@@ -45,7 +45,7 @@
 #include "librats/util/fs.h"
 #include "librats/util/json.h"
 #include "librats/util/logger.h"
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_BITTORRENT
 #include "librats/subsystems/bittorrent.h"
 #endif
 #ifdef RATS_STORAGE
@@ -74,7 +74,7 @@ struct Subsystems {
     DhtDiscovery*         dht       = nullptr;
     HolePunch*            punch     = nullptr;
     Relay*                relay     = nullptr;
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_BITTORRENT
     Bittorrent*           bittorrent = nullptr;
 #endif
 #ifdef RATS_STORAGE
@@ -137,11 +137,13 @@ void print_help() {
         "  /dhtfind <hash|key>        find peers via DHT (40-hex infohash, or a key string)\n"
         "  /punch <peer_id>           reach a NATed peer by hole punching (full hex id)\n"
         "  /relay <peer_id>           reach a peer through a third node (full hex id)\n"
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_BITTORRENT
         "  /magnet <uri>              add a magnet link (downloads into ./downloads)\n"
         "  /torrent <file>            add a .torrent file\n"
-        "  /spider <on|off>           toggle DHT spider mode (infohash crawler)\n"
         "  /bt                        show BitTorrent status\n"
+#endif
+#ifdef RATS_DHT_SPIDER
+        "  /spider <on|off>           toggle DHT spider mode (infohash crawler)\n"
 #endif
 #ifdef RATS_STORAGE
         "  /put <key> <value>         set a distributed-storage key\n"
@@ -167,7 +169,7 @@ int main(int argc, char** argv) {
                      " [--connect host port] [--no-dht] [--no-mdns] [--no-upnp]"
                      " [--no-punch] [--no-relay] [--serve-relay] [--no-pex]"
                      " [--no-reconnect] [--no-ping]"
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_BITTORRENT
                      " [--no-bittorrent] [--bt-port port]"
 #endif
                      "\n";
@@ -190,7 +192,7 @@ int main(int argc, char** argv) {
     // Carrying other peers' circuits is the one thing here that spends this node's
     // bandwidth on somebody else's traffic, so it is the one thing not on by default.
     bool serve_relay = false;
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_BITTORRENT
     bool use_bittorrent = true;
     uint16_t bt_port = 6881;
 #endif
@@ -216,7 +218,7 @@ int main(int argc, char** argv) {
         else if (arg == "--no-pex")       use_pex = false;
         else if (arg == "--no-reconnect") use_reconnect = false;
         else if (arg == "--no-ping")      use_ping = false;
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_BITTORRENT
         else if (arg == "--no-bittorrent") use_bittorrent = false;
         else if (arg == "--bt-port" && i + 1 < argc) bt_port = static_cast<uint16_t>(std::stoi(argv[++i]));
 #endif
@@ -287,7 +289,7 @@ int main(int argc, char** argv) {
         sub.reconnect = reconnect.get();
         node.add_subsystem(std::move(reconnect));
     }
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_BITTORRENT
     if (use_bittorrent) {
         Bittorrent::Config bc;
         bc.client.listen_port  = bt_port;
@@ -346,7 +348,7 @@ int main(int argc, char** argv) {
               << " punch=" << use_punch
               << " relay=" << use_relay << (use_relay && serve_relay ? " (serving)" : "")
               << " pex=" << use_pex << " reconnect=" << use_reconnect << " ping=" << use_ping
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_BITTORRENT
               << " bittorrent=" << use_bittorrent
 #endif
               << ")\n"
@@ -455,7 +457,7 @@ int main(int argc, char** argv) {
                               : "nothing to do (connected, already trying, in cooldown,"
                                 " or no peer could carry it)\n");
         }
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_BITTORRENT
         else if (cmd == "/magnet" && args.size() >= 2) {
             if (!sub.bittorrent) { std::cout << "bittorrent not enabled (--no-bittorrent)\n"; continue; }
             auto t = sub.bittorrent->client()->add_magnet(args[1], "./downloads");
@@ -466,12 +468,6 @@ int main(int argc, char** argv) {
             auto t = sub.bittorrent->client()->add_torrent_file(args[1], "./downloads");
             std::cout << (t ? "added torrent\n" : "failed to add torrent\n");
         }
-        else if (cmd == "/spider" && args.size() >= 2) {
-            if (!sub.bittorrent) { std::cout << "bittorrent not enabled (--no-bittorrent)\n"; continue; }
-            const std::string& v = args[1];
-            sub.bittorrent->set_spider_mode(v == "on" || v == "1" || v == "true");
-            std::cout << "spider mode " << (sub.bittorrent->is_spider_mode() ? "on" : "off") << "\n";
-        }
         else if (cmd == "/bt") {
             if (!sub.bittorrent) { std::cout << "bittorrent not enabled (--no-bittorrent)\n"; continue; }
             auto* c = sub.bittorrent->client();
@@ -479,8 +475,17 @@ int main(int argc, char** argv) {
                       << " dl=" << c->total_download_rate() << "B/s"
                       << " ul=" << c->total_upload_rate() << "B/s"
                       << " peers=" << c->total_peers()
-                      << " dht=" << (sub.bittorrent->using_node_dht() ? "shared" : "own")
-                      << " spider=" << (sub.bittorrent->is_spider_mode() ? "on" : "off") << "\n";
+                      << " dht=" << (sub.bittorrent->using_node_dht() ? "shared" : "own") << "\n";
+        }
+#endif
+#ifdef RATS_DHT_SPIDER
+        else if (cmd == "/spider" && args.size() >= 2) {
+            if (!sub.dht) { std::cout << "dht not enabled (--no-dht)\n"; continue; }
+            DhtClient* dht = sub.dht->dht_client();
+            if (!dht) { std::cout << "dht not running yet\n"; continue; }
+            const std::string& v = args[1];
+            dht->set_spider_mode(v == "on" || v == "1" || v == "true");
+            std::cout << "spider mode " << (dht->is_spider_mode() ? "on" : "off") << "\n";
         }
 #endif
 #ifdef RATS_STORAGE

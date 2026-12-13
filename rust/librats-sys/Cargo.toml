@@ -9,7 +9,7 @@ links = "rats"
 build = "build.rs"
 
 [features]
-# Compile the core with RATS_SEARCH_FEATURES (the BitTorrent client). Without it
+# Compile the core with RATS_BITTORRENT (the BitTorrent client). Without it
 # the rats_bt_* calls exist and return RATS_ERR_NOT_ENABLED.
 bittorrent = []
 

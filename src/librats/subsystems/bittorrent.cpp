@@ -74,6 +74,8 @@ DhtClient* Bittorrent::active_dht() const {
 // Spider mode wrappers
 //=============================================================================
 
+#ifdef RATS_DHT_SPIDER
+
 void Bittorrent::set_spider_mode(bool enable) {
     if (auto* d = active_dht()) d->set_spider_mode(enable);
     else LOG_WARN("bt.node", "set_spider_mode ignored: no shared DHT");
@@ -115,6 +117,8 @@ size_t Bittorrent::spider_visited_count() const {
 void Bittorrent::clear_spider_state() {
     if (auto* d = active_dht()) d->clear_spider_state();
 }
+
+#endif // RATS_DHT_SPIDER
 
 //=============================================================================
 // Metadata-only fetch (BEP 9)

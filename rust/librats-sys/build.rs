@@ -57,7 +57,7 @@ fn build_from_source() -> PathBuf {
         .define("RATS_BUILD_TESTS", "OFF")
         .define("RATS_BUILD_CLIENT", "OFF")
         .define("RATS_BUILD_EXAMPLES", "OFF")
-        .define("RATS_SEARCH_FEATURES", on_off(cfg!(feature = "bittorrent")))
+        .define("RATS_BITTORRENT", on_off(cfg!(feature = "bittorrent")))
         // Not lib64 on the Linux distributions whose GNUInstallDirs picks it.
         .define("CMAKE_INSTALL_LIBDIR", "lib")
         // Optimised in every Rust profile: a debug build of the core logs and

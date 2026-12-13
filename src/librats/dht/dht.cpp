@@ -447,7 +447,7 @@ bool DhtClient::load_routing_table() {
 void DhtClient::set_data_directory(const std::string& directory) { impl_->data_directory = directory; }
 void DhtClient::set_seed_directory(const std::string& directory) { impl_->seed_directory = directory; }
 
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_DHT_SPIDER
 void DhtClient::set_spider_mode(bool enable) {
     const auto lock = impl_->lock_lifetime();
     if (impl_->running.load()) impl_->node->set_spider_mode(enable);  // atomic flag, loop-safe
@@ -487,7 +487,7 @@ void DhtClient::clear_spider_state() {
     const auto lock = impl_->lock_lifetime();
     if (impl_->running.load()) impl_->runner->post([this] { impl_->node->clear_spider_state(); });
 }
-#endif // RATS_SEARCH_FEATURES
+#endif // RATS_DHT_SPIDER
 
 std::vector<Address> resolve_bootstrap_nodes(const std::vector<HostEndpoint>& nodes, bool ipv6) {
     std::vector<Address> out;

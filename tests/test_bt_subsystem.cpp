@@ -64,7 +64,9 @@ TEST(BtSubsystem, LifecycleWithoutNode) {
     ASSERT_NE(bt.client(), nullptr);
     EXPECT_NE(bt.client()->listen_port(), 0);
     EXPECT_FALSE(bt.using_node_dht());   // no DhtService was attached
+#ifdef RATS_DHT_SPIDER
     EXPECT_FALSE(bt.is_spider_mode());   // no DHT → spider is a no-op
+#endif
     bt.stop();
     EXPECT_FALSE(bt.is_running());
 }

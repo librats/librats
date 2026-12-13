@@ -14,7 +14,7 @@
 #include "librats/subsystems/file_transfer.h"
 #include "librats/subsystems/ping_service.h"
 #include "librats/subsystems/reconnection.h"
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_BITTORRENT
 #include "librats/subsystems/bittorrent.h"
 #endif
 #include "librats/core/address.h"
@@ -54,7 +54,7 @@ struct rats_node {
     FileTransfer*        files     = nullptr;
     PingService*         ping      = nullptr;
     ReconnectionService* reconnect = nullptr;
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_BITTORRENT
     Bittorrent*          bittorrent = nullptr;
 #endif
 
@@ -857,7 +857,7 @@ rats_error_t rats_remove_reconnect(rats_t node, const char* host, uint16_t port)
 
 /* ─── BitTorrent ──────────────────────────────────────────────────────────── */
 
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_BITTORRENT
 
 namespace {
 std::optional<bittorrent::EncPolicy> to_policy(rats_bt_encryption_t p) {

@@ -83,7 +83,8 @@ ctest --output-on-failure
 | `RATS_CROSSCOMPILING` | `OFF` | Force cross-compilation flags |
 | `RATS_SHARED_LIBRARY` | `OFF` | Build as shared library |
 | `RATS_STATIC_LIBRARY` | `ON` | Build as static library |
-| `RATS_SEARCH_FEATURES` | `OFF` | Enable BitTorrent features |
+| `RATS_BITTORRENT` | `OFF` | Enable the BitTorrent client |
+| `RATS_DHT_SPIDER` | `OFF` | Enable DHT spider mode (info-hash crawler) |
 | `RATS_STORAGE` | `OFF` | Enable the distributed key-value storage subsystem |
 
 ### Debug Build with AddressSanitizer
@@ -412,7 +413,7 @@ librats/
 │   │   ├── nat/               # STUN, UPnP, NAT-PMP
 │   │   ├── crypto/            # curve25519 / chacha / poly1305 / blake2 / sha
 │   │   │                      #   + the Noise framework
-│   │   ├── bittorrent/        # BitTorrent (gated by RATS_SEARCH_FEATURES)
+│   │   ├── bittorrent/        # BitTorrent (gated by RATS_BITTORRENT)
 │   │   ├── storage/           # Distributed KV store (gated by RATS_STORAGE)
 │   │   ├── bindings/          # rats.{h,cpp} — the C ABI all FFI bindings use
 │   │   └── util/              # Logger, JSON, filesystem, OS helpers

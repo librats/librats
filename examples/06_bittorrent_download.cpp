@@ -1,7 +1,7 @@
 // 06_bittorrent_download — download a torrent by magnet link.
 //
 // This example is only built when the library is configured with
-// -DRATS_SEARCH_FEATURES=ON (the BitTorrent subsystem is opt-in). It attaches
+// -DRATS_BITTORRENT=ON (the BitTorrent subsystem is opt-in). It attaches
 // DhtDiscovery *before* Bittorrent so the BitTorrent client borrows the node's
 // Kademlia swarm instead of standing up a second one — the required ordering.
 //

@@ -25,7 +25,7 @@ try node.broadcast(Data("hello".utf8), on: "chat")
 ## Status
 
 The wrapper covers the whole C ABI apart from BitTorrent, which the Apple build
-leaves out (`RATS_SEARCH_FEATURES` is off). That includes the node itself,
+leaves out (`RATS_BITTORRENT` is off). That includes the node itself,
 messaging with live messages and path statistics, DHT, mDNS, peer exchange, port
 mapping, hole punching, relays, pub/sub, JSON messages, file transfer, ping and
 reconnection.

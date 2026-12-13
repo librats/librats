@@ -6,7 +6,7 @@
  *
  * Bencode is the serialization format used by every part of BitTorrent and by
  * the DHT's KRPC protocol. This module is shared between both, so it is built
- * unconditionally (not behind RATS_SEARCH_FEATURES).
+ * unconditionally (not behind RATS_BITTORRENT).
  *
  * Design:
  *  - `BencodeValue` is an owning value tree: an integer, a (binary-safe) string,

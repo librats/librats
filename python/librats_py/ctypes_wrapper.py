@@ -196,7 +196,7 @@ _SIGNATURES = [
     ("rats_enable_reconnect_lost", _E, [_N, c_uint32]),
     ("rats_add_reconnect", _E, [_N, _S, c_uint16]),
     ("rats_remove_reconnect", _E, [_N, _S, c_uint16]),
-    # BitTorrent (RATS_ERR_NOT_ENABLED in builds without RATS_SEARCH_FEATURES)
+    # BitTorrent (RATS_ERR_NOT_ENABLED in builds without RATS_BITTORRENT)
     ("rats_enable_bittorrent", _E, [_N, POINTER(RatsBtConfig)]),
     ("rats_bt_add_magnet", _E, [_N, _S, _S]),
     ("rats_bt_add_torrent_file", _E, [_N, _S, _S]),

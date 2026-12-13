@@ -709,7 +709,7 @@ class RatsNode:
         incoming_utp: bool = True,
     ) -> None:
         """A BitTorrent client beside the node. Only in libraries built with
-        ``RATS_SEARCH_FEATURES`` (else :class:`RatsNotEnabledError`). It runs its
+        ``RATS_BITTORRENT`` (else :class:`RatsNotEnabledError`). It runs its
         own sockets; enable the DHT first and it shares the node's."""
         cfg = RatsBtConfig()
         cfg.listen_port = listen_port

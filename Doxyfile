@@ -321,7 +321,8 @@ INCLUDE_PATH           = src
 INCLUDE_FILE_PATTERNS  = 
 PREDEFINED             = RATS_API= \
                          RATS_STORAGE \
-                         RATS_SEARCH_FEATURES
+                         RATS_BITTORRENT \
+                         RATS_DHT_SPIDER
 EXPAND_AS_DEFINED      = 
 SKIP_FUNCTION_MACROS   = YES
 

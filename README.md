@@ -672,7 +672,7 @@ Each subsystem is attached with `node.add_subsystem(std::make_unique<T>(...))` *
 | `Relay` | `subsystems/relay.h` | Last-resort connectivity: the connection itself is carried through a peer both ends reach, still encrypted end to end |
 | `PeerExchange` | `subsystems/peer_exchange.h` | PEX: gossip known peer addresses to grow the mesh |
 | `StorageManager` | `storage/storage.h` | Distributed key-value store (requires `RATS_STORAGE`) |
-| `Bittorrent` | `subsystems/bittorrent.h` | BitTorrent client sharing the node's DHT: magnets, .torrent files, uTP, MSE/PE (requires `RATS_SEARCH_FEATURES`; attach after `DhtDiscovery`) |
+| `Bittorrent` | `subsystems/bittorrent.h` | BitTorrent client sharing the node's DHT: magnets, .torrent files, uTP, MSE/PE (requires `RATS_BITTORRENT`; attach after `DhtDiscovery`) |
 
 ### C API (`bindings/rats.h`)
 
@@ -722,7 +722,7 @@ int main(void) {
 | Pub/sub, JSON | `rats_enable_pubsub`, `rats_subscribe` / `rats_publish`; `rats_enable_json`, `rats_on_json` / `rats_send_json` / `rats_broadcast_json` |
 | Files | `rats_enable_file_transfer`, `rats_on_file_{offer,progress,complete}`, `rats_send_file` / `rats_send_directory`, `rats_accept_file` / `rats_reject_file`, `rats_{cancel,pause,resume}_file` |
 | Ping, reconnect | `rats_enable_ping`, `rats_peer_rtt_ms`; `rats_enable_reconnect`, `rats_add_reconnect` / `rats_remove_reconnect` |
-| BitTorrent | `rats_enable_bittorrent`, `rats_bt_add_magnet` / `rats_bt_add_torrent_file` / `rats_bt_remove_torrent` (`RATS_SEARCH_FEATURES` builds) |
+| BitTorrent | `rats_enable_bittorrent`, `rats_bt_add_magnet` / `rats_bt_add_torrent_file` / `rats_bt_remove_torrent` (`RATS_BITTORRENT` builds) |
 
 A library built on librats in C++ that offers a C API of its own attaches its subsystem to the
 caller's node with `rats_attach_subsystem()` (`bindings/rats_extend.h`, C++ only), before
@@ -895,7 +895,8 @@ cmake .. -DCMAKE_BUILD_TYPE=Release
 | `RATS_CROSSCOMPILING` | `OFF` | Force cross-compilation flags |
 | `RATS_SHARED_LIBRARY` | `OFF` | Build as shared library (.dll/.so/.dylib) |
 | `RATS_STATIC_LIBRARY` | `ON` | Build as static library (.a/.lib) |
-| `RATS_SEARCH_FEATURES` | `OFF` | Enable the BitTorrent subsystem and DHT spider mode |
+| `RATS_BITTORRENT` | `OFF` | Enable the BitTorrent client: the `Bittorrent` subsystem and `rats_bt_*` in the C API |
+| `RATS_DHT_SPIDER` | `OFF` | Enable DHT spider mode, an info-hash crawler (`DhtClient::set_spider_mode` and the rest of the `spider_*` calls) |
 | `RATS_STORAGE` | `OFF` | Enable the distributed key-value storage subsystem |
 | `RATS_INSTALL` | `ON` | Generate `install()` rules and the `rats::rats` CMake package |
 
@@ -907,13 +908,13 @@ cmake .. -DRATS_SHARED_LIBRARY=ON -DRATS_STATIC_LIBRARY=OFF \
          -DRATS_BUILD_TESTS=OFF -DRATS_BUILD_CLIENT=OFF -DRATS_BUILD_EXAMPLES=OFF
 
 # Build with BitTorrent support and debug symbols
-cmake .. -DRATS_SEARCH_FEATURES=ON -DCMAKE_BUILD_TYPE=Debug
+cmake .. -DRATS_BITTORRENT=ON -DCMAKE_BUILD_TYPE=Debug
 
 # Build with distributed storage support
 cmake .. -DRATS_STORAGE=ON -DCMAKE_BUILD_TYPE=Release
 
 # Build with all optional features enabled
-cmake .. -DRATS_STORAGE=ON -DRATS_SEARCH_FEATURES=ON -DCMAKE_BUILD_TYPE=Release
+cmake .. -DRATS_STORAGE=ON -DRATS_BITTORRENT=ON -DRATS_DHT_SPIDER=ON -DCMAKE_BUILD_TYPE=Release
 
 # Cross-compile for Android (requires NDK)
 cmake .. -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK/build/cmake/android.toolchain.cmake \
@@ -1068,11 +1069,11 @@ After building, you'll find:
 ./build/bin/rats-client 8081 --connect 127.0.0.1 8080 --no-dht
 ```
 
-Options: `--bind <addr>`, `--data <dir>` (stable identity + reconnect store), `--connect <ip> <port>` (repeatable), `--serve-relay` (carry other peers' circuits), and `--no-dht`, `--no-mdns`, `--no-upnp`, `--no-punch`, `--no-relay`, `--no-pex`, `--no-reconnect`, `--no-ping` to switch a subsystem off (`--no-bittorrent`, `--bt-port` with `RATS_SEARCH_FEATURES`). Type `/help` once running for the interactive commands: `/peers`, `/connect`, `/sub`, `/unsub`, `/pub`, `/msg`, `/file`, `/punch`, `/relay`, `/reconnect`, `/dhtfind`, `/quit`, and any other line is broadcast as chat.
+Options: `--bind <addr>`, `--data <dir>` (stable identity + reconnect store), `--connect <ip> <port>` (repeatable), `--serve-relay` (carry other peers' circuits), and `--no-dht`, `--no-mdns`, `--no-upnp`, `--no-punch`, `--no-relay`, `--no-pex`, `--no-reconnect`, `--no-ping` to switch a subsystem off (`--no-bittorrent`, `--bt-port` with `RATS_BITTORRENT`). Type `/help` once running for the interactive commands: `/peers`, `/connect`, `/sub`, `/unsub`, `/pub`, `/msg`, `/file`, `/punch`, `/relay`, `/reconnect`, `/dhtfind`, `/quit`, and any other line is broadcast as chat.
 
 ### Runnable examples
 
-The [`examples/`](examples/) directory holds small, focused programs — one capability each, built on the public `Node` API. They are **off by default**; enable them with `-DRATS_BUILD_EXAMPLES=ON` (add `-DRATS_SEARCH_FEATURES=ON` for the BitTorrent one). Binaries land in `build/bin/examples/`.
+The [`examples/`](examples/) directory holds small, focused programs — one capability each, built on the public `Node` API. They are **off by default**; enable them with `-DRATS_BUILD_EXAMPLES=ON` (add `-DRATS_BITTORRENT=ON` for the BitTorrent one). Binaries land in `build/bin/examples/`.
 
 | Program | Shows |
 |---------|-------|
@@ -1083,7 +1084,7 @@ The [`examples/`](examples/) directory holds small, focused programs — one cap
 | `dht_discovery` | `DhtDiscovery` — automatic peer discovery over the Kademlia DHT |
 | `backpressure` | Streaming flat out without being dropped: `send()`'s return value, `on_peer_writable`, and what ignoring them costs |
 | `full_chat` | "Batteries-included" chat: DHT + mDNS + PEX discovery, the full NAT ladder (port mapping → hole punching → relay), reconnection, ping and pub/sub — peers find each other with no addresses typed in, from behind a router |
-| `bittorrent_download` | Downloading a magnet link (requires `RATS_SEARCH_FEATURES`) |
+| `bittorrent_download` | Downloading a magnet link (requires `RATS_BITTORRENT`) |
 
 ```bash
 cmake -B build -DRATS_BUILD_EXAMPLES=ON && cmake --build build -j

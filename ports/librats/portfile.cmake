@@ -10,7 +10,8 @@ vcpkg_check_features(
     OUT_FEATURE_OPTIONS FEATURE_OPTIONS
     FEATURES
         bindings         RATS_BINDINGS
-        search-features  RATS_SEARCH_FEATURES
+        bittorrent       RATS_BITTORRENT
+        dht-spider       RATS_DHT_SPIDER
         storage          RATS_STORAGE
 )
 

@@ -39,7 +39,7 @@ constexpr int DHT_PORT = 6881;
 /// Discovered peers for an info-hash are delivered through this callback.
 using PeerDiscoveryCallback = std::function<void(const std::vector<Address>& peers, const InfoHash& info_hash)>;
 
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_DHT_SPIDER
 /// Spider mode: invoked when a peer announces it has a torrent.
 using SpiderAnnounceCallback = std::function<void(const InfoHash& info_hash, const Address& peer)>;
 #endif
@@ -93,7 +93,7 @@ public:
     /// own) so starts from the warm set of one that lasts.
     void set_seed_directory(const std::string& directory);
 
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_DHT_SPIDER
     void set_spider_mode(bool enable);
     bool is_spider_mode() const;
     void set_spider_announce_callback(SpiderAnnounceCallback callback);

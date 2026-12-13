@@ -19,8 +19,11 @@
     "bindings": {
       "description": "Build the C API used by Node.js / Python / Java bindings"
     },
-    "search-features": {
-      "description": "Enable BitTorrent client (bt_*, tracker, disk_io, info_hash spider)"
+    "bittorrent": {
+      "description": "Enable the BitTorrent client (bt_*, tracker, disk_io)"
+    },
+    "dht-spider": {
+      "description": "Enable DHT spider mode (info-hash crawler)"
     },
     "storage": {
       "description": "Enable distributed key-value storage module"

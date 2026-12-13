@@ -560,7 +560,7 @@ Everything below is opt-in. Attach only what you need.
 | **`PeerExchange`** (`subsystems/peer_exchange.h`) | Pull-only **PEX**: on connect (and again when rerouted), asks a peer for a random sample of *its* peers and dials the new ones. Grows the mesh organically; rate-limited to avoid dial storms. With `introduce_requesters`, a node also names the asker to the peers its answer left out, so a small mesh closes when two join through one node at once. A PEX entry carries a peer's id *and* its address, so a dial that fails falls back to `HolePunchService` — the discovery half of hole punching. | owns `MessageType::Pex`; uses `HolePunchService` (optional) + `on_dial_failed` |
 | **`MessageJson`** (`subsystems/message_json.h`) | Familiar `on` / `once` / `off` / `send` API for **typed JSON** messages, named by a type string; the authenticated sender is the handshake `PeerId`. | owns `MessageType::Typed` |
 | **`StorageManager`** (`subsystems/../storage/storage.h`) | Distributed key-value store with typed values, **Last-Write-Wins** conflict resolution and on-disk persistence. Re-floods only when LWW is won, so epidemics terminate. A snapshot is a *stream*: the ordered key space is walked one bounded chunk at a time on the module's own thread, paced by `peer_writable()`, and a peer that fills up is owed a fresh snapshot rather than sent more entries — which is what keeps a database bigger than a send queue from costing the link. *(gated by `RATS_STORAGE`)* | owns `MessageType::Storage` |
-| **`Bittorrent`** (`subsystems/bittorrent.h`) | BitTorrent client as a subsystem (magnets, torrent files, spider mode); can **share the node's DHT** instead of standing up a second one. *(gated by `RATS_SEARCH_FEATURES`)* | borrows `DhtService` |
+| **`Bittorrent`** (`subsystems/bittorrent.h`) | BitTorrent client as a subsystem (magnets, torrent files; spider-mode wrappers with `RATS_DHT_SPIDER`); can **share the node's DHT** instead of standing up a second one. *(gated by `RATS_BITTORRENT`)* | borrows `DhtService` |
 
 Two of these illustrate the `ServiceRegistry` pattern nicely: `DhtDiscovery`
 **provides** a `DhtService` (a handle to its DHT client), and `Bittorrent`
@@ -688,7 +688,7 @@ The directory tree mirrors the layers in this document:
 | `src/librats/mdns` | multicast DNS |
 | `src/librats/nat` | STUN, UPnP, NAT-PMP |
 | `src/librats/crypto` | hand-rolled curve25519 / chacha / poly1305 / blake2 / sha + the Noise framework |
-| `src/librats/bittorrent` | BitTorrent (gated by `RATS_SEARCH_FEATURES`) |
+| `src/librats/bittorrent` | BitTorrent (gated by `RATS_BITTORRENT`) |
 | `src/librats/storage` | distributed KV store (gated by `RATS_STORAGE`) |
 | `src/librats/bindings` | the C ABI all FFI bindings build on |
 | `tests/` | GoogleTest suites — one `test_*.cpp` per area |

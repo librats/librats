@@ -117,6 +117,33 @@ TEST(DhtNode, AnnounceWithBadTokenIsRejected) {
     EXPECT_EQ(resp->type, KrpcMessageType::Error);
 }
 
+#ifdef RATS_DHT_SPIDER
+// A crawl takes every announce it hears, token or not, and hands it to the
+// callback; with "ignore" on it answers nothing else. No BitTorrent involved.
+TEST(DhtNode, SpiderCollectsAnnouncesWithoutToken) {
+    RecordingTransport tp;
+    Node node(tp, nid(0x01), false);
+    std::vector<std::pair<librats::InfoHash, Address>> seen;
+    node.set_spider_announce_callback([&](const librats::InfoHash& ih, const Address& peer) {
+        seen.emplace_back(ih, peer);
+    });
+    node.set_spider_mode(true);
+    node.set_spider_ignore(true);
+
+    node.on_datagram(enc(KrpcProtocol::create_ping_query("aa", nid(0x09))), Address("2.2.2.2", 5000), at(0));
+    EXPECT_TRUE(tp.sent.empty());  // ignored: not an announce
+
+    node.on_datagram(enc(KrpcProtocol::create_announce_peer_query("ff", nid(0x09), nid(0x55), 6881, "wrong", false)),
+                     Address("2.2.2.2", 5000), at(1));
+    auto resp = last(tp);
+    ASSERT_NE(resp, nullptr);
+    EXPECT_EQ(resp->type, KrpcMessageType::Response);
+    ASSERT_EQ(seen.size(), 1u);
+    EXPECT_EQ(seen[0].first, nid(0x55));
+    EXPECT_EQ(seen[0].second, Address("2.2.2.2", 6881));
+}
+#endif
+
 TEST(DhtNode, FloodIsRateLimited) {
     RecordingTransport tp;
     Node node(tp, nid(0x01), false);

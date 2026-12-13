@@ -13,7 +13,7 @@ cmake -B build -DRATS_BUILD_EXAMPLES=ON
 cmake --build build -j
 ```
 
-The BitTorrent example additionally needs `-DRATS_SEARCH_FEATURES=ON`.
+The BitTorrent example additionally needs `-DRATS_BITTORRENT=ON`.
 
 Binaries land in `build/bin/examples/`. They can also be built standalone
 against a source checkout:
@@ -32,7 +32,7 @@ cmake --build build-examples -j
 | `typed_messaging` | `03_typed_messaging.cpp`  | `MessageJson` typed JSON messages, keyed by the authenticated sender. |
 | `file_transfer` | `04_file_transfer.cpp`      | `FileTransfer` — streaming a file with CRC32/SHA-256 integrity + progress. |
 | `dht_discovery` | `05_dht_discovery.cpp`      | `DhtDiscovery` — automatic peer discovery over the Kademlia DHT. |
-| `bittorrent_download` | `06_bittorrent_download.cpp` | Downloading a magnet link (requires `RATS_SEARCH_FEATURES`). |
+| `bittorrent_download` | `06_bittorrent_download.cpp` | Downloading a magnet link (requires `RATS_BITTORRENT`). |
 | `backpressure` | `07_backpressure.cpp`        | Streaming flat out without being dropped: `send()`'s return value, `on_peer_writable`, and what ignoring them costs. |
 | `full_chat`   | `08_full_chat.cpp`            | "Batteries-included" chat: DHT + mDNS + PEX discovery, the full NAT ladder (port mapping → hole punching → relay), reconnection, ping, and pub/sub — peers find each other with no addresses typed in, from behind a router. |
 

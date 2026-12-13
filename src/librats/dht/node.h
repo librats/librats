@@ -43,7 +43,7 @@ struct KrpcMessage;
 
 namespace dht {
 
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_DHT_SPIDER
 // Invoked when another peer announces it has a torrent (spider mode collects these).
 using SpiderAnnounceCallback = std::function<void(const InfoHash&, const Address&)>;
 #endif
@@ -69,7 +69,7 @@ public:
     bool lookup_active(const InfoHash& info_hash, bool announce) const;  // is one running?
     std::size_t lookup_count(bool announce) const;                       // how many running
 
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_DHT_SPIDER
     // Spider mode — aggressive crawl that collects announce_peer requests from the
     // network. set/walk/clear must run on the loop thread (post them); the on/off and
     // ignore flags are atomics readable from anywhere.
@@ -139,7 +139,7 @@ private:
     // without the engine threading `now` through every callback signature.
     TimePoint now_{};
 
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_DHT_SPIDER
     // An id that looks close to `target` (first 10 bytes from target, last 10 from us),
     // so peers route more queries our way during a crawl.
     NodeId neighbor_id(const NodeId& target) const;

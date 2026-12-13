@@ -20,8 +20,8 @@
  * through stop(). Without a DhtDiscovery the client simply runs DHT-less (trackers,
  * PEX and manually-added peers still work).
  *
- * Spider mode (the rats-search infohash crawler) lives in the DHT layer; the
- * wrappers here delegate to whichever DHT the client ended up using.
+ * Spider mode (the infohash crawler, built with RATS_DHT_SPIDER) lives in the DHT
+ * layer; the wrappers here delegate to whichever DHT the client ended up using.
  */
 
 #include "librats/util/rats_export.h"
@@ -73,16 +73,17 @@ public:
     bool using_node_dht() const noexcept { return shared_dht_; }
 
     //=========================================================================
-    // Spider mode (rats-search) — DHT-wide infohash crawling.
+    // Spider mode — DHT-wide infohash crawling (needs RATS_DHT_SPIDER).
     // Delegates to the active DHT (the shared node DHT). No-op before start()
-    // or when no DHT is shared.
+    // or when no DHT is shared. The same calls are on DhtClient itself, so a
+    // crawler that wants no BitTorrent client can use DhtService directly.
     //
     // Guarded to match dht.h, which declares SpiderAnnounceCallback behind the
-    // same macro: the whole subsystem needs RATS_SEARCH_FEATURES to link, but the
-    // header must still *parse* without it (IDE indexers, a consumer probing the
-    // installed tree) rather than fail on an undeclared type.
+    // same macro. The whole subsystem needs RATS_BITTORRENT to link, but the
+    // header must still *parse* without either (IDE indexers, a consumer probing
+    // the installed tree) rather than fail on an undeclared type.
     //=========================================================================
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_DHT_SPIDER
     void   set_spider_mode(bool enable);
     bool   is_spider_mode() const;
     void   set_spider_announce_callback(SpiderAnnounceCallback callback);

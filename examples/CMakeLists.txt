@@ -40,8 +40,8 @@ set(RATS_EXAMPLES
     08_full_chat.cpp
 )
 
-# Examples that require the BitTorrent subsystem (RATS_SEARCH_FEATURES).
-if(RATS_SEARCH_FEATURES)
+# Examples that require the BitTorrent subsystem (RATS_BITTORRENT).
+if(RATS_BITTORRENT)
     list(APPEND RATS_EXAMPLES
         06_bittorrent_download.cpp
     )

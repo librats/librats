@@ -93,8 +93,22 @@ option(RATS_BINDINGS "Enable bindings" ON)
 option(RATS_CROSSCOMPILING "Force cross-compilation flags" OFF)
 option(RATS_SHARED_LIBRARY "Build as shared library" OFF)
 option(RATS_STATIC_LIBRARY "Build as static library" ON)
-option(RATS_SEARCH_FEATURES "Features related to rats-search project (like bittorrent)" OFF)
+option(RATS_BITTORRENT "Build the BitTorrent client (src/librats/bittorrent, the Bittorrent subsystem, rats_bt_* in the C API)" OFF)
+option(RATS_DHT_SPIDER "Build DHT spider mode: an info-hash crawler inside the DHT" OFF)
 option(RATS_STORAGE "Enable distributed storage module" OFF)
+
+# RATS_SEARCH_FEATURES used to switch on BitTorrent and the DHT spider together.
+# It is gone; say so instead of quietly building without what it used to bring.
+if(DEFINED RATS_SEARCH_FEATURES)
+    if(RATS_SEARCH_FEATURES)
+        message(FATAL_ERROR
+            "RATS_SEARCH_FEATURES was removed and split into separate features: "
+            "-DRATS_BITTORRENT=ON (BitTorrent client) and -DRATS_DHT_SPIDER=ON "
+            "(DHT spider mode). Enable the ones you need and drop RATS_SEARCH_FEATURES "
+            "(for an existing build directory: -URATS_SEARCH_FEATURES).")
+    endif()
+    unset(RATS_SEARCH_FEATURES CACHE)
+endif()
 
 # Validate library type options
 if(RATS_SHARED_LIBRARY AND RATS_STATIC_LIBRARY)
@@ -120,8 +134,8 @@ configure_file(
 
 # Configure features.h from template — records how this build was configured, so
 # the installed headers describe themselves instead of relying on the consumer's
-# build system to repeat the flags. Must come after the RATS_SEARCH_FEATURES /
-# RATS_STORAGE options and the shared/static resolution above.
+# build system to repeat the flags. Must come after the RATS_BITTORRENT /
+# RATS_DHT_SPIDER / RATS_STORAGE options and the shared/static resolution above.
 #
 # `#cmakedefine RATS_IMPORT_DLL` reads a variable of that name: a consumer of the
 # shared build needs __declspec(dllimport) on the public classes, a consumer of
@@ -390,8 +404,8 @@ set(LIBRARY_SOURCES
     src/librats/nat/natpmp.cpp
 )
 
-# Add BitTorrent sources if RATS_SEARCH_FEATURES is enabled
-if(RATS_SEARCH_FEATURES)
+# Add BitTorrent sources if RATS_BITTORRENT is enabled
+if(RATS_BITTORRENT)
     list(APPEND LIBRARY_SOURCES
         src/librats/bittorrent/types.h
         src/librats/bittorrent/types.cpp
@@ -597,10 +611,15 @@ int main() { return 0; }
     endif()
 endif()
 
-if(RATS_SEARCH_FEATURES)
-    message(STATUS "Enable rats-search features")
-    target_compile_definitions(rats PUBLIC RATS_SEARCH_FEATURES)
-endif(RATS_SEARCH_FEATURES)
+if(RATS_BITTORRENT)
+    message(STATUS "Enable BitTorrent client")
+    target_compile_definitions(rats PUBLIC RATS_BITTORRENT)
+endif(RATS_BITTORRENT)
+
+if(RATS_DHT_SPIDER)
+    message(STATUS "Enable DHT spider mode")
+    target_compile_definitions(rats PUBLIC RATS_DHT_SPIDER)
+endif(RATS_DHT_SPIDER)
 
 if(RATS_STORAGE)
     message(STATUS "Enable distributed storage module")
@@ -772,8 +791,8 @@ if(RATS_BUILD_TESTS)
         tests/test_logging.cpp
     )
 
-    # Add BitTorrent tests if RATS_SEARCH_FEATURES is enabled
-    if(RATS_SEARCH_FEATURES)
+    # Add BitTorrent tests if RATS_BITTORRENT is enabled
+    if(RATS_BITTORRENT)
         list(APPEND TEST_SOURCES
             # Phase 0 — primitives
             tests/test_bt_types.cpp
@@ -863,7 +882,7 @@ if(RATS_BUILD_TESTS)
     )
 endif()
 
-# Examples (opt-in; the BitTorrent example additionally requires RATS_SEARCH_FEATURES)
+# Examples (opt-in; the BitTorrent example additionally requires RATS_BITTORRENT)
 if(RATS_BUILD_EXAMPLES)
     add_subdirectory(examples)
 endif()
@@ -885,8 +904,8 @@ if(RATS_INSTALL)
     )
 
     # Headers form a tightly coupled graph (node.h pulls in transport/core, and
-    # with the search/storage features dht/krpc/bencode/bt_*/storage too), so
-    # install the whole header tree. The installed layout mirrors src/librats/
+    # with the bittorrent/storage features bt_*/storage too), so install the
+    # whole header tree. The installed layout mirrors src/librats/
     # exactly, which is what keeps "librats/<subdir>/<name>.h" resolving the same
     # in-tree and installed. .cpp / .c / .in files are excluded.
     install(DIRECTORY ${PROJECT_SOURCE_DIR}/src/librats/
@@ -900,7 +919,7 @@ if(RATS_INSTALL)
     # librats/util/. features.h is what makes the installed tree self-describing —
     # without it a consumer that does not go through the exported CMake target
     # (vcpkg's MSBuild integration, a hand-rolled -I build) reads the headers with
-    # RATS_SEARCH_FEATURES unset even when the library was built with it.
+    # RATS_BITTORRENT / RATS_DHT_SPIDER unset even when the library was built with them.
     install(FILES
         ${PROJECT_BINARY_DIR}/src/librats/util/version.h
         ${PROJECT_BINARY_DIR}/src/librats/util/features.h

@@ -540,7 +540,7 @@ RATS_API rats_error_t rats_remove_reconnect(rats_t node, const char* host, uint1
 RATS_API rats_error_t rats_enable_reconnect_lost(rats_t node, uint32_t lost_for_ms);
 
 /* ─── BitTorrent ──────────────────────────────────────────────────────────────
- * Available only in builds with RATS_SEARCH_FEATURES; elsewhere every call
+ * Available only in builds with RATS_BITTORRENT; elsewhere every call
  * returns RATS_ERR_NOT_ENABLED. The client runs its own sockets; enable the DHT
  * first and it shares the node's. */
 

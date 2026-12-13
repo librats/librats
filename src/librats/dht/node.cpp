@@ -88,7 +88,7 @@ void Node::on_datagram(const std::vector<uint8_t>& data, const Address& from, Ti
 }
 
 void Node::handle_query(const KrpcMessage& msg, const Address& from, TimePoint now) {
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_DHT_SPIDER
     const bool spider = spider_mode_.load();
     // While ignoring, still take announce_peer (the whole point of a crawl) but drop the rest.
     if (spider && spider_ignore_.load() && msg.query_type != KrpcQueryType::AnnouncePeer) return;
@@ -114,7 +114,7 @@ void Node::handle_query(const KrpcMessage& msg, const Address& from, TimePoint n
             table_.heard_about(sender, from, verify_node_id_for_ip(sender, from.ip));
     };
     auto reply_id = [&](const NodeId& anchor) -> NodeId {
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_DHT_SPIDER
         if (use_neighbor) return neighbor_id(anchor);
 #endif
         (void)anchor;
@@ -146,7 +146,7 @@ void Node::handle_query(const KrpcMessage& msg, const Address& from, TimePoint n
             break;
         }
         case KrpcQueryType::AnnouncePeer: {
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_DHT_SPIDER
             const bool skip_token = spider;  // crawl collects every announce it can
 #else
             const bool skip_token = false;
@@ -161,7 +161,7 @@ void Node::handle_query(const KrpcMessage& msg, const Address& from, TimePoint n
             const uint16_t port = msg.implied_port ? from.port : msg.port;
             const Address peer(from.ip, port);
             peers_.store(msg.info_hash, peer, now);
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_DHT_SPIDER
             if (spider && spider_announce_) spider_announce_(msg.info_hash, peer);
 #endif
             send_message(KrpcProtocol::create_announce_peer_response(msg.transaction_id, reply_id(msg.info_hash)), from);
@@ -381,7 +381,7 @@ std::vector<HostEndpoint> Node::default_bootstrap_nodes() {
     };
 }
 
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_DHT_SPIDER
 
 namespace {
 // Forwards a successful reply to a callback and ignores timeouts. Owned solely by the
@@ -477,7 +477,7 @@ void Node::spider_walk(TimePoint now) {
     rpc_.invoke(q, target.endpoint, obs, now);
 }
 
-#endif  // RATS_SEARCH_FEATURES
+#endif  // RATS_DHT_SPIDER
 
 } // namespace dht
 } // namespace librats

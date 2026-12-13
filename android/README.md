@@ -193,4 +193,4 @@ own errors are tagged `LibRatsJNI`.
 ## Not wrapped
 
 BitTorrent (`rats_enable_bittorrent`, `rats_bt_*`) is in the C API only, and only
-works in a build with `RATS_SEARCH_FEATURES`.
+works in a build with `RATS_BITTORRENT`.

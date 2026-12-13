@@ -22,14 +22,16 @@ class LibratsConan(ConanFile):
     options = {
         "shared":          [True, False],
         "fPIC":            [True, False],
-        "search_features": [True, False],   # BitTorrent client
+        "bittorrent":      [True, False],   # BitTorrent client
+        "dht_spider":      [True, False],   # DHT spider mode (infohash crawler)
         "storage":         [True, False],   # Distributed storage
         "bindings":        [True, False],   # C API
     }
     default_options = {
         "shared":          False,
         "fPIC":            True,
-        "search_features": False,
+        "bittorrent":      False,
+        "dht_spider":      False,
         "storage":         False,
         "bindings":        True,
     }
@@ -74,7 +76,8 @@ class LibratsConan(ConanFile):
         tc.cache_variables["RATS_BUILD_CLIENT"] = False
         tc.cache_variables["RATS_BUILD_EXAMPLES"] = False
         tc.cache_variables["RATS_BINDINGS"] = bool(self.options.bindings)
-        tc.cache_variables["RATS_SEARCH_FEATURES"] = bool(self.options.search_features)
+        tc.cache_variables["RATS_BITTORRENT"] = bool(self.options.bittorrent)
+        tc.cache_variables["RATS_DHT_SPIDER"] = bool(self.options.dht_spider)
         tc.cache_variables["RATS_STORAGE"] = bool(self.options.storage)
         tc.cache_variables["RATS_INSTALL"] = True
         # Provide a deterministic version when building outside a git checkout.
@@ -105,7 +108,7 @@ class LibratsConan(ConanFile):
         # include path. Mirrors INSTALL_INTERFACE in CMakeLists.txt.
         self.cpp_info.includedirs = ["include"]
 
-        # No defines are repeated here on purpose. RATS_SEARCH_FEATURES,
+        # No defines are repeated here on purpose. RATS_BITTORRENT, RATS_DHT_SPIDER,
         # RATS_STORAGE and — for the Windows DLL — RATS_IMPORT_DLL are baked into
         # the installed librats/util/features.h by the build itself, so the headers
         # describe the package they came from and cannot disagree with it. That
