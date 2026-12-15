@@ -1,0 +1,66 @@
+name: Benchmarks build
+
+# The benchmarks are not run here: a shared runner's timings say nothing. This
+# only keeps bench/ compiling and checks what a regression tracker relies on —
+# every binary answers --benchmark_list_tests with unique names and nothing else,
+# and --benchmark_out writes JSON that parses.
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  bench:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -S bench -B bench/build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build bench/build --config Release --parallel
+
+      - name: List every benchmark
+        shell: bash
+        run: |
+          set -euo pipefail
+          bins=$(find bench/build -type f -path '*/bin/*' -name 'bench_*' ! -name '*.pdb' ! -name '*.ilk')
+          test -n "$bins"
+          for b in $bins; do
+            names=$("$b" --benchmark_list_tests=true)
+            if printf '%s' "$names" | grep -q $'\x1b'; then
+              echo "::error::$b printed escape codes while listing"; exit 1
+            fi
+            dups=$(printf '%s\n' "$names" | sed '/^$/d' | sort | uniq -d)
+            if [ -n "$dups" ]; then
+              echo "::error::$b lists duplicate names: $dups"; exit 1
+            fi
+            echo "$(basename "$b"): $(printf '%s\n' "$names" | sed '/^$/d' | wc -l) benchmarks"
+          done
+
+      - name: Write JSON
+        shell: bash
+        run: |
+          set -euo pipefail
+          b=$(find bench/build -type f -path '*/bin/*' -name 'bench_dht*' ! -name '*.pdb' | head -1)
+          "$b" --benchmark_filter='closer_to' --benchmark_min_time=10x \
+               --benchmark_repetitions=2 --benchmark_out=dht.json --benchmark_out_format=json
+          py=$(command -v python3 || command -v python)
+          "$py" - <<'EOF'
+          import json
+          d = json.load(open("dht.json"))
+          runs = d["benchmarks"]
+          assert d["context"]["library_build_type"] == "release", d["context"]
+          assert len(runs) == 4, len(runs)
+          assert {r["name"] for r in runs} == {"closer_to<librats>", "closer_to<libtorrent>"}
+          assert sorted(r["repetition_index"] for r in runs) == [0, 0, 1, 1]
+          print("dht.json:", len(runs), "records")
+          EOF
