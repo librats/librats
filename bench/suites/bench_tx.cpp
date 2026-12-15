@@ -395,52 +395,16 @@ Held bt_requests(D& d, mock::TxKernel& k, int rounds, bool cork_batch = false) {
     return h;
 }
 
-// ── Reporting ────────────────────────────────────────────────────────────────
+// ── Measuring ────────────────────────────────────────────────────────────────
 
-/// A real send() costs far more than the memcpy the mock charges for it: ~1 µs on
-/// a modern Linux box with the speculation mitigations on, more on Windows. The
-/// mock deliberately makes it nearly free, which isolates the *userland* cost of
-/// each buffer — and then this constant puts the syscalls back so the two columns
-/// can be read together.
-constexpr double kSyscallNs = 1000.0;
-
-struct Metrics {
-    std::uint64_t calls    = 0;  ///< send()/sendmsg() invocations
-    std::uint64_t slices   = 0;  ///< iovec entries
-    std::uint64_t bytes    = 0;
-    std::uint64_t allocs   = 0;
-    std::uint64_t alloc_kb = 0;
-    std::size_t   peak     = 0;  ///< high-water of the queue's own allocated()
-    std::size_t   hidden   = 0;  ///< heap held at the peak *beyond* what allocated() admits
-    double        user_us  = 0;  ///< measured userland time, syscalls ~free
-    double        model_us = 0;  ///< user_us + calls x kSyscallNs
-};
-
-static std::string kib(std::size_t b) {
-    char buf[32];
-    if (b >= 1024 * 1024) std::snprintf(buf, sizeof buf, "%.1f M", double(b) / (1024 * 1024));
-    else if (b >= 1024)   std::snprintf(buf, sizeof buf, "%.0f K", double(b) / 1024);
-    else                  std::snprintf(buf, sizeof buf, "%zu B", b);
-    return buf;
-}
-
-static void head(const char* what) {
-    std::printf("\n  \033[1m%s\033[0m\n", what);
-    std::printf("  \033[2m%-10s %8s %9s %7s %9s %9s %8s %10s %11s\033[0m\n", "impl", "send()",
-                "iov", "allocs", "churn", "peak q", "hidden", "userland", "modelled");
-}
-static void row(const char* tag, const Metrics& m, const char* col) {
-    std::printf("  %s%-10s %8llu %9llu %7llu %8lluK %9s %8s %8.1f us %8.1f us\033[0m\n", col, tag,
-                (unsigned long long)m.calls, (unsigned long long)m.slices,
-                (unsigned long long)m.allocs, (unsigned long long)m.alloc_kb,
-                kib(m.peak).c_str(), kib(m.hidden).c_str(), m.user_us, m.model_us);
-}
-
+/// Time one scenario under `variant`, then count one instrumented run of it:
+/// send()/sendmsg() calls, iovec entries, allocations, churn, the queue's own
+/// allocated() at its high-water, and the heap it held beyond that ("hidden").
 template <typename Fn>
-static Metrics measure(mock::TxKernel& k, Fn&& fn) {
-    Metrics m;
+void send_run(bench::Bench& b, mock::TxKernel& k, const char* label, const char* variant, Fn&& fn) {
+    bench::Result& r = b.run(label, variant, [&] { k.reset(); fn(); });
+    if (!r.active()) return;
 
-    // One instrumented run for the counters.
     k.reset();
     track::Stats mem;
     Held         held;
@@ -448,38 +412,21 @@ static Metrics measure(mock::TxKernel& k, Fn&& fn) {
         track::Scope scope(mem);
         held = fn();
     }
-    m.calls    = k.c.calls;
-    m.slices   = k.c.slices;
-    m.bytes    = k.c.bytes;
-    m.allocs   = mem.allocs;
-    m.alloc_kb = mem.bytes / 1024;
-    m.peak     = held.peak;
-    m.hidden   = held.hidden;
-
-    // Then a few timed runs; the median is the userland cost.
-    std::vector<double> t;
-    for (int i = 0; i < 7; ++i) {
-        k.reset();
-        const auto t0 = std::chrono::steady_clock::now();
-        fn();
-        const auto t1 = std::chrono::steady_clock::now();
-        t.push_back(std::chrono::duration<double, std::micro>(t1 - t0).count());
-    }
-    std::sort(t.begin(), t.end());
-    m.user_us  = t[t.size() / 2];
-    m.model_us = m.user_us + double(m.calls) * kSyscallNs / 1000.0;
-    return m;
+    r.set_bytes(double(k.c.bytes))
+        .counter("send", double(k.c.calls))
+        .counter("iov", double(k.c.slices))
+        .counter("allocs", double(mem.allocs))
+        .counter("churn", double(mem.bytes), bench::Unit::Bytes)
+        .counter("peak_q", double(held.peak), bench::Unit::Bytes)
+        .counter("hidden", double(held.hidden), bench::Unit::Bytes);
 }
 
 // ── main ─────────────────────────────────────────────────────────────────────
 
-static const char* OLD  = "\033[33m";
-static const char* NEW  = "\033[32m";
-static const char* CORK = "\033[36m";
+int main(int argc, char** argv) {
+    bench::init(argc, argv);
 
-int main() {
     const Bytes small(200);          // a control-plane frame
-    const Bytes medium(16 * 1024);   // an app payload
     const Bytes big(1024 * 1024);    // a 1 MiB blob
     const Bytes block(16 * 1024);    // a BitTorrent piece block
 
@@ -490,178 +437,70 @@ int main() {
     /// this on every writable event, so it is never empty and never unbounded.
     constexpr std::size_t kSteadyDepth = 512 * 1024;
 
-    std::printf("\n\033[1;36mSend path — syscalls & memory\033[0m\n");
-
-    // 1) mesh, 2000 small frames, uncongested.
-    {
-        head("mesh: 2000 x 200 B frames, peer keeps up");
-        mock::TxKernel k(kSndBuf);
-        row("old", measure(k, [&] { MeshTxOld d; d.k = &k; return mesh_frames(d, k, small, 2000); }), OLD);
-        row("new", measure(k, [&] { MeshTxNew d; d.k = &k; return mesh_frames(d, k, small, 2000); }), NEW);
-        row("new+cork", measure(k, [&] { MeshTxNew d; d.k = &k; d.cork = true;
-                                         return mesh_batched(d, k, small, 2000, 16); }), CORK);
-    }
-
-    // 2) mesh, same frames, congested peer (16 KiB per writable event).
-    {
-        head("mesh: 2000 x 200 B frames, congested peer (16K/event)");
-        mock::TxKernel k(kSndBuf, kTight);
-        row("old", measure(k, [&] { MeshTxOld d; d.k = &k; return mesh_frames(d, k, small, 2000); }), OLD);
-        row("new", measure(k, [&] { MeshTxNew d; d.k = &k; return mesh_frames(d, k, small, 2000); }), NEW);
-    }
-
-    // 3) mesh, 1 MiB frames — the framing copy.
-    {
-        head("mesh: 32 x 1 MiB frames");
-        mock::TxKernel k(kSndBuf);
-        row("old", measure(k, [&] { MeshTxOld d; d.k = &k; return mesh_frames(d, k, big, 32); }), OLD);
-        row("new", measure(k, [&] { MeshTxNew d; d.k = &k; return mesh_frames(d, k, big, 32); }), NEW);
-    }
-
-    // 4) BitTorrent seeder.
-    {
-        head("bt: seed 1024 x 16 KiB blocks, peer keeps up");
-        mock::TxKernel k(kSndBuf);
-        row("old", measure(k, [&] { BtTxOld d; d.k = &k; return bt_seed<BtTxOld, false>(d, k, block, 1024); }), OLD);
-        row("new", measure(k, [&] { BtTxNew d; d.k = &k; return bt_seed<BtTxNew, true>(d, k, block, 1024); }), NEW);
-    }
-
-    // 5) BitTorrent seeder into a congested peer — the O(n^2) erase.
-    {
-        head("bt: seed 512 x 16 KiB blocks, congested peer (16K/event)");
-        mock::TxKernel k(kSndBuf, kTight);
-        row("old", measure(k, [&] { BtTxOld d; d.k = &k; return bt_seed<BtTxOld, false>(d, k, block, 512); }), OLD);
-        row("new", measure(k, [&] { BtTxNew d; d.k = &k; return bt_seed<BtTxNew, true>(d, k, block, 512); }), NEW);
-    }
-
-    // 6) The request pipeline — the cork case.
-    {
-        head("bt: 200 rounds x 16 requests (Torrent::request_more_blocks)");
-        mock::TxKernel k(kSndBuf);
-        row("old", measure(k, [&] { BtTxOld d; d.k = &k; return bt_requests(d, k, 200); }), OLD);
-        row("new", measure(k, [&] { BtTxNew d; d.k = &k; return bt_requests(d, k, 200); }), NEW);
-        row("new+cork", measure(k, [&] { BtTxNew d; d.k = &k; d.cork = true; return bt_requests(d, k, 200, true); }), CORK);
-    }
-
-    // 7) A real peer: blocks interleaved with the chatter that rides alongside them.
-    {
-        head("bt: 512 x (16 KiB block + HAVE + REQUEST), congested peer (16K/event)");
-        mock::TxKernel k(kSndBuf, kTight);
-        row("old", measure(k, [&] { BtTxOld d; d.k = &k; return bt_mixed<BtTxOld, false>(d, k, block, 512); }), OLD);
-        row("new", measure(k, [&] { BtTxNew d; d.k = &k; return bt_mixed<BtTxNew, true>(d, k, block, 512); }), NEW);
-    }
-
-    // 8) The steady state: the disk refills the queue while the socket drains it, so
-    //    appends and pops interleave and the backlog never empties.
-    {
-        head("bt: seed 1024 x 16 KiB, queue held at 512 KiB (append while draining)");
-        mock::TxKernel k(kSndBuf, kTight);
-        row("old", measure(k, [&] { BtTxOld d; d.k = &k; return bt_steady<BtTxOld, false>(d, k, block, 1024, kSteadyDepth); }), OLD);
-        row("new", measure(k, [&] { BtTxNew d; d.k = &k; return bt_steady<BtTxNew, true>(d, k, block, 1024, kSteadyDepth); }), NEW);
-    }
-
-    // 9) The high-water case: 8 MiB of backlog made of *small* chunks, not big ones.
-    {
-        head("mesh: 40k x 200 B frames, peer stopped reading (8 MiB backlog)");
-        mock::TxKernel k(kSndBuf, kTight);
-        row("old", measure(k, [&] { MeshTxOld d; d.k = &k; return mesh_frames(d, k, small, 40000); }), OLD);
-        row("new", measure(k, [&] { MeshTxNew d; d.k = &k; return mesh_frames(d, k, small, 40000); }), NEW);
-    }
-
-    std::printf(
-        "\n  \033[2m'iov'      buffers handed to the kernel in total. The old queue could only\n"
-        "             ever show it the front chunk, so iov == send().\n"
-        "  'peak q'   the queue's own allocated() at its high-water. This is what the\n"
-        "             send high-water mark reads, and so what decides when a slow\n"
-        "             consumer is dropped.\n"
-        "  'hidden'   heap the queue was really sitting on, over and above what its\n"
-        "             allocated() admitted to — sampled at every writable event while\n"
-        "             the backlog drains. It must stay near zero: whatever shows up here\n"
-        "             is memory a peer that stops reading can make us carry *past* the\n"
-        "             high-water mark, invisibly, because the counter guarding the mark\n"
-        "             is the very thing under-reporting. No assertion on the public API\n"
-        "             can catch that — the counter lies consistently — so it is measured.\n"
-        "  'userland' measured with the syscall mocked down to a memcpy — the naked cost\n"
-        "             of the buffer machinery, with the kernel taken out of the picture.\n"
-        "  'modelled' userland + send() x 1 us, a realistic syscall. This is the column\n"
-        "             that decides; the one before it explains why.\n"
-        "  'new+cork' queue the batch, flush once (libtorrent's cork). NOT in the library\n"
-        "             yet — this is what the gather machinery is still leaving on the"
-        " table.\033[0m\n");
-
-    // ── Timing ───────────────────────────────────────────────────────────────
-
-    bench::Bench b("Send path — throughput");
+    bench::banner("Send path — the send loops before and after 5d64343",
+                  "socket mocked, so send() and allocation counts are exact; a real send() adds ~1 us each;\n"
+                  "cork = queue a batch and flush once, which the library does not do yet");
+    bench::Bench b;
     b.config().min_time = 0.35;
 
     {
-        b.group("mesh: 2000 x 200 B, peer keeps up");
-        b.bytes(2000 * 204.0);
+        b.group("mesh · 2000 x 200 B, peer keeps up", "send/mesh_200b");
         mock::TxKernel k(kSndBuf);
-        b.run("old", [&] { MeshTxOld d; d.k = &k; mesh_frames(d, k, small, 2000); });
-        b.run("new", [&] { MeshTxNew d; d.k = &k; mesh_frames(d, k, small, 2000); });
-        b.run("new+cork", [&] {
+        send_run(b, k, "old", "old", [&] { MeshTxOld d; d.k = &k; return mesh_frames(d, k, small, 2000); });
+        send_run(b, k, "new", "new", [&] { MeshTxNew d; d.k = &k; return mesh_frames(d, k, small, 2000); });
+        send_run(b, k, "new+cork", "cork", [&] {
             MeshTxNew d; d.k = &k; d.cork = true;
-            mesh_batched(d, k, small, 2000, 16);
+            return mesh_batched(d, k, small, 2000, 16);
         });
     }
     {
-        b.group("mesh: 2000 x 200 B, congested (16K/event)");
-        b.bytes(2000 * 204.0);
+        b.group("mesh · 2000 x 200 B, congested peer (16 KiB per event)", "send/mesh_200b_congested");
         mock::TxKernel k(kSndBuf, kTight);
-        b.run("old", [&] { MeshTxOld d; d.k = &k; mesh_frames(d, k, small, 2000); });
-        b.run("new", [&] { MeshTxNew d; d.k = &k; mesh_frames(d, k, small, 2000); });
+        send_run(b, k, "old", "old", [&] { MeshTxOld d; d.k = &k; return mesh_frames(d, k, small, 2000); });
+        send_run(b, k, "new", "new", [&] { MeshTxNew d; d.k = &k; return mesh_frames(d, k, small, 2000); });
     }
     {
-        b.group("mesh: 32 x 1 MiB frames");
-        b.bytes(32.0 * 1024 * 1024);
+        b.group("mesh · 32 x 1 MiB frames", "send/mesh_1mib");
         mock::TxKernel k(kSndBuf);
-        b.run("old", [&] { MeshTxOld d; d.k = &k; mesh_frames(d, k, big, 32); });
-        b.run("new", [&] { MeshTxNew d; d.k = &k; mesh_frames(d, k, big, 32); });
+        send_run(b, k, "old", "old", [&] { MeshTxOld d; d.k = &k; return mesh_frames(d, k, big, 32); });
+        send_run(b, k, "new", "new", [&] { MeshTxNew d; d.k = &k; return mesh_frames(d, k, big, 32); });
     }
     {
-        b.group("bt: seed 1024 x 16 KiB blocks");
-        b.bytes(1024.0 * (16 * 1024 + 13));
+        b.group("mesh · 40k x 200 B, peer stopped reading (8 MiB backlog)", "send/mesh_backlog");
+        mock::TxKernel k(kSndBuf, kTight);
+        send_run(b, k, "old", "old", [&] { MeshTxOld d; d.k = &k; return mesh_frames(d, k, small, 40000); });
+        send_run(b, k, "new", "new", [&] { MeshTxNew d; d.k = &k; return mesh_frames(d, k, small, 40000); });
+    }
+    {
+        b.group("bt · seed 1024 x 16 KiB blocks, peer keeps up", "send/bt_seed");
         mock::TxKernel k(kSndBuf);
-        b.run("old", [&] { BtTxOld d; d.k = &k; bt_seed<BtTxOld, false>(d, k, block, 1024); });
-        b.run("new", [&] { BtTxNew d; d.k = &k; bt_seed<BtTxNew, true>(d, k, block, 1024); });
+        send_run(b, k, "old", "old", [&] { BtTxOld d; d.k = &k; return bt_seed<BtTxOld, false>(d, k, block, 1024); });
+        send_run(b, k, "new", "new", [&] { BtTxNew d; d.k = &k; return bt_seed<BtTxNew, true>(d, k, block, 1024); });
     }
     {
-        b.group("bt: seed 512 x 16 KiB, congested (16K/event)");
-        b.bytes(512.0 * (16 * 1024 + 13));
+        b.group("bt · seed 512 x 16 KiB blocks, congested peer", "send/bt_seed_congested");
         mock::TxKernel k(kSndBuf, kTight);
-        b.run("old", [&] { BtTxOld d; d.k = &k; bt_seed<BtTxOld, false>(d, k, block, 512); });
-        b.run("new", [&] { BtTxNew d; d.k = &k; bt_seed<BtTxNew, true>(d, k, block, 512); });
+        send_run(b, k, "old", "old", [&] { BtTxOld d; d.k = &k; return bt_seed<BtTxOld, false>(d, k, block, 512); });
+        send_run(b, k, "new", "new", [&] { BtTxNew d; d.k = &k; return bt_seed<BtTxNew, true>(d, k, block, 512); });
     }
     {
-        b.group("bt: 200 x 16 requests (pipeline)");
-        b.bytes(200 * 16 * 17.0);
+        b.group("bt · seed 1024 x 16 KiB, queue held at 512 KiB", "send/bt_steady");
+        mock::TxKernel k(kSndBuf, kTight);
+        send_run(b, k, "old", "old", [&] { BtTxOld d; d.k = &k; return bt_steady<BtTxOld, false>(d, k, block, 1024, kSteadyDepth); });
+        send_run(b, k, "new", "new", [&] { BtTxNew d; d.k = &k; return bt_steady<BtTxNew, true>(d, k, block, 1024, kSteadyDepth); });
+    }
+    {
+        b.group("bt · 512 x (block + HAVE + REQUEST), congested peer", "send/bt_mixed");
+        mock::TxKernel k(kSndBuf, kTight);
+        send_run(b, k, "old", "old", [&] { BtTxOld d; d.k = &k; return bt_mixed<BtTxOld, false>(d, k, block, 512); });
+        send_run(b, k, "new", "new", [&] { BtTxNew d; d.k = &k; return bt_mixed<BtTxNew, true>(d, k, block, 512); });
+    }
+    {
+        b.group("bt · 200 rounds x 16 requests (Torrent::request_more_blocks)", "send/bt_requests");
         mock::TxKernel k(kSndBuf);
-        b.run("old", [&] { BtTxOld d; d.k = &k; bt_requests(d, k, 200); });
-        b.run("new", [&] { BtTxNew d; d.k = &k; bt_requests(d, k, 200); });
-        b.run("new+cork", [&] { BtTxNew d; d.k = &k; d.cork = true; bt_requests(d, k, 200, true); });
+        send_run(b, k, "old", "old", [&] { BtTxOld d; d.k = &k; return bt_requests(d, k, 200); });
+        send_run(b, k, "new", "new", [&] { BtTxNew d; d.k = &k; return bt_requests(d, k, 200); });
+        send_run(b, k, "new+cork", "cork", [&] { BtTxNew d; d.k = &k; d.cork = true; return bt_requests(d, k, 200, true); });
     }
-    {
-        b.group("bt: 512 x (block + HAVE + REQUEST), congested");
-        b.bytes(512.0 * (16 * 1024 + 13 + 9 + 17));
-        mock::TxKernel k(kSndBuf, kTight);
-        b.run("old", [&] { BtTxOld d; d.k = &k; bt_mixed<BtTxOld, false>(d, k, block, 512); });
-        b.run("new", [&] { BtTxNew d; d.k = &k; bt_mixed<BtTxNew, true>(d, k, block, 512); });
-    }
-    {
-        b.group("bt: seed 1024 x 16 KiB, append while draining");
-        b.bytes(1024.0 * (16 * 1024 + 13));
-        mock::TxKernel k(kSndBuf, kTight);
-        b.run("old", [&] { BtTxOld d; d.k = &k; bt_steady<BtTxOld, false>(d, k, block, 1024, kSteadyDepth); });
-        b.run("new", [&] { BtTxNew d; d.k = &k; bt_steady<BtTxNew, true>(d, k, block, 1024, kSteadyDepth); });
-    }
-    {
-        b.group("mesh: 40k x 200 B, 8 MiB backlog");
-        b.bytes(40000 * 204.0);
-        mock::TxKernel k(kSndBuf, kTight);
-        b.run("old", [&] { MeshTxOld d; d.k = &k; mesh_frames(d, k, small, 40000); });
-        b.run("new", [&] { MeshTxNew d; d.k = &k; mesh_frames(d, k, small, 40000); });
-    }
-    b.report();
     return 0;
 }

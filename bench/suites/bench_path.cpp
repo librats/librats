@@ -80,6 +80,7 @@
 // Build:  cmake -S bench -B bench/build && cmake --build bench/build --target bench_path
 
 #include "framework/alloc_track.h"
+#include "framework/bench.h"
 
 #include "librats/security/plaintext_security.h"
 #include "librats/transport/udp_connection.h"
@@ -104,10 +105,6 @@
 #include <string>
 #include <thread>
 #include <vector>
-
-#ifndef _WIN32
-#include <unistd.h>   // isatty
-#endif
 
 using namespace librats;
 
@@ -502,17 +499,42 @@ struct Rig {
 
 // ── Reporting ───────────────────────────────────────────────────────────────
 
-void heading(const char* title, std::initializer_list<const char*> cols) {
+/// The table rows are being written into: each row becomes one benchmark record,
+/// `<key><controller>/<row>`, its cells counters named after the columns and its
+/// seeds the repetitions. A row indented under another is named under it.
+struct Table {
+    std::string              key;
+    std::vector<std::string> cols;     ///< counter names, one per cell
+    std::string              group;    ///< a sub-heading the rows sit under, if any
+    std::string              parent;   ///< the last row that was not indented
+    std::chrono::steady_clock::time_point mark;
+};
+Table g_table;
+/// What every record's angle brackets carry: the controller and the switches
+/// that change what a row measures.
+std::string g_variant;
+
+/// Start a table whose header the caller has printed itself.
+void begin_table(const char* key, std::vector<std::string> cols) {
+    g_table = Table{key, {}, "", "", std::chrono::steady_clock::now()};
+    for (const std::string& c : cols) g_table.cols.push_back(bench::slug(c));
+}
+
+/// Print a table's header and start it.
+void heading(const char* key, const char* title, std::initializer_list<const char*> cols) {
     std::printf("\n%s%s%s\n", col("\x1b[1m"), title, col("\x1b[0m"));
     std::printf("  %-30s", "");
     for (const char* c : cols) std::printf(" %9s", c);
     std::printf("\n  %-30s", "------------------------------");
     for (size_t i = 0; i < cols.size(); ++i) std::printf(" %9s", "---------");
     std::printf("\n");
+    std::vector<std::string> names;
+    for (const char* c : cols) names.push_back(*c ? c : "");
+    begin_table(key, names);
 }
-void heading(const char* title, const char* c1, const char* c2,
+void heading(const char* key, const char* title, const char* c1, const char* c2,
              const char* c3, const char* c4, const char* c5) {
-    heading(title, {c1, c2, c3, c4, c5});
+    heading(key, title, {c1, c2, c3, c4, c5});
 }
 
 /// Run `measure` once per seed, side by side, and hand back what each run
@@ -521,6 +543,7 @@ void heading(const char* title, const char* c1, const char* c2,
 template <class F>
 auto over_seeds(F measure) {
     std::vector<decltype(measure())> runs(g_seeds.size());
+    if (bench::listing()) return runs;   // names only: nothing is run
     std::atomic<size_t> next{0};
     const auto work = [&] {
         for (size_t i; (i = next++) < runs.size();) {
@@ -560,7 +583,8 @@ double jain(const std::vector<double>& got) {
 /// the row (empty with one seed). A run that never got there — infinity — is
 /// left out of both and counted instead.
 struct Cell {
-    std::string shown, spread;
+    std::string         shown, spread;
+    std::vector<double> values;   ///< one per seed, for the record; none for text
 };
 /// The colour a mean is shown in, or "" for none.
 using Tint = const char* (*)(double);
@@ -572,6 +596,7 @@ Cell figure(const Samples& s, int prec, const char* unit = "", Tint tint = nullp
         if (!std::isinf(v)) got.push_back(v);
     char buf[64];
     Cell c;
+    c.values = s;
     if (got.empty()) {
         std::snprintf(buf, sizeof(buf), "%9s", "never");
         c.shown = buf;
@@ -599,7 +624,7 @@ Cell figure(const Samples& s, int prec, const char* unit = "", Tint tint = nullp
 Cell text(const char* s) {
     char buf[64];
     std::snprintf(buf, sizeof(buf), "%9s", s);
-    return Cell{buf, ""};
+    return Cell{buf, "", {}};
 }
 
 /// A share of frames late: green within what a call shrugs off, yellow past
@@ -613,10 +638,36 @@ void row(const char* name, const std::vector<Cell>& cells, int indent = 2) {
     std::printf("%*s%-*s", indent, "", 32 - indent, name);
     for (const Cell& c : cells) std::printf(" %s", c.shown.c_str());
     std::printf("\n");
-    if (g_seeds.size() < 2) return;
-    std::printf("%s%32s", col("\x1b[2m"), "");
-    for (const Cell& c : cells) std::printf(" %9s", c.spread.c_str());
-    std::printf("%s\n", col("\x1b[0m"));
+    if (g_seeds.size() > 1) {
+        std::printf("%s%32s", col("\x1b[2m"), "");
+        for (const Cell& c : cells) std::printf(" %9s", c.spread.c_str());
+        std::printf("%s\n", col("\x1b[0m"));
+    }
+    std::fflush(stdout);
+
+    // The record. Its time is how long the row took to run, every seed included.
+    const auto   now     = std::chrono::steady_clock::now();
+    const double elapsed = std::chrono::duration<double, std::nano>(now - g_table.mark).count();
+    g_table.mark         = now;
+
+    std::string own = name;
+    const bool  indented = !own.empty() && own[0] == ' ';
+    own                  = bench::slug(own);
+    if (!indented) g_table.parent = own;
+    std::string full = g_table.key + "<" + g_variant + ">/";
+    if (!g_table.group.empty()) full += bench::slug(g_table.group) + "/";
+    if (indented) full += g_table.parent + "/";
+    full += own;
+    if (!bench::claim(full)) return;
+
+    bench::Result r;
+    r.name  = full;
+    r.iters = 1;
+    r.round_ns.assign(g_seeds.size(), elapsed);
+    for (size_t i = 0; i < cells.size() && i < g_table.cols.size(); ++i)
+        if (!cells[i].values.empty() && !g_table.cols[i].empty())
+            r.counters.push_back(bench::Counter{g_table.cols[i], bench::Unit::Count, cells[i].values});
+    bench::submit(r);
 }
 
 // ── bulk ────────────────────────────────────────────────────────────────────
@@ -724,6 +775,11 @@ void tail(const char* name, double rate, int rtt, double loss, int rounds, size_
 /// RSS moves in page-sized steps, includes allocator slack, and does not come
 /// back when a buffer is freed — none of which is true of the numbers below.
 void memory(const char* name, double rate, int rtt, size_t queue, size_t hole) {
+    const auto kib = [](std::int64_t b) { return figure({b / 1024.0}, 0); };
+    if (bench::listing()) {
+        row(name, {kib(0), kib(0), kib(0), kib(0), text("")});
+        return;
+    }
     feed_buffer();    // allocated outside the measured region, not charged to it
     track::reset();
 
@@ -749,16 +805,13 @@ void memory(const char* name, double rate, int rtt, size_t queue, size_t hole) {
         hole_peak = (std::max)(hole_peak, track::snapshot().live);
     }
 
-    const auto kib = [](std::int64_t b) { return b / 1024.0; };
-    std::printf("  %-30s %9.0f %9.0f %9.0f %9.0f %9s\n", name,
-                kib(idle), kib(bulk_peak), kib(hole_peak),
-                kib(hole_peak - idle), "");
+    row(name, {kib(idle), kib(bulk_peak), kib(hole_peak), kib(hole_peak - idle), text("")});
 
     r.reset();   // freed inside the measured scope, so a leak would show as drift
     const std::int64_t after = track::snapshot().live;
     if (after > 4096)
         std::printf("  %-30s %s(%.0f KiB still held after teardown)%s\n", "",
-                    col("\x1b[33m"), kib(after), col("\x1b[0m"));
+                    col("\x1b[33m"), after / 1024.0, col("\x1b[0m"));
 }
 
 // ── loss sweep ──────────────────────────────────────────────────────────────
@@ -782,7 +835,8 @@ void loss_row(double rate, int rtt, double loss, size_t queue, int secs) {
     char state_s[32];
     if (died == 0 || died == runs.size()) std::snprintf(state_s, sizeof(state_s), "%9s", died ? "died" : "alive");
     else                                  std::snprintf(state_s, sizeof(state_s), "%4zu died", died);
-    Cell state{state_s, ""};
+    Cell state{state_s, "", {}};
+    for (const Run& r : runs) state.values.push_back(r.died ? 1 : 0);
     if (g_color) state.shown = std::string(died ? "\x1b[31m" : "\x1b[32m") + state.shown + "\x1b[0m";
 
     row(name, {figure(each(runs, [](const Run& r) { return r.mbps; }), 2),
@@ -1434,7 +1488,7 @@ void class_tables() {
             grid.back()[i] = over_seeds([&] { return realtime(sc); });
         }
     }
-    const auto table = [&](const char* title, auto cell) {
+    const auto table = [&](const char* key, const char* title, auto cell) {
         std::vector<const char*> names;
         for (const PathClass& p : kPathClasses) names.push_back(p.name);
         std::printf("\n%s%s%s\n  %-30s", col("\x1b[1m"), title, col("\x1b[0m"), "");
@@ -1442,27 +1496,28 @@ void class_tables() {
         std::printf("\n  %-30s", "------------------------------");
         for (size_t i = 0; i < kPaths; ++i) std::printf(" %9s", "---------");
         std::printf("\n");
+        begin_table(key, std::vector<std::string>(names.begin(), names.end()));
         for (size_t i = 0; i < grid.size(); ++i) {
             std::vector<Cell> cells;
             for (const auto& runs : grid[i]) cells.push_back(runs.empty() ? text("-") : cell(runs));
             row(kVideoClasses[i].name, cells);
         }
     };
-    table(g_reliable_video ? "realtime by class — % of frames late (fixed-rate source, every frame reliable)"
+    table("class_late", g_reliable_video ? "realtime by class — % of frames late (fixed-rate source, every frame reliable)"
                            : "realtime by class — % of frames late (fixed-rate live source)",
           [](const auto& runs) { return late_cell(each(runs, &RealtimeResult::late)); });
-    table("realtime by class — keyframe latency over one-way delay, median ms",
+    table("class_keyframe", "realtime by class — keyframe latency over one-way delay, median ms",
           [](const auto& runs) { return figure(each(runs, &RealtimeResult::key_median), 1); });
-    std::printf("  (paths: mobile 15 Mbit/60 ms, 1%% loss in 20 ms bursts; wi-fi 50 Mbit/20 ms,\n"
-                "   0.5%% in bursts, a fifth of the datagrams 8 ms late (holding back those\n"
-                "   behind them, as Wi-Fi's block-ack does: no reordering); home 100 Mbit/20 ms;\n"
-                "   fiber 500 Mbit/10 ms; LAN 1 Gbit/1 ms; far 100 Mbit/200 ms, 0.5%% loss.\n"
-                "   Buffers 1 BDP, 8 packets at least. Classes: GOP 2 s, keyframe 5x a frame\n"
-                "   (the screen 20x, mostly still, a slide change every 2 s). \"-\": the source\n"
-                "   is above 90%% of the link. A frame is due 100 ms after the one-way delay, as\n"
-                "   above. A frame past SendOptions::kMaxLivePayload (4 MiB) is refused by the\n"
-                "   API and never arrives. The lossy cells are one draw each (--seeds for\n"
-                "   more).)\n");
+    // (paths: mobile 15 Mbit/60 ms, 1% loss in 20 ms bursts; wi-fi 50 Mbit/20 ms,
+    // 0.5% in bursts, a fifth of the datagrams 8 ms late (holding back those
+    // behind them, as Wi-Fi's block-ack does: no reordering); home 100 Mbit/20 ms;
+    // fiber 500 Mbit/10 ms; LAN 1 Gbit/1 ms; far 100 Mbit/200 ms, 0.5% loss.
+    // Buffers 1 BDP, 8 packets at least. Classes: GOP 2 s, keyframe 5x a frame
+    // (the screen 20x, mostly still, a slide change every 2 s). "-": the source
+    // is above 90% of the link. A frame is due 100 ms after the one-way delay, as
+    // above. A frame past SendOptions::kMaxLivePayload (4 MiB) is refused by the
+    // API and never arrives. The lossy cells are one draw each (--seeds for
+    // more).)
 
     // Reordering, which the wi-fi column above does not do: a datagram held back
     // there holds back those behind it, as a block-ack window does. Each cell is
@@ -1489,32 +1544,35 @@ void class_tables() {
         for (const Column& c : columns) cells.push_back(over_seeds([&] { return realtime(c.on(base)); }));
         runs.emplace_back(&v, std::move(cells));
     }
-    const auto reorder_table = [&](const char* title, auto cell) {
+    const auto reorder_table = [&](const char* key, const char* title, auto cell) {
         std::printf("\n%s%s%s\n  %-30s", col("\x1b[1m"), title, col("\x1b[0m"), "");
         for (const Column& c : columns) std::printf(" %9s", c.name);
         std::printf("\n  %-30s", "------------------------------");
         for (size_t i = 0; i < std::size(columns); ++i) std::printf(" %9s", "---------");
         std::printf("\n");
+        std::vector<std::string> names;
+        for (const Column& c : columns) names.push_back(c.name);
+        begin_table(key, names);
         for (const auto& [v, cells] : runs) {
             std::vector<Cell> shown;
             for (const auto& c : cells) shown.push_back(cell(c));
             row(v->name, shown);
         }
     };
-    reorder_table("realtime by class — % of frames late, 50 Mbit/20 ms, datagrams overtaken",
+    reorder_table("reorder_late", "realtime by class — % of frames late, 50 Mbit/20 ms, datagrams overtaken",
                   [](const auto& runs) { return late_cell(each(runs, &RealtimeResult::late)); });
-    reorder_table("realtime by class — % of packets sent again, same runs",
+    reorder_table("reorder_resent", "realtime by class — % of packets sent again, same runs",
                   [](const auto& runs) { return figure(each(runs, &RealtimeResult::resent), 1, "%"); });
-    std::printf("  (a share of the datagrams 8 ms late, both ways: overtaken by every one sent\n"
-                "   in those 8 ms — at 40 Mbit/s some thirty. \"0-10 ms\": every datagram late\n"
-                "   by its own draw from 0-10 ms, as over a path that keeps no order (per-packet\n"
-                "   jitter, a bonded link): overtaken all the time. \"+loss\": 0.5%% lost as\n"
-                "   well, so FEC and repairs have real work. Loss detection reads three\n"
-                "   packets acked past a hole as a loss until the path has shown that it\n"
-                "   reorders; from then on it waits for as long as the path has been late,\n"
-                "   live data and bulk alike, and FEC sizes its repairs knowing a loss is\n"
-                "   found that much later. What turns up after all is no loss rate, so\n"
-                "   reordering neither cuts the estimate nor buys repair symbols.)\n");
+    // (a share of the datagrams 8 ms late, both ways: overtaken by every one sent
+    // in those 8 ms — at 40 Mbit/s some thirty. "0-10 ms": every datagram late
+    // by its own draw from 0-10 ms, as over a path that keeps no order (per-packet
+    // jitter, a bonded link): overtaken all the time. "+loss": 0.5% lost as
+    // well, so FEC and repairs have real work. Loss detection reads three
+    // packets acked past a hole as a loss until the path has shown that it
+    // reorders; from then on it waits for as long as the path has been late,
+    // live data and bulk alike, and FEC sizes its repairs knowing a loss is
+    // found that much later. What turns up after all is no loss rate, so
+    // reordering neither cuts the estimate nor buys repair symbols.)
 }
 
 /// Jitter with no queue behind it, under the three kinds of source: one that
@@ -1567,8 +1625,11 @@ void jitter_table() {
     std::printf("  %-30s", "------------------------------");
     for (int i = 0; i < 7; ++i) std::printf(" %9s", "---------");
     std::printf("\n");
+    begin_table("jitter", {"fixed late", "adaptive late", "adaptive Mbit/s", "sized late",
+                           "sized Mbit/s", "sized at 8 in", "sized estimate"});
     for (const Over& p : paths) {
         std::printf("  %s\n", p.name);
+        g_table.group = p.name;
         for (const Row* r = p.rows; r != p.rows + p.count; ++r) {
             const Scene base  = r->on(Scene{}.over(p.link, p.rtt));
             const auto  fixed = over_seeds([&] { return realtime(Scene(base).sending(8, 30)); });
@@ -1581,20 +1642,20 @@ void jitter_table() {
                           figure(each(est, &R::reach), 1, "s"), figure(each(est, &R::estimate), 1)}, 4);
         }
     }
-    std::printf("  (every datagram, both ways: \"late\" ones held back that long past their\n"
-                "   turn, holding back those behind them; \"0-N ms\" each late by its own draw,\n"
-                "   kept in order — each also held back by those before it, as a radio that\n"
-                "   waits for its medium does — or overtaking one another; \"sd N\" 25 ms one\n"
-                "   way give or take a normal draw of that deviation, netem's delay 25ms Nms\n"
-                "   distribution normal, in order as netem keeps it with a rate (a radio that\n"
-                "   holds packets back and hands them on in bunches). Nothing is lost and\n"
-                "   no queue is full: the path carries 1 Gbit/s whatever the jitter. \"sized to\n"
-                "   the estimate\": 90%% of PathStats::bandwidth_bps every 100 ms, up to 8;\n"
-                "   \"at 8 in\" is how long after the first frame it first got there, \"estimate\"\n"
-                "   the median of bandwidth_bps from 10 s on, Mbit/s. A source that sizes itself\n"
-                "   to the estimate sees as much as the estimate shows; the adaptive one also\n"
-                "   reads the round trip over the minimum as a queue, which jitter is too.\n"
-                "   \"acks 4 ms\": what travels back handed over in bunches every 4 ms.)\n");
+    // (every datagram, both ways: "late" ones held back that long past their
+    // turn, holding back those behind them; "0-N ms" each late by its own draw,
+    // kept in order — each also held back by those before it, as a radio that
+    // waits for its medium does — or overtaking one another; "sd N" 25 ms one
+    // way give or take a normal draw of that deviation, netem's delay 25ms Nms
+    // distribution normal, in order as netem keeps it with a rate (a radio that
+    // holds packets back and hands them on in bunches). Nothing is lost and
+    // no queue is full: the path carries 1 Gbit/s whatever the jitter. "sized to
+    // the estimate": 90% of PathStats::bandwidth_bps every 100 ms, up to 8;
+    // "at 8 in" is how long after the first frame it first got there, "estimate"
+    // the median of bandwidth_bps from 10 s on, Mbit/s. A source that sizes itself
+    // to the estimate sees as much as the estimate shows; the adaptive one also
+    // reads the round trip over the minimum as a queue, which jitter is too.
+    // "acks 4 ms": what travels back handed over in bunches every 4 ms.)
 }
 
 /// The other side of jitter_table: live sources close to the link's rate, where
@@ -1633,23 +1694,28 @@ void near_rate_table() {
     std::printf("\n  %-30s", "------------------------------");
     for (size_t i = 0; i < std::size(columns); ++i) std::printf(" %9s", "---------");
     std::printf("\n");
+    {
+        std::vector<std::string> names;
+        for (const Column& c : columns) names.push_back(c.name);
+        begin_table("near_rate", names);
+    }
     for (const Row& r : rows) {
         std::vector<Cell> cells;
         for (const Column& c : columns)
             cells.push_back(late_cell(each(over_seeds([&] { return realtime(c.on(r.scene)); }), &RealtimeResult::late)));
         row(r.name, cells);
     }
-    std::printf("  (\"N of M\": a fixed-rate source; \"up to N\": sized to the estimate, as in the\n"
-                "   jitter table. \"acks N ms\": what travels back handed over in bunches every\n"
-                "   N ms, as a Wi-Fi station's transmit opportunities or a receiver reading in\n"
-                "   batches do — the round trip read off them falls along each bunch while the\n"
-                "   queue in front of the frames grows. \"10%% 20 ms\": a tenth of the datagrams\n"
-                "   held back 20 ms, both ways, holding back those behind them; \"+ 1%% loss\":\n"
-                "   that, and 1%% of the datagrams lost. \"2%% loss\": random loss alone, which\n"
-                "   buys repair symbols — they must fit in what the link has to spare. On 1-2\n"
-                "   Mbit a frame is a few packets and two or three acknowledgements; a burst\n"
-                "   that queues looks much like jitter there. The last three columns are one\n"
-                "   draw each: compare them over seeds, --seeds=N.)\n");
+    // ("N of M": a fixed-rate source; "up to N": sized to the estimate, as in the
+    // jitter table. "acks N ms": what travels back handed over in bunches every
+    // N ms, as a Wi-Fi station's transmit opportunities or a receiver reading in
+    // batches do — the round trip read off them falls along each bunch while the
+    // queue in front of the frames grows. "10% 20 ms": a tenth of the datagrams
+    // held back 20 ms, both ways, holding back those behind them; "+ 1% loss":
+    // that, and 1% of the datagrams lost. "2% loss": random loss alone, which
+    // buys repair symbols — they must fit in what the link has to spare. On 1-2
+    // Mbit a frame is a few packets and two or three acknowledgements; a burst
+    // that queues looks much like jitter there. The last three columns are one
+    // draw each: compare them over seeds, --seeds=N.)
 }
 
 /// How fast a source sized to the estimate climbs to its ceiling: over long
@@ -1684,6 +1750,14 @@ void climb_table() {
     std::printf("\n  %-30s", "------------------------------");
     for (size_t i = 0; i < 2 * std::size(columns); ++i) std::printf(" %9s", "---------");
     std::printf("\n");
+    {
+        std::vector<std::string> names;
+        for (const Column& c : columns) {
+            names.push_back(std::string(c.name) + " at 8 in");
+            names.push_back(std::string(c.name) + " estimate");
+        }
+        begin_table("climb", names);
+    }
     for (const Row& r : rows) {
         std::vector<Cell> cells;
         for (const Column& c : columns) {
@@ -1693,17 +1767,17 @@ void climb_table() {
         }
         row(r.name, cells);
     }
-    std::printf("  (the source of the jitter table: 90%% of PathStats::bandwidth_bps every 100 ms,\n"
-                "   up to 8, from 1. \"at 8 in\" is how long after the first frame it first got\n"
-                "   there — on a link that rises, how long after the rise: the link carries 3\n"
-                "   Mbit/s until 10 s, 10 after — and \"estimate\" the median of bandwidth_bps\n"
-                "   from 10 s on, Mbit/s. A source that keeps to the estimate is app-limited,\n"
-                "   and the estimate then shows only what its own frames, paced above it,\n"
-                "   measure: it gains a share a round trip, so a long path is slow to climb\n"
-                "   whatever the jitter. A link that rises once Startup is over is found only\n"
-                "   by probes, at most 1.25x the estimate, each ended by the first\n"
-                "   acknowledgement that looks queued past how late the path's\n"
-                "   acknowledgements come back by themselves. Jitter as in the jitter table.)\n");
+    // (the source of the jitter table: 90% of PathStats::bandwidth_bps every 100 ms,
+    // up to 8, from 1. "at 8 in" is how long after the first frame it first got
+    // there — on a link that rises, how long after the rise: the link carries 3
+    // Mbit/s until 10 s, 10 after — and "estimate" the median of bandwidth_bps
+    // from 10 s on, Mbit/s. A source that keeps to the estimate is app-limited,
+    // and the estimate then shows only what its own frames, paced above it,
+    // measure: it gains a share a round trip, so a long path is slow to climb
+    // whatever the jitter. A link that rises once Startup is over is found only
+    // by probes, at most 1.25x the estimate, each ended by the first
+    // acknowledgement that looks queued past how late the path's
+    // acknowledgements come back by themselves. Jitter as in the jitter table.)
 }
 
 /// One sender, a video to each of several peers — a call of many, or a stream
@@ -1738,7 +1812,7 @@ void peers_table() {
         {"  4, 1%", Scene(up).following().to(4).lossy(0.01)},
         {"  4, sd 10 ms, in order", Scene(up).following().to(4).varied(10)},
     };
-    heading("realtime to several peers — one uplink, 20 Mbit, 40 ms; the same video to each",
+    heading("peers", "realtime to several peers — one uplink, 20 Mbit, 40 ms; the same video to each",
             {"late", "worst", "freeze ms", "video", "Jain", "fec"});
     for (const Row& r : rows) {
         struct Run { double late, worst, freeze, video, jain, fec; };
@@ -1766,15 +1840,15 @@ void peers_table() {
                      figure(each(runs, [](const Run& x) { return x.jain; }), 3),
                      figure(each(runs, [](const Run& x) { return x.fec; }), 1, "%")});
     }
-    std::printf("  (\"late\" is the share of frames late over every peer, \"worst\" that of the\n"
-                "   peer worst off; \"freeze\" the longest any picture stood still; \"video\"\n"
-                "   what the encoders produced together, Mbit/s; \"Jain\" how evenly, 1.0 an\n"
-                "   even split; \"fec\" the repair symbols, a share of the video. Every peer\n"
-                "   gets the realtime table's source; \"adaptive\" and \"sized to the estimate\"\n"
-                "   ones each read their own connection's PathStats, up to 8 Mbit/s, so the\n"
-                "   uplink cannot carry them all and they must share it. \"joining N s apart\":\n"
-                "   a new connection every N s, its first frame a second later; each peer's\n"
-                "   figures are over its own frames. Loss and jitter both ways, as above.)\n");
+    // ("late" is the share of frames late over every peer, "worst" that of the
+    // peer worst off; "freeze" the longest any picture stood still; "video"
+    // what the encoders produced together, Mbit/s; "Jain" how evenly, 1.0 an
+    // even split; "fec" the repair symbols, a share of the video. Every peer
+    // gets the realtime table's source; "adaptive" and "sized to the estimate"
+    // ones each read their own connection's PathStats, up to 8 Mbit/s, so the
+    // uplink cannot carry them all and they must share it. "joining N s apart":
+    // a new connection every N s, its first frame a second later; each peer's
+    // figures are over its own frames. Loss and jitter both ways, as above.)
 }
 
 /// Bufferbloat: a buffer of half a second at the link's rate, the depth of many
@@ -1783,7 +1857,7 @@ void peers_table() {
 void deep_table() {
     using X = Besides;
     const Scene deep = Scene{}.over(20, 40).buffer(12);
-    heading("realtime over a deep buffer — 20 Mbit, 40 ms, half a second of buffer",
+    heading("deep", "realtime over a deep buffer — 20 Mbit, 40 ms, half a second of buffer",
             {"median", "p99", "late", "dropped", "freeze ms", "frozen s", "recover", "video", "fec"});
     realtime_row("sized to the estimate, up to 8",  Scene(deep).following());
     realtime_row("  a tenth 20 ms late",            Scene(deep).following().jittery(0.1, 20));
@@ -1796,54 +1870,78 @@ void deep_table() {
     realtime_row("  + bulk flow on the path",       Scene(deep).sending(6, 30).with(X::PathBulk));
     realtime_row("adaptive <=8",                    Scene(deep).adaptive());
     realtime_row("  + bulk flow on the path",       Scene(deep).adaptive().with(X::PathBulk));
-    std::printf("  (columns as in the first realtime table. A verification of a queue that may\n"
-                "   be the path's own pads to the pacing rate: over a buffer like this its own\n"
-                "   queue is what it must not feed on. A bulk flow fills the buffer: its round\n"
-                "   trip, half a second, is past the frames' lifetime until it is gone.)\n");
+    // (columns as in the first realtime table. A verification of a queue that may
+    // be the path's own pads to the pacing rate: over a buffer like this its own
+    // queue is what it must not feed on. A bulk flow fills the buffer: its round
+    // trip, half a second, is past the frames' lifetime until it is gone.)
 }
 
 } // namespace
 
+constexpr const char* kUsage =
+    "usage: bench_path [--cc=bbr|reno] [--seeds=N|A-B] [--realtime] [--reliable-video] [--no-fec]\n"
+    "                  [--no-color] [--benchmark_* flags]\n"
+    "  --cc=bbr|reno     the congestion controller every row runs (compete rows name their own)\n"
+    "  --seeds=N | A-B   run every row over seeds 1..N (or A..B), one thread each; cells are means\n"
+    "  --realtime        only the realtime sections\n"
+    "  --reliable-video  send every video frame reliably instead of as a live message\n"
+    "  --no-fec          no repair symbols on live messages\n";
+
 int main(int argc, char** argv) {
+    bench::init(argc, argv);
+    g_color = bench::color();
+
     bool realtime_only = false;
     for (int i = 1; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--no-color") == 0) g_color = false;
-        if (std::strcmp(argv[i], "--cc=reno") == 0) g_algo = CongestionAlgorithm::Reno;
-        if (std::strcmp(argv[i], "--cc=bbr") == 0)  g_algo = CongestionAlgorithm::Bbr;
-        if (std::strcmp(argv[i], "--realtime") == 0) realtime_only = true;
-        if (std::strcmp(argv[i], "--reliable-video") == 0) g_reliable_video = true;
-        if (std::strcmp(argv[i], "--no-fec") == 0) g_fec = false;
-        if (std::strncmp(argv[i], "--seeds=", 8) == 0) {
+        const std::string arg = argv[i];
+        if (arg == "--help" || arg == "-h") {
+            std::fputs(kUsage, stdout);
+            return 0;
+        } else if (arg == "--no-color") {
+            bench::set_color(false);
+            g_color = false;
+        } else if (arg == "--cc=reno") {
+            g_algo = CongestionAlgorithm::Reno;
+        } else if (arg == "--cc=bbr") {
+            g_algo = CongestionAlgorithm::Bbr;
+        } else if (arg == "--realtime") {
+            realtime_only = true;
+        } else if (arg == "--reliable-video") {
+            g_reliable_video = true;
+        } else if (arg == "--no-fec") {
+            g_fec = false;
+        } else if (arg.rfind("--seeds=", 0) == 0) {
             // N for 1..N, or A-B.
             unsigned lo = 1, hi = 0;
-            if (std::sscanf(argv[i] + 8, "%u-%u", &lo, &hi) != 2) {
+            if (std::sscanf(arg.c_str() + 8, "%u-%u", &lo, &hi) != 2) {
                 lo = 1;
-                hi = static_cast<unsigned>(std::strtoul(argv[i] + 8, nullptr, 10));
+                hi = static_cast<unsigned>(std::strtoul(arg.c_str() + 8, nullptr, 10));
             }
             g_seeds.clear();
             for (unsigned s = lo; s <= hi; ++s) g_seeds.push_back(s);
             if (g_seeds.empty()) g_seeds.push_back(0);
+        } else {
+            std::fprintf(stderr, "bench_path: unknown argument '%s'\n%s", arg.c_str(), kUsage);
+            return 2;
         }
     }
     t_seed = g_seeds.front();   // the memory section's one run
-#ifndef _WIN32
-    if (!isatty(1)) g_color = false;
-#endif
 
-    std::printf("%slibrats path suite — the datagram transport against a path that pushes back%s\n",
-                col("\x1b[1m"), col("\x1b[0m"));
-    std::printf("a model, not a network: drop-tail queue + serialiser + delay, in virtual time\n");
-    std::printf("deterministic by construction — same build, same numbers; compare builds, not networks\n");
-    std::printf("controller: %s%s%s (--cc=bbr | --cc=reno)\n", col("\x1b[1m"), to_string(g_algo),
-                col("\x1b[0m"));
+    g_variant = bench::slug(to_string(g_algo));
+    if (g_reliable_video) g_variant += "+reliable";
+    if (!g_fec) g_variant += "+nofec";
+
+    std::string about = std::string("a model in virtual time, deterministic: compare builds, not networks; controller ") +
+                        to_string(g_algo);
     if (g_seeds.size() > 1)
-        std::printf("seeds: %u-%u — each cell their mean, the line under it the least-most\n",
-                    g_seeds.front(), g_seeds.back());
+        about += "; seeds " + std::to_string(g_seeds.front()) + "-" + std::to_string(g_seeds.back()) +
+                 ", each cell their mean, the line under it the least-most";
     else if (g_seeds.front() != 0)
-        std::printf("seed: %u\n", g_seeds.front());
+        about += "; seed " + std::to_string(g_seeds.front());
+    bench::banner("Path — the datagram transport against a path that pushes back", about);
 
     if (!realtime_only) {
-    heading("bulk — 20 s one way; buffer = 1 BDP unless the name says otherwise",
+    heading("bulk", "bulk — 20 s one way; buffer = 1 BDP unless the name says otherwise",
             "Mbit/s", "util", "retrans", "cwnd cuts", "dropped");
     bulk("10 Mbit,  20 ms",              10,  20, 0.0,    21, 20);
     bulk("10 Mbit, 100 ms",              10, 100, 0.0,   104, 20);
@@ -1869,57 +1967,55 @@ int main(int argc, char** argv) {
     bulk("1 Gbit,   50 ms, sd 10 ms",  1000, 50, 0.0,   5122, 20, 0, 10);
     bulk("100 Mbit, 50 ms, sd 5, reord", 100, 50, 0.0,   520, 20, 0, 5, true);
     bulk("100 Mbit, 50 ms, sd 10, reord",100, 50, 0.0,   520, 20, 0, 10, true);
-    std::printf("  (a low utilisation with FEW reductions is a sender that never found the "
-                "path;\n   a low one with MANY is a sender that keeps losing it. The two want "
-                "opposite fixes.)\n"
-                "  (\"overtaken\": that share of the datagrams 8 ms late and overtaken by those\n"
-                "   behind, nothing lost — what a sender that takes reordering for loss pays.\n"
-                "   \"loss+ovt\": the row above it with 1%% overtaken as well. Once a path has\n"
-                "   reordered, a loss is found by time alone, not by three packets past it:\n"
-                "   what that later detection costs where both happen. \"sd N\": every\n"
-                "   datagram, both ways, 25 ms one way give or take a normal draw of that\n"
-                "   deviation — netem's delay 25ms Nms distribution normal — kept in order (a\n"
-                "   radio that holds packets back and hands them on in bunches; netem with a\n"
-                "   rate) or \"reord\", overtaking one another (netem without one).)\n");
+    // (a low utilisation with FEW reductions is a sender that never found the path;
+    // a low one with MANY is a sender that keeps losing it. The two want opposite fixes.)
+    // ("overtaken": that share of the datagrams 8 ms late and overtaken by those
+    // behind, nothing lost — what a sender that takes reordering for loss pays.
+    // "loss+ovt": the row above it with 1% overtaken as well. Once a path has
+    // reordered, a loss is found by time alone, not by three packets past it:
+    // what that later detection costs where both happen. "sd N": every
+    // datagram, both ways, 25 ms one way give or take a normal draw of that
+    // deviation — netem's delay 25ms Nms distribution normal — kept in order (a
+    // radio that holds packets back and hands them on in bunches; netem with a
+    // rate) or "reord", overtaking one another (netem without one).)
 
-    heading("idle — 5 s of transfer, 10 s of silence, then transfer again",
+    heading("idle", "idle — 5 s of transfer, 10 s of silence, then transfer again",
             "cwnd grown", "on resume", "dropped", "retrans", "");
     idle("50 Mbit,  50 ms",  50,  50, 260, 5, 10);
     idle("10 Mbit, 100 ms",  10, 100, 104, 5, 10);
     idle("100 Mbit, 10 ms", 100,  10, 104, 5, 10);
-    std::printf("  (cwnd is in packets. A window that survives the silence unchanged is a "
-                "window\n   nobody validated — the burst behind it goes out on ten-second-old "
-                "information.)\n");
+    // (cwnd is in packets. A window that survives the silence unchanged is a window
+    // nobody validated — the burst behind it goes out on ten-second-old information.)
 
-    heading("loss — 10 Mbit, 100 ms, 1 BDP buffer; loss taken until it breaks",
+    heading("loss", "loss — 10 Mbit, 100 ms, 1 BDP buffer; loss taken until it breaks",
             "Mbit/s", "util", "retrans", "cwnd cuts", "state");
     for (double l : {0.0, 0.005, 0.01, 0.02, 0.05, 0.10, 0.20, 0.30})
         loss_row(10, 100, l, 104, 20);
-    std::printf("  (loss here is applied to BOTH directions, so an acknowledgement is as\n"
-                "   likely to go missing as the data it acknowledges. \"died\" means the peer\n"
-                "   was declared gone — twelve attempts on one packet with nothing back.)\n");
+    // (loss here is applied to BOTH directions, so an acknowledgement is as
+    // likely to go missing as the data it acknowledges. "died" means the peer
+    // was declared gone — twelve attempts on one packet with nothing back.)
 
-    heading("memory — what one connected pair holds (KiB, via the allocator)",
+    heading("memory", "memory — what one connected pair holds (KiB, via the allocator)",
             "idle", "bulk peak", "hole peak", "growth", "");
     memory("10 Mbit, 100 ms, hole of 24",  10, 100, 104,  24);
     memory("50 Mbit,  50 ms, hole of 24",  50,  50, 260,  24);
     memory("100 Mbit, 100 ms, hole of 64",100, 100, 1041, 64);
-    std::printf("  (both ends, so this is a pair rather than a peer — and the two halves are\n"
-                "   not alike: the sender holds the retransmission queue, the receiver the\n"
-                "   reorder buffer. What dominates is neither: it is the send queue — twice the\n"
-                "   congestion window, 2 MiB at least, of queued-but-unsent application data —\n"
-                "   which is why the hole often adds little to a peak the queue had already set.)\n");
+    // (both ends, so this is a pair rather than a peer — and the two halves are
+    // not alike: the sender holds the retransmission queue, the receiver the
+    // reorder buffer. What dominates is neither: it is the send queue — twice the
+    // congestion window, 2 MiB at least, of queued-but-unsent application data —
+    // which is why the hole often adds little to a peak the queue had already set.)
 
-    heading("delay — standing queue a bulk transfer keeps (ms over the base RTT)",
+    heading("delay", "delay — standing queue a bulk transfer keeps (ms over the base RTT)",
             "median", "p95", "max", "Mbit/s", "");
     delay("10 Mbit,  50 ms, buffer 4",     10,  50,  208, 15);
     delay("50 Mbit,  20 ms, buffer 4",     50,  20,  416, 15);
     delay("10 Mbit, 100 ms, buffer 1",     10, 100,  104, 15);
-    std::printf("  (what any other message to the same peer — or through the same home router —\n"
-                "   waits behind while the transfer runs. A loss-based sender parks at the full\n"
-                "   buffer; a model-based one near zero.)\n");
+    // (what any other message to the same peer — or through the same home router —
+    // waits behind while the transfer runs. A loss-based sender parks at the full
+    // buffer; a model-based one near zero.)
 
-    heading("compete — two flows, 20 Mbit, 40 ms, 1 BDP; the second joins at 5 s, 40 s",
+    heading("compete", "compete — two flows, 20 Mbit, 40 ms, 1 BDP; the second joins at 5 s, 40 s",
             "flow A", "flow B", "util", "Jain", "retrans");
     compete("bbr  vs bbr",  CongestionAlgorithm::Bbr,  CongestionAlgorithm::Bbr,  20, 40, 83, 5, 40);
     compete("reno vs reno", CongestionAlgorithm::Reno, CongestionAlgorithm::Reno, 20, 40, 83, 5, 40);
@@ -1931,12 +2027,12 @@ int main(int argc, char** argv) {
             20, 40, 166, 5, 40);
     compete("bbr  vs bbr,  buffer 4", CongestionAlgorithm::Bbr, CongestionAlgorithm::Bbr,
             20, 40, 333, 5, 40);
-    std::printf("  (Mbit/s over the last 30 s, once both are running. Fixed per row, whatever\n"
-                "   --cc says. Jain's index: 1.0 an even split, 0.5 one flow starving the other.\n"
-                "   BBR against Reno is expected to be roughly even in a 1 BDP buffer and to give\n"
-                "   ground in a deep one, where Reno's standing queue inflates the BDP BBR sees.)\n");
+    // (Mbit/s over the last 30 s, once both are running. Fixed per row, whatever
+    // --cc says. Jain's index: 1.0 an even split, 0.5 one flow starving the other.
+    // BBR against Reno is expected to be roughly even in a 1 BDP buffer and to give
+    // ground in a deep one, where Reno's standing queue inflates the BDP BBR sees.)
 
-    heading("tail — request/response, delivery time in ms",
+    heading("tail", "tail — request/response, delivery time in ms",
             "median", "p90", "p99", "max", "p99-med");
     tail("64 B,   100 Mbit, 10 ms, 2%",  100,  10, 0.02, 300, 64);
     tail("64 B,   100 Mbit, 10 ms, 5%",  100,  10, 0.05, 300, 64);
@@ -1946,13 +2042,13 @@ int main(int argc, char** argv) {
     tail("24 KB,  100 Mbit, 10 ms, 5%",  100,  10, 0.05, 300, 24 * 1024);
     tail("24 KB,  50 Mbit,  50 ms, 2%",   50,  50, 0.02, 300, 24 * 1024);
     tail("24 KB,  10 Mbit, 100 ms, 2%",   10, 100, 0.02, 200, 24 * 1024);
-    std::printf("  (the 24 KB rows are the ones that separate probing the LAST unacknowledged\n"
-                "   packet from probing the first: with one packet in flight they are the same\n"
-                "   packet. A max at 1000.0 means the round never recovered inside the cap.)\n");
+    // (the 24 KB rows are the ones that separate probing the LAST unacknowledged
+    // packet from probing the first: with one packet in flight they are the same
+    // packet. A max at 1000.0 means the round never recovered inside the cap.)
 
     }
 
-    heading(g_reliable_video
+    heading("realtime", g_reliable_video
                 ? "realtime — 30 s of video (30 fps, keyframe every 2 s), every frame reliable, ms over one-way delay"
                 : "realtime — 30 s of live video (30 fps, keyframe every 2 s), ms over one-way delay",
             {"median", "p99", "late", "dropped", "freeze ms", "frozen s", "recover", "video", "fec"});
@@ -1988,31 +2084,29 @@ int main(int argc, char** argv) {
     realtime_row("  + 1 s outage",                 Scene{}.adaptive().outage(1000));
     realtime_row("  + 3 s outage",                 Scene{}.adaptive().outage(3000));
     realtime_row("  + receiver moves network",     Scene{}.adaptive().roam(300));
-    std::printf("  (\"late\" is the share of frames that landed more than 100 ms after the path\n"
-                "   allowed, or never landed — a call shows neither; \"dropped\" is the share\n"
-                "   that never did, and median and p99 are of the ones that did. \"freeze\" is\n"
-                "   the longest the picture stood still and \"frozen\" all the time it did, by\n"
-                "   WebRTC's rule: two shown frames more than max(3 frames, 1 frame + 150 ms)\n"
-                "   apart. \"late\" is delay, \"freeze\" stutter: a stream can be smooth and\n"
-                "   still a second behind. Events start at 10 s; \"recover\" is how long after\n"
-                "   one ended it took until a full second of frames was on time again\n"
-                "   (\"never\": it was not). Loss is both ways; in bursts or fades the same\n"
-                "   mean loss comes as spells that lose everything, that long on average.\n");
-    if (g_reliable_video)
-        std::printf("   Every frame here is reliable and in order on its lane: a loss holds back\n"
-                    "   the frames that follow it, and nothing stale is ever dropped.\n");
-    else
-        std::printf("   Every frame is a live message due at capture + min RTT/2 + 100 ms: what\n"
-                    "   cannot make that is dropped, whole, and frames arrive in no order. A\n"
-                    "   dropped frame spoils nothing after it here — what a decoder does with a\n"
-                    "   gap is the codec's business. --reliable-video for every frame reliable.\n"
-                    "   \"fec\" is the repair symbols sent with the frames on a lossy path, as a\n"
-                    "   share of the video (--no-fec: none are).\n");
-    std::printf("   A file to the same peer has a lane of its own. \"adaptive\" rows retarget\n"
-                "   the encoder from PathStats every 100 ms, starting from 1 Mbit/s; video is\n"
-                "   what it produced.)\n");
+    // ("late" is the share of frames that landed more than 100 ms after the path
+    // allowed, or never landed — a call shows neither; "dropped" is the share
+    // that never did, and median and p99 are of the ones that did. "freeze" is
+    // the longest the picture stood still and "frozen" all the time it did, by
+    // WebRTC's rule: two shown frames more than max(3 frames, 1 frame + 150 ms)
+    // apart. "late" is delay, "freeze" stutter: a stream can be smooth and
+    // still a second behind. Events start at 10 s; "recover" is how long after
+    // one ended it took until a full second of frames was on time again
+    // ("never": it was not). Loss is both ways; in bursts or fades the same
+    // mean loss comes as spells that lose everything, that long on average.
+    // With --reliable-video every frame is reliable and in order on its lane: a
+    // loss holds back the frames that follow it, and nothing stale is ever
+    // dropped. Otherwise every frame is a live message due at capture + min RTT/2 + 100 ms: what
+    // cannot make that is dropped, whole, and frames arrive in no order. A
+    // dropped frame spoils nothing after it here — what a decoder does with a
+    // gap is the codec's business. --reliable-video for every frame reliable.
+    // "fec" is the repair symbols sent with the frames on a lossy path, as a
+    // share of the video (--no-fec: none are).
+    // A file to the same peer has a lane of its own. "adaptive" rows retarget
+    // the encoder from PathStats every 100 ms, starting from 1 Mbit/s; video is
+    // what it produced.)
 
-    heading("realtime by source shape — % of frames late; 10 Mbit, 40 ms",
+    heading("shape", "realtime by source shape — % of frames late; 10 Mbit, 40 ms",
             "clean", "1% loss", "buf 0.5", "adaptive", "adapt drop");
     profile_row(kSteady);
     profile_row({"10x keyframe",                 10,   0,    0, 0, 1});
@@ -2020,13 +2114,13 @@ int main(int argc, char** argv) {
     profile_row({"noisy frames, scene cuts",      5, 0.5, 120, 0, 1});
     profile_row({"slow rate control (1 s)",       5,   0,    0, 1, 1});
     profile_row({"3 temporal layers",             5,   0,    0, 0, 3});
-    std::printf("  (the first three columns are a fixed 4 Mbit/s source, buffer 1 BDP unless\n"
-                "   \"buf 0.5\"; the last two the adaptive one of the table above, the second of\n"
-                "   them through the drop to 3 Mbit. Every row produces the same rate — only its\n"
-                "   spread over frames differs, which is all a codec changes for the path.\n"
-                "   Temporal layers matter once a late frame can be dropped: a top-layer frame is\n"
-                "   needed by nothing — but here a dropped frame of any layer costs the same, so\n"
-                "   they only reshape.)\n");
+    // (the first three columns are a fixed 4 Mbit/s source, buffer 1 BDP unless
+    // "buf 0.5"; the last two the adaptive one of the table above, the second of
+    // them through the drop to 3 Mbit. Every row produces the same rate — only its
+    // spread over frames differs, which is all a codec changes for the path.
+    // Temporal layers matter once a late frame can be dropped: a top-layer frame is
+    // needed by nothing — but here a dropped frame of any layer costs the same, so
+    // they only reshape.)
 
     class_tables();
     jitter_table();
@@ -2035,10 +2129,10 @@ int main(int argc, char** argv) {
     peers_table();
     deep_table();
 
-    std::printf("\nnote: acknowledgements in bunches, reordering, variable delay and competing\n"
-                "traffic only in the rows that say so. These are not predictions about a real\n"
-                "network — they are a comparison between builds, and only useful read that way.\n"
-                "For \"does it survive a hostile network at all\", put tools/badnet.sh in front\n"
-                "of bench_transport instead.\n");
+    // note: acknowledgements in bunches, reordering, variable delay and competing
+    // traffic only in the rows that say so. These are not predictions about a real
+    // network — they are a comparison between builds, and only useful read that way.
+    // For "does it survive a hostile network at all", put tools/badnet.sh in front
+    // of bench_transport instead.
     return 0;
 }

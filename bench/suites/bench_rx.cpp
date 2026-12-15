@@ -272,196 +272,76 @@ std::size_t replay(Driver& d, mock::RxKernel& k, const std::vector<uint8_t>& w,
     return peak;
 }
 
-// ── Scenario table ───────────────────────────────────────────────────────────
-
-/// A real recv() is ~1 µs; the mock charges a memcpy. See bench_tx for the
-/// reasoning — 'userland' isolates the buffer, 'modelled' puts the kernel back.
-constexpr double kSyscallNs = 1000.0;
-
-struct Metrics {
-    std::uint64_t recv_calls = 0;
-    std::uint64_t allocs     = 0;
-    std::uint64_t alloc_kb   = 0;  ///< total heap churn (KiB)
-    std::size_t   peak_cap   = 0;
-    std::size_t   final_cap  = 0;
-    double        user_us    = 0;
-    double        model_us   = 0;
-};
-
-template <typename Driver>
-Metrics measure(const std::vector<uint8_t>& w, std::size_t burst) {
-    Metrics      m;
-    track::Stats mem;
-    {
-        mock::RxKernel k;
-        track::Scope   scope(mem);
-        Driver         d;
-        m.peak_cap   = replay(d, k, w, burst);
-        m.final_cap  = d.capacity();
-        m.recv_calls = k.c.calls;
-    }
-    m.allocs   = mem.allocs;
-    m.alloc_kb = mem.bytes / 1024;
-
-    std::vector<double> t;
-    for (int i = 0; i < 7; ++i) {
-        mock::RxKernel k;
-        Driver         d;
-        const auto     t0 = std::chrono::steady_clock::now();
-        replay(d, k, w, burst);
-        const auto t1 = std::chrono::steady_clock::now();
-        t.push_back(std::chrono::duration<double, std::micro>(t1 - t0).count());
-    }
-    std::sort(t.begin(), t.end());
-    m.user_us  = t[t.size() / 2];
-    m.model_us = m.user_us + double(m.recv_calls) * kSyscallNs / 1000.0;
-    return m;
-}
+// ── Scenarios ────────────────────────────────────────────────────────────────
 
 struct Scenario {
-    std::string          name;
+    const char*          title;
+    const char*          key;
     std::vector<uint8_t> w;
-    std::size_t          burst;
-    bool                 bt;  // BitTorrent framing vs mesh framing
+    std::size_t          burst;  ///< bytes per readable event
 };
 
-static std::string kib(std::size_t b) {
-    char buf[32];
-    if (b >= 1024 * 1024) std::snprintf(buf, sizeof buf, "%.1f M", double(b) / (1024 * 1024));
-    else if (b >= 1024)   std::snprintf(buf, sizeof buf, "%.0f K", double(b) / 1024);
-    else                  std::snprintf(buf, sizeof buf, "%zu B", b);
-    return buf;
-}
+/// Time replaying the wire through a fresh driver, then count one instrumented
+/// replay: recv() calls, allocations, churn, and the capacity it peaked at and
+/// still holds once the wire goes quiet.
+template <typename Driver>
+void replay_run(bench::Bench& b, const char* variant, const Scenario& s) {
+    bench::Result& r = b.run(variant, [&] {
+        mock::RxKernel k;
+        Driver         d;
+        replay(d, k, s.w, s.burst);
+    });
+    if (!r.active()) return;
 
-static void print_metrics(const std::vector<Scenario>& scen) {
-    std::printf("\n\033[1;36mReceive path — syscalls & memory (one replay of the wire)\033[0m\n");
-    std::printf("\n  \033[2m%-33s %-4s %7s %6s %8s %8s %8s %9s %10s\033[0m\n", "scenario", "impl",
-                "recv()", "allocs", "churn", "peak cap", "end cap", "userland", "modelled");
-
-    for (const auto& s : scen) {
-        Metrics o = s.bt ? measure<BtRxOld>(s.w, s.burst) : measure<MeshRxOld>(s.w, s.burst);
-        Metrics n = s.bt ? measure<BtRxNew>(s.w, s.burst) : measure<MeshRxNew>(s.w, s.burst);
-
-        auto row = [&](const char* tag, const Metrics& m, const char* color) {
-            std::printf("  %s%-33s %-4s %7llu %6llu %7lluK %8s %8s %6.1f us %7.1f us\033[0m\n",
-                        color, tag == std::string("old") ? s.name.c_str() : "", tag,
-                        (unsigned long long)m.recv_calls, (unsigned long long)m.allocs,
-                        (unsigned long long)m.alloc_kb, kib(m.peak_cap).c_str(),
-                        kib(m.final_cap).c_str(), m.user_us, m.model_us);
-        };
-        row("old", o, "\033[33m");
-        row("new", n, "\033[32m");
+    mock::RxKernel k;
+    track::Stats   mem;
+    std::size_t    peak = 0, end = 0;
+    {
+        track::Scope scope(mem);
+        Driver       d;
+        peak = replay(d, k, s.w, s.burst);
+        end  = d.capacity();
     }
-    std::printf("\n  \033[2m'end cap'  what the connection still holds once the wire goes quiet."
-                " The old\n             buffer never gives it back — multiply by peer count.\n"
-                "  'churn'    every byte the allocator ever handed out. The old buffer is a\n"
-                "             std::vector, so resize() ZERO-FILLS what it grows into; the new\n"
-                "             one is new uint8_t[] and recv() overwrites it anyway.\n"
-                "  'userland' measured with the syscall mocked down to a memcpy; 'modelled'\n"
-                "             adds recv() x 1 us back.\033[0m\n");
+    r.counter("recv", double(k.c.calls))
+        .counter("allocs", double(mem.allocs))
+        .counter("churn", double(mem.bytes), bench::Unit::Bytes)
+        .counter("peak_cap", double(peak), bench::Unit::Bytes)
+        .counter("end_cap", double(end), bench::Unit::Bytes);
 }
 
-// ── Buffer decay: the timeline ───────────────────────────────────────────────
-//
-// A picture of the thing the old buffer simply cannot do: hand memory back.
+/// What the buffer holds after the reactor's idle sweep has visited it `ticks`
+/// times. The old buffer has no sweep: it keeps its high-water mark for good.
+std::size_t after_idle(MeshRxOld& d, int) { return d.capacity(); }
+std::size_t after_idle(MeshRxNew& d, int ticks) {
+    for (int i = 0; i < ticks; ++i) d.rx_.decay();  // Reactor's 10 s maintenance sweep
+    return d.capacity();
+}
 
-static void print_decay() {
-    std::printf("\n\033[1;36mBuffer decay — a peer sends one big message, then goes quiet\033[0m\n");
-    std::printf("\n  \033[2m%-28s %10s %10s %10s\033[0m\n", "step", "old cap", "new cap",
-                "new watermark");
-
-    MeshRxOld      o;
-    MeshRxNew      n;
-    mock::RxKernel ko, kn;
-
-    auto step = [&](const char* what, const std::vector<uint8_t>& w, std::size_t burst) {
-        if (!w.empty()) {
-            replay(o, ko, w, burst);
-            replay(n, kn, w, burst);
-        }
-        const std::size_t oc = o.capacity(), nc = n.capacity();
-        const char* col = nc < oc ? "\033[32m" : "";
-        std::printf("  %s%-28s %10s %10s %10s\033[0m\n", col, what, kib(oc).c_str(),
-                    kib(nc).c_str(), kib(n.rx_.watermark()).c_str());
+/// Feed `steps` (wire, burst) in order, then let the connection sit idle for
+/// eight sweeps. Counts the capacity after the traffic and after the silence.
+template <typename Driver>
+void decay_run(bench::Bench& b, const char* variant,
+               const std::vector<std::pair<const std::vector<uint8_t>*, std::size_t>>& steps) {
+    auto scenario = [&](std::size_t* busy) {
+        mock::RxKernel k;
+        Driver         d;
+        for (const auto& [w, burst] : steps) replay(d, k, *w, burst);
+        if (busy) *busy = d.capacity();
+        return after_idle(d, 8);
     };
-
-    const auto chatter = wire::mesh(wire::repeat(20, 256));
-    const auto big     = wire::mesh({4 * 1024 * 1024});
-
-    step("start", {}, 0);
-    step("20 x 256 B messages", chatter, 16 * 1024);
-    step("one 4 MiB message", big, 64 * 1024);
-    step("20 x 256 B messages", chatter, 16 * 1024);
-    for (int i = 1; i <= 8; ++i) {
-        char label[64];
-        std::snprintf(label, sizeof label, "idle tick %d (decay)", i);
-        n.rx_.decay();  // Reactor's 10 s maintenance sweep
-        // the old buffer has no equivalent — nothing to call
-        const std::size_t oc = o.capacity(), nc = n.capacity();
-        std::printf("  \033[32m%-28s %10s %10s %10s\033[0m\n", label, kib(oc).c_str(),
-                    kib(nc).c_str(), kib(n.rx_.watermark()).c_str());
-    }
-    std::printf("\n  \033[2mThe old buffer is pinned at its high-water mark for the life of the"
-                " connection.\n  Multiply by peer count.\033[0m\n");
+    bench::Result& r = b.run(variant, [&] { scenario(nullptr); });
+    if (!r.active()) return;
+    std::size_t busy = 0;
+    const std::size_t idle = scenario(&busy);
+    r.counter("busy_cap", double(busy), bench::Unit::Bytes)
+        .counter("idle_cap", double(idle), bench::Unit::Bytes);
 }
 
-// ── Buffer decay: the half a drained buffer never shows ──────────────────────
-//
-// Every scenario above replays whole messages, so the buffer is empty by the time
-// the idle ticks run — and an empty buffer is the easy case. The expensive peer is
-// the one that declares a block, sends a sliver of it and stops: rx_ has already
-// been grown for the length on the wire, and it never drains, so it is never in the
-// state the traffic-driven shrink samples. decay() is the only thing that visits
-// it, and it must reclaim while the partial message is still live.
+int main(int argc, char** argv) {
+    bench::init(argc, argv);
 
-static void print_stalled_decay() {
-    std::printf("\n\033[1;36mBuffer decay — a peer declares a 4 MiB block, sends 16 KiB,"
-                " then stalls\033[0m\n");
-    std::printf("\n  \033[2m%-28s %10s %10s %10s %10s\033[0m\n", "step", "old cap", "new cap",
-                "new live", "new watermark");
-
-    MeshRxOld      o;
-    MeshRxNew      n;
-    mock::RxKernel ko, kn;
-
-    auto row = [&](const char* what) {
-        const std::size_t oc = o.capacity(), nc = n.capacity();
-        const char* col = nc < oc ? "\033[32m" : "";
-        std::printf("  %s%-28s %10s %10s %10s %10s\033[0m\n", col, what, kib(oc).c_str(),
-                    kib(nc).c_str(), kib(n.rx_.size()).c_str(), kib(n.rx_.watermark()).c_str());
-    };
-
-    // The block's length prefix arrives in full; the body is cut off after 16 KiB.
-    const auto           block = wire::mesh({4 * 1024 * 1024});
-    std::vector<uint8_t> sliver(block.begin(), block.begin() + 16 * 1024);
-
-    row("start");
-    replay(o, ko, sliver, 16 * 1024);
-    replay(n, kn, sliver, 16 * 1024);
-    row("16 KiB of it arrives");
-
-    for (int i = 1; i <= 8; ++i) {
-        char label[64];
-        std::snprintf(label, sizeof label, "idle tick %d (decay)", i);
-        n.rx_.decay();
-        row(label);
-    }
-    std::printf("\n  \033[2mNothing here is parseable, so the buffer never empties and the"
-                " shrink in consume()\n  never fires — a decay() that skipped a live partial"
-                " message would leave the eager\n  reserve pinned exactly as the old buffer"
-                " does. It comes down to the bytes that\n  actually arrived, and stops there:"
-                " below that the tail is worth less than the\n  memcpy of keeping the data."
-                "\033[0m\n");
-}
-
-// ── main ─────────────────────────────────────────────────────────────────────
-
-int main() {
-    // Realistic-ish wire images.
-    const auto mesh_small = wire::mesh(wire::repeat(512, 200));       // chatty control plane
-    const auto mesh_1k    = wire::mesh(wire::repeat(256, 1400));      // ~MTU-sized app messages
-    const auto mesh_big   = wire::mesh({4 * 1024 * 1024});            // one 4 MiB blob
-    const auto mesh_mixed = [] {                                      // big blob, then chatter
+    const auto mesh_big   = wire::mesh({4 * 1024 * 1024});
+    const auto mesh_mixed = [] {  // a big blob, then chatter
         auto a = wire::mesh({2 * 1024 * 1024});
         auto b = wire::mesh(wire::repeat(200, 256));
         a.insert(a.end(), b.begin(), b.end());
@@ -470,58 +350,53 @@ int main() {
 
     std::vector<std::pair<uint8_t, std::size_t>> pieces;
     for (int i = 0; i < 256; ++i) pieces.emplace_back(7 /*piece*/, 8 + 16 * 1024);
-    const auto bt_pieces = wire::bt(pieces);
-
     std::vector<std::pair<uint8_t, std::size_t>> bfchat;
     bfchat.emplace_back(5 /*bitfield*/, 512 * 1024);
     for (int i = 0; i < 400; ++i) bfchat.emplace_back(4 /*have*/, 4);
-    const auto bt_bitfield = wire::bt(bfchat);
 
     const std::vector<Scenario> scen = {
-        {"mesh: 512 x 200 B, 16K bursts", mesh_small, 16 * 1024, false},
-        {"mesh: 256 x 1400 B, 16K bursts", mesh_1k, 16 * 1024, false},
-        {"mesh: one 4 MiB blob, 64K bursts", mesh_big, 64 * 1024, false},
-        {"mesh: 4 MiB blob, 1500 B dribble", mesh_big, 1500, false},
-        {"mesh: 2 MiB blob then chatter", mesh_mixed, 64 * 1024, false},
-        {"bt: 256 x 16 KiB pieces, 64K", bt_pieces, 64 * 1024, true},
-        {"bt: 512K bitfield + 400 haves", bt_bitfield, 64 * 1024, true},
+        {"mesh · 512 x 200 B, 16 KiB per event", "mesh_200b", wire::mesh(wire::repeat(512, 200)), 16 * 1024},
+        {"mesh · 256 x 1400 B, 16 KiB per event", "mesh_1400b", wire::mesh(wire::repeat(256, 1400)), 16 * 1024},
+        {"mesh · one 4 MiB blob, 64 KiB per event", "mesh_4mib", mesh_big, 64 * 1024},
+        {"mesh · one 4 MiB blob, 1500 B per event", "mesh_4mib_dribble", mesh_big, 1500},
+        {"mesh · 2 MiB blob then chatter", "mesh_2mib_chatter", mesh_mixed, 64 * 1024},
+        {"bt · 256 x 16 KiB pieces", "bt_pieces", wire::bt(pieces), 64 * 1024},
+        {"bt · 512 KiB bitfield + 400 HAVEs", "bt_bitfield", wire::bt(bfchat), 64 * 1024},
     };
 
-    print_metrics(scen);
-    print_decay();
-    print_stalled_decay();
-
-    // ── Timing ───────────────────────────────────────────────────────────────
-    bench::Bench b("Receive path — throughput");
+    bench::banner("Receive path — the read loops before and after 5d64343",
+                  "socket mocked, so recv() and allocation counts are exact; a real recv() adds ~1 us each");
+    bench::Bench b;
     b.config().min_time = 0.35;
 
-    for (const auto& s : scen) {
-        b.group(s.name);
-        b.bytes(double(s.w.size()));
-        mock::RxKernel k;
-        if (s.bt) {
-            b.run("old", [&] {
-                BtRxOld d;
-                replay(d, k, s.w, s.burst);
-            });
-            b.run("new", [&] {
-                BtRxNew d;
-                replay(d, k, s.w, s.burst);
-            });
+    for (const Scenario& s : scen) {
+        b.group(s.title, std::string("recv/") + s.key).bytes(double(s.w.size()));
+        if (s.key[0] == 'b') {
+            replay_run<BtRxOld>(b, "old", s);
+            replay_run<BtRxNew>(b, "new", s);
         } else {
-            b.run("old", [&] {
-                MeshRxOld d;
-                replay(d, k, s.w, s.burst);
-            });
-            b.run("new", [&] {
-                MeshRxNew d;
-                replay(d, k, s.w, s.burst);
-            });
+            replay_run<MeshRxOld>(b, "old", s);
+            replay_run<MeshRxNew>(b, "new", s);
         }
     }
-    b.report();
 
-    std::printf("\n\033[2mchecksum %llu (keeps the parse alive)\033[0m\n",
-                (unsigned long long)g_sink);
+    // A peer sends one big message, then falls silent.
+    const auto chatter = wire::mesh(wire::repeat(20, 256));
+    const std::vector<std::pair<const std::vector<uint8_t>*, std::size_t>> burst = {
+        {&chatter, 16 * 1024}, {&mesh_big, 64 * 1024}, {&chatter, 16 * 1024}};
+    b.group("Decay · one 4 MiB message, then 8 idle sweeps", "decay/burst");
+    decay_run<MeshRxOld>(b, "old", burst);
+    decay_run<MeshRxNew>(b, "new", burst);
+
+    // A peer declares a 4 MiB block, sends 16 KiB of it and stalls: nothing is
+    // parseable, so only the idle sweep can give the eager reserve back.
+    const std::vector<uint8_t> sliver(mesh_big.begin(), mesh_big.begin() + 16 * 1024);
+    const std::vector<std::pair<const std::vector<uint8_t>*, std::size_t>> stalled = {{&sliver, 16 * 1024}};
+    b.group("Decay · a 4 MiB block stalls after 16 KiB", "decay/stalled");
+    decay_run<MeshRxOld>(b, "old", stalled);
+    decay_run<MeshRxNew>(b, "new", stalled);
+
+    b.report();
+    bench::do_not_optimize(g_sink);
     return 0;
 }

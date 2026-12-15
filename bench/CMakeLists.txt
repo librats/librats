@@ -211,27 +211,19 @@ set(NOISEC_REF
 
 # ── The suites ───────────────────────────────────────────────────────────────
 
-# JSON: librats::Json vs nlohmann vs RapidJSON vs the previous librats::Json.
+# JSON: librats::Json vs nlohmann vs RapidJSON vs the previous librats::Json,
+# including one deliberately nasty document end to end.
 add_bench(bench_json
     SOURCES  suites/bench_json.cpp ${JSON_UNDER_TEST} baseline/stable_json.cpp
     DEFS     ${BENCH_DEFS}
     INCLUDES ${BENCH_INCLUDES}
 )
 
-# JSON: one deliberately nasty document, end to end.
-add_bench(bench_complex
-    SOURCES  suites/bench_complex.cpp ${JSON_UNDER_TEST}
-    DEFS     ${BENCH_DEFS}
-    INCLUDES ${BENCH_INCLUDES}
-)
-
 # JSON: resident heap of a parsed DOM. A separate binary on purpose — its
-# allocation instrumentation would otherwise skew bench_json's timings and
-# unfairly penalise allocation-heavy DOMs. (It carries its own operator new
-# override, predating framework/alloc_track.h; it needs to tag RapidJSON's
-# custom allocator too.)
+# allocation instrumentation would otherwise skew bench_json's timings.
 add_bench(bench_mem
     SOURCES  suites/bench_mem.cpp ${JSON_UNDER_TEST} baseline/stable_json.cpp
+             framework/alloc_track.cpp
     DEFS     ${BENCH_DEFS}
     INCLUDES ${BENCH_INCLUDES}
     STATIC_RUNTIME
@@ -270,7 +262,7 @@ add_bench(bench_poller
 )
 
 # DHT: librats' keyspace primitives vs a standalone re-port of libtorrent's.
-# Header-only (src/librats/dht/id.h); brings its own timing loop.
+# Header-only (src/librats/dht/id.h).
 add_bench(bench_dht
     SOURCES suites/bench_dht.cpp
 )

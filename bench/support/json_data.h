@@ -1,7 +1,7 @@
 #pragma once
 
 // ─────────────────────────────────────────────────────────────────────────────
-//  bench_data.h — deterministic JSON dataset generators shared by the timing
+//  json_data.h — deterministic JSON dataset generators shared by the timing
 //  benchmark (bench_json.cpp) and the memory-footprint benchmark (bench_mem.cpp).
 //
 //  Every generator is seeded from a fixed constant so all runs — and both
@@ -270,6 +270,138 @@ inline std::string make_deep_json(int depth) {
     s += "0";
     for (int i = 0; i < depth; ++i) s += "}";
     return s;
+}
+
+// ── One deliberately nasty document ──────────────────────────────────────────
+//
+// A single deeply-nested, heterogeneous tree mixing everything a real payload
+// throws at a DOM at once: recursive regions → nodes, large numeric series,
+// every scalar kind (huge uint64, negative, float, bool, null), escape/Unicode
+// strings interleaved with clean ones, wide tag objects, mixed-type arrays.
+// About 3.8 MB; depth 6, fanout 3 → 729 leaf regions of 4 nodes each. Built
+// directly as text, so parse() is what is under test and every library parses
+// byte-identical input.
+namespace complex_doc {
+
+// A tiny deterministic PRNG so the document is identical every run.
+struct ComplexRng {
+    uint64_t s;
+    explicit ComplexRng(uint64_t seed) : s(seed ? seed : 0x9e3779b97f4a7c15ull) {}
+    uint64_t next() { s ^= s << 13; s ^= s >> 7; s ^= s << 17; return s; }
+    int range(int lo, int hi) { return lo + static_cast<int>(next() % static_cast<uint64_t>(hi - lo + 1)); }
+    double unit() { return static_cast<double>(next() >> 11) * (1.0 / 9007199254740992.0); }
+};
+
+inline void emit_escaped_name(std::string& out, ComplexRng& r, int idx) {
+    // Half the strings carry escapes / unicode, half are clean — exercises both
+    // the fast escape-free run and the slow escape path.
+    static const char* unicodes[] = {u8"αβγ", u8"区域", u8"naïve", u8"emoji\\u2764"};
+    if (idx % 2 == 0) {
+        out += "\"node-";
+        out += std::to_string(idx);
+        out += "/path\\twith\\ttabs and \\\"quotes\\\" ";
+        out += unicodes[r.range(0, 3)];
+        out += '"';
+    } else {
+        out += "\"node_";
+        out += std::to_string(idx);
+        out += "_clean_ascii_identifier\"";
+    }
+}
+
+// One leaf node: a wide-ish object with mixed scalars, a big numeric series,
+// a tag map (wide object), and a small mixed-type array.
+inline void emit_node(std::string& out, ComplexRng& r, int id, int series_len, int tag_count) {
+    out += '{';
+    out += "\"id\":"; out += std::to_string(id);
+    out += ",\"uuid\":\""; for (int i = 0; i < 4; ++i) { char b[9]; std::snprintf(b, sizeof b, "%08x", static_cast<unsigned>(r.next())); out += b; } out += '"';
+    out += ",\"name\":"; emit_escaped_name(out, r, id);
+    out += ",\"active\":"; out += (r.range(0, 1) ? "true" : "false");
+    out += ",\"parent\":"; if (id == 0) out += "null"; else out += std::to_string(id - 1);
+    out += ",\"big_counter\":"; out += std::to_string(9000000000000000000ull + static_cast<uint64_t>(r.next() >> 4)); // huge uint64
+    out += ",\"signed_delta\":"; out += std::to_string(-(r.range(1, 1000000)));                                        // negative
+    out += ",\"ratio\":"; { char b[32]; std::snprintf(b, sizeof b, "%.12g", r.unit() * 1e6 - 5e5); out += b; }          // float
+    // big numeric series array (alternating int / float)
+    out += ",\"series\":[";
+    for (int i = 0; i < series_len; ++i) {
+        if (i) out += ',';
+        if (i & 1) { char b[32]; std::snprintf(b, sizeof b, "%.9g", r.unit() * 1e3); out += b; }
+        else out += std::to_string(r.range(-100000, 100000));
+    }
+    out += ']';
+    // wide tag object (hash-index path)
+    out += ",\"tags\":{";
+    for (int i = 0; i < tag_count; ++i) {
+        if (i) out += ',';
+        out += "\"tag_key_"; out += std::to_string(i); out += "\":";
+        switch (i % 4) {
+            case 0: out += '"'; out += "v"; out += std::to_string(r.next() % 1000); out += '"'; break;
+            case 1: out += std::to_string(r.range(0, 1 << 20)); break;
+            case 2: out += (r.range(0, 1) ? "true" : "false"); break;
+            default: { char b[24]; std::snprintf(b, sizeof b, "%.6g", r.unit()); out += b; } break;
+        }
+    }
+    out += '}';
+    // small mixed-type array: scalar, array, object cheek by jowl
+    out += ",\"mixed\":[";
+    out += std::to_string(r.range(0, 9)); out += ",\"s\",[1,2,[3,[4,5]]],{\"k\":null,\"f\":";
+    { char b[24]; std::snprintf(b, sizeof b, "%.4g", r.unit()); out += b; } out += "}]";
+    out += '}';
+}
+
+// Recursive container: a region holds metadata, a big array of child regions
+// (until depth runs out), and at the bottom a fan of leaf nodes.
+inline void emit_region(std::string& out, ComplexRng& r, int depth, int& node_id,
+                 int fanout, int leaf_per_region, int series_len, int tag_count) {
+    out += '{';
+    out += "\"level\":"; out += std::to_string(depth);
+    out += ",\"label\":\"region-L"; out += std::to_string(depth); out += "\"";
+    out += ",\"coord\":["; { for (int i = 0; i < 3; ++i) { if (i) out += ','; char b[24]; std::snprintf(b, sizeof b, "%.8g", r.unit() * 360 - 180); out += b; } } out += ']';
+    out += ",\"flags\":[true,false,null,true,";
+    out += std::to_string(r.range(0, 255)); out += "]";
+
+    if (depth > 0) {
+        out += ",\"children\":[";
+        for (int i = 0; i < fanout; ++i) {
+            if (i) out += ',';
+            emit_region(out, r, depth - 1, node_id, fanout, leaf_per_region, series_len, tag_count);
+        }
+        out += ']';
+    } else {
+        out += ",\"nodes\":[";
+        for (int i = 0; i < leaf_per_region; ++i) {
+            if (i) out += ',';
+            emit_node(out, r, node_id++, series_len, tag_count);
+        }
+        out += ']';
+    }
+    out += '}';
+}
+
+inline std::string build_complex_document(int depth, int fanout, int leaf_per_region,
+                                   int series_len, int tag_count) {
+    ComplexRng r(0xC0FFEEull);
+    std::string out;
+    out.reserve(4u * 1024 * 1024);
+    out += '{';
+    out += "\"schema\":\"librats.complex.v1\",";
+    out += "\"generated_unix\":1750000000000,";
+    out += "\"meta\":{\"depth\":"; out += std::to_string(depth);
+    out += ",\"fanout\":"; out += std::to_string(fanout);
+    out += ",\"pi\":3.141592653589793,\"big\":18446744073709551615,";
+    out += "\"note\":\"mixed \\u2603 snowman / tab\\there / quote\\\" end\"},";
+    out += "\"root\":";
+    int node_id = 0;
+    emit_region(out, r, depth, node_id, fanout, leaf_per_region, series_len, tag_count);
+    out += '}';
+    return out;
+}
+
+}  // namespace complex_doc
+
+inline std::string make_complex_json() {
+    return complex_doc::build_complex_document(/*depth*/ 6, /*fanout*/ 3, /*leaf_per_region*/ 4,
+                                               /*series_len*/ 64, /*tag_count*/ 24);
 }
 
 }  // namespace benchdata

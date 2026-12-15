@@ -14,14 +14,14 @@ bench/
 │   └── alloc_track.*     global operator new/delete counters
 ├── support/          scaffolding a suite needs to exercise librats
 │   ├── net_mock.h       mocked kernel socket buffers (exact syscall counts)
-│   └── json_data.h      dataset generators
+│   ├── json_data.h      dataset generators
+│   └── json_libs.h      one adapter per JSON library, shared by bench_json and bench_mem
 ├── baseline/         frozen copies of what we are measured against
 │   ├── stable_json.*        librats::Json, previous implementation
 │   └── legacy_buffers.*     receive/send buffers, pre-5d64343
 ├── suites/           the benchmarks themselves — one file, one executable
 │   ├── bench_json.cpp    Json vs nlohmann vs RapidJSON vs previous Json
-│   ├── bench_complex.cpp Json, one deliberately nasty document
-│   ├── bench_mem.cpp     resident heap of a parsed DOM
+│   ├── bench_mem.cpp     heap a parsed DOM holds, and the allocations it took
 │   ├── bench_rx.cpp      receive path, current vs pre-5d64343
 │   ├── bench_tx.cpp      send path, current vs pre-5d64343
 │   ├── bench_poller.cpp  readiness notifications: how many, and what each costs
@@ -65,6 +65,22 @@ cmake --build bench/build
 ./bench/build/bin/bench_path      # congestion control against a modelled path; --cc=bbr|reno
 ```
 
+Every binary also takes Google Benchmark's flags, so tools built for that format
+can drive it (`ana gbench run bench/build/bin`, for one):
+
+```bash
+./bench/build/bin/bench_json --benchmark_list_tests=true          # the names, nothing else
+./bench/build/bin/bench_json --benchmark_filter='parse<librats>'  # regex over the names
+./bench/build/bin/bench_json --benchmark_out=json.json --benchmark_out_format=json \
+                             --benchmark_repetitions=10 --benchmark_min_time=0.05s
+```
+
+`--benchmark_repetitions` is the number of measured rounds, `--benchmark_min_time`
+the time target of one round (`<n>x` fixes the iterations instead), and
+`--benchmark_color=false` turns colour off. Other `--benchmark_*` flags are
+accepted and ignored; everything else is the suite's own (`bench_path --help`,
+`bench_transport --help`).
+
 Benchmarks are always compiled `-O3 -DNDEBUG`, whatever the parent tree is
 configured as, and librats sources are compiled *into* each binary rather than
 linked from the main build — so the code under test is optimized identically to
@@ -87,53 +103,63 @@ g++ -std=c++17 -O3 -DNDEBUG -Isrc -Ibench \
 
 ## The harness — `framework/bench.h`
 
-Header-only, zero dependencies. Drop it into any C++17 project.
+Header-only, no dependencies, nothing librats-specific.
 
 ```cpp
 #include "framework/bench.h"
 
-int main() {
-    bench::Bench b("My benchmarks");
+int main(int argc, char** argv) {
+    bench::init(argc, argv);                     // the --benchmark_* flags
+    bench::banner("Hashing", "what is compared, in one line");
+    bench::Bench b;
 
-    b.group("hash 1 KiB");
-    b.bytes(1024);                       // enables a MB/s column for the group
-    b.run("std::hash", []{ /* ... */ });
-    b.run("mine",      []{ /* ... */ });
-
-    b.report();                          // also runs automatically on destruction
-}
+    b.group("Hash · 1 KiB", "hash/1k").bytes(1024);   // console title, machine key
+    b.run("std",  [&] { /* ... */ });            // hash<std>/1k
+    b.run("mine", [&] { /* ... */ });            // hash<mine>/1k
+}                                                // report printed on destruction
 ```
 
-* **Honest timing** — auto-calibrates iteration counts to a wall-time target, warms
-  caches/branch-predictor, runs several rounds and reports the **median** (robust to
-  OS jitter) plus a spread indicator (`±%`).
-* **No dead-code elimination** — `bench::do_not_optimize()` / `bench::clobber()`.
-* **Comparison-first** — within a group each entry is ranked against the fastest
-  (`1.00x ← best`, `2.4x`, …).
-* **Pretty** — aligned columns, human units (ns/µs/ms, K/M/G ops, MB/s), ANSI colour
-  when stdout is a TTY.
+* **Timing** — each benchmark is calibrated to a per-round time target, warmed up,
+  then timed over several rounds. The console shows the median and, when the rounds
+  disagree by 8 % or more, their spread (`±%`); the JSON carries every round.
+  `bench::do_not_optimize()` / `bench::clobber()` keep the work from being deleted.
+* **Comparison** — within a group every entry is ranked against the fastest
+  (`vs best`). `b.config().rank = false` turns that off where time is not the point.
+* **Names** — every benchmark has a stable machine name, `family<variant>/case`.
+  The group's key gives the family and the case; the run's label, slugged, or an
+  explicit `b.run(label, variant, fn)` fills the angle brackets. Rows that are sizes
+  or states of one thing rather than competitors use `b.run_case(label, key, fn)`:
+  `family/case/key`. A duplicate name stops the program. Names are what results are
+  matched by between builds, so renaming one starts its history over.
+* **Counters** — `b.run(...).counter("allocs", n)` puts an exact figure next to the
+  time: an extra console column and an extra field in the run's JSON records.
+  `bench::Unit::Bytes` shows it as bytes.
+* **Suites with their own tables** — `bench::claim(name)` registers a name (and
+  answers whether to measure it), `bench::submit(result)` hands a finished record
+  to the JSON, `bench::listing()` says the binary is only listing names.
+  `bench_path` works this way.
 
-Tuning: `b.config().min_time = 0.5; b.config().rounds = 9;`
-Per-run throughput: `b.run("x", fn).set_bytes(n).set_items(n);`
+Tuning: `b.config().min_time = 0.5; b.config().rounds = 9;` (the flags override both).
 
 ## The JSON suites
 
 `bench_json` measures `librats::Json` against `nlohmann::json`, RapidJSON, and its
-own previous implementation (`baseline/stable_json`) across parse / serialize /
-build / access hot paths. Datasets live in `support/json_data.h` and cover librats'
-real traffic (peers, config, float/string blobs) plus general shapes — integer
-arrays, long escape-free strings, wide objects, deep nesting.
+own previous implementation (`baseline/stable_json`): parse, serialize (compact and
+pretty), building a DOM in code, field access, keyed lookup, rejecting malformed
+input, a walk over every value, and a parse → dump → parse round trip. Names are
+`<operation><library>/<dataset>`, e.g. `parse<librats>/peers`. Datasets live in
+`support/json_data.h` and cover librats' real traffic (peers, config, float/string
+blobs), general shapes (integer arrays, long escape-free strings, wide objects,
+deep nesting), and `complex`: one 3.8 MB document with all of it at once. Before
+timing anything the suite checks that librats round-trips `complex` and that every
+library reads the same values from it, and exits with an error if not.
 
-`bench_complex` runs one deliberately nasty document — deep nesting, large arrays,
-every scalar kind, escape-heavy strings, wide objects — end to end.
-
-`bench_mem` reports the **resident heap a parsed DOM holds** and the **number of
-allocations** it took to build. It is a separate executable on purpose: the
-allocation instrumentation would otherwise add per-allocation overhead to
-`bench_json`'s timings and unfairly penalise allocation-heavy DOMs. It carries its
-own `operator new` override (predating `framework/alloc_track.h` — it also has to
-tag RapidJSON's custom allocator), and links the C++ runtime statically so that
-override is the only one in the program.
+`bench_mem` reports, per parsed DOM, the heap it holds (`resident`, and as a
+multiple of the input, `x_input`) and the allocations it took (`allocs`). Counting
+goes through `framework/alloc_track`, which overrides the global `operator new`;
+that costs a little per allocation, so it is a binary of its own and
+`bench_json`'s timings stay clean. RapidJSON is given an allocator that forwards to
+`operator new` (in both suites), so its arena is counted like everyone else's heap.
 
 ## The I/O suites — `bench_rx`, `bench_tx`
 
@@ -158,16 +184,26 @@ Three things are instrumented:
   size on free comes from the allocator (`_msize` / `malloc_usable_size`), *not* from
   a prepended header, so no allocation changes size class because of the
   instrumentation.
-* **time** — reported twice. **`userland`** is measured with the syscall mocked down
-  to a memcpy: the naked cost of the buffer machinery. **`modelled`** adds
-  `calls × 1 µs` back, a realistic syscall. Reading the two together is the point: a
-  buffer that does more userland work in order to make fewer syscalls only wins in
-  the second column.
+* **time** — measured with the syscall mocked down to a memcpy: the naked cost of
+  the buffer machinery. A real `recv()`/`send()` costs around 1 µs, so read the time
+  next to the call count: a buffer that does more userland work in order to make
+  fewer syscalls wins only once those are added back.
 
-`bench_rx` also prints a **decay timeline** — capacity and watermark of both buffers
-as a peer sends one big message and then falls silent. The old buffer is a flat line.
+The counters, per row: `recv` / `send` calls, `iov` (buffers handed to the kernel in
+total; the old send queue could only show it the front chunk), `allocs`, `churn`
+(every byte the allocator handed out), `peak_cap` / `end_cap` (what the receive
+buffer peaked at and still holds once the wire goes quiet), `peak_q` (the send
+queue's own `allocated()` at its high-water, which is what the 8 MiB high-water mark
+reads) and `hidden` (heap the send queue sat on beyond what `allocated()` admitted —
+memory a peer that stops reading could make us carry past that mark unseen; it must
+stay near zero).
 
-`bench_tx` carries a third column, **`new+cork`**: queue a batch of messages and
+`bench_rx` ends with two **decay** rows: a peer that sends one big message and
+falls silent, and one that declares a 4 MiB block, sends 16 KiB and stalls. Both
+report the capacity while busy and after eight idle sweeps (`busy_cap`, `idle_cap`);
+the old buffer has no sweep and keeps its high-water mark for good.
+
+`bench_tx` carries a third variant, **`cork`**: queue a batch of messages and
 flush *once*, the way libtorrent's `cork` does. It is **not** in the library — every
 `send_*()` flushes immediately — and the column exists to show what the gather
 machinery is still leaving on the table.
@@ -182,13 +218,13 @@ real poller, driven exactly the way `Reactor::run()` drives it (one blocking
 `wait()`, read the socket dry, then keep asking with a zero timeout). A readiness
 notification is not something you can mock and still be measuring it.
 
-| experiment | what it isolates |
+| benchmarks | what it isolates |
 |---|---|
-| `reports`  | readiness notifications spent per message, stream and datagram. **1.00 is the floor** |
-| `recovery` | the same datagram socket before and after an unreachable destination |
-| `scale`    | cost per event with N sockets registered, and what a listen socket adds |
+| `round_trip<tcp\|udp>` | one message round trip, with `reports`: readiness notifications spent per message. **1.00 is the floor** |
+| `icmp_recovery<before\|after>` | the same datagram socket before and after an unreachable destination |
+| `scale/sockets:N`, `scale/listener` | cost per event with N sockets registered, and what a listen socket adds |
 
-The headline number is a ratio, not a duration, and it is the one to read first.
+The `reports` counter is a ratio, not a duration, and it is the one to read first.
 Every backend can deliver a message in one notification, but a completion-port
 design has to work for it: arming the next overlapped receive while the data that
 triggered the last one is still unread makes that receive complete on the spot, and
@@ -196,7 +232,7 @@ the caller comes back to an empty socket. That was the measured state of this co
 — exactly **2.00** reports per message, half of them finding nothing — and it
 doubled wakeups *and* reads across the whole receive path.
 
-The two `recovery` rows must stay **equal**. On Windows an ICMP Port Unreachable
+The two `icmp_recovery` rows must stay **equal**. On Windows an ICMP Port Unreachable
 for an earlier send is delivered to the next receive as an error. The
 overlapped-receive backend that came before AFD polling failed its next arm on
 that error and moved the socket to a WSAPoll fallback — correct, but 1.4x slower
@@ -205,7 +241,7 @@ fall into; a gap between those rows would mean one transient ICMP packet slows t
 busiest socket in the process for the rest of its life.
 
 `scale` should be flat, listener included. Before AFD polling the
-`1 socket + a listener` row read **1.44x**: a listen socket cannot carry
+listener row read **1.44x**: a listen socket cannot carry
 overlapped I/O, so it lived in a second mechanism polled on every `wait()`, and
 every server node paid that on every iteration of its reactor loop. An AFD poll
 covers a listen socket like any other, and the row now reads 1.00x.
@@ -220,8 +256,10 @@ librats' keyspace primitives (`src/librats/dht/id.h`) against the equivalent lib
 algorithms. Real libtorrent can't be linked here (`reference/` drags in Boost.Asio
 and the whole session machinery), so the reference side is a standalone re-port of
 `reference/kademlia/node_id.cpp` + `sha1_hash.hpp`, kept in libtorrent's *native*
-representation (a 160-bit id as 5×uint32) so the comparison isn't rigged. It brings
-its own timing loop rather than using `framework/bench.h`.
+representation (a 160-bit id as 5×uint32) so the comparison isn't rigged. The
+sorted-insert groups (`sorted_insert/m:16`, `m:128`, `m:1024`) set librats' two
+linear passes against libtorrent's binary search and a merged single pass, with the
+comparator held constant.
 
 ## The path suite — `bench_path`
 
@@ -259,6 +297,13 @@ controller every row runs, except `compete`, whose rows name their own:
 | `peers` | one sender, the same video to each of several peers — a call of many, a stream served from home: a connection to each, each with its own controller, all through the sender's 20 Mbit/s uplink. The share of frames late over every peer and for the one worst off, the longest freeze, the video produced together and how evenly (Jain), and the repair symbols. Fixed 2.5 Mbit/s sources to 2–7 peers, adaptive ones and ones sized to their own estimate, which cannot all fit and must share; peers joining a few seconds apart, whose Startup lands in a queue the others keep; loss, jitter and a bulk flow on the path. |
 | `deep` | bufferbloat: video through a 20 Mbit/s bottleneck with half a second of buffer, the depth of many a home router's, where a burst that overshoots is queued rather than dropped — in front of every frame after it. Sources sized to the estimate, fixed and adaptive, on a clean path, with a radio's jitter, and beside a bulk flow that fills the buffer. Where a sender that pads to verify a queue (BBR, "Flows that do not fill the pipe") must not feed on its own queue, and where a round trip lifted past a frame's lifetime must come back down. |
 
+Each row is also a benchmark record, `<table><controller>/<row>` (a row indented
+under another is named under it: `realtime<bbr>/4_of_10_mbit_40_ms/1_in_20_ms_bursts`),
+with the row's cells as counters named after the columns and each seed as one
+repetition; its time is how long the row took to compute. Over the same toolchain
+the counters are exact, which makes them the figures to track between builds.
+`--benchmark_filter` selects which records are written; every row still runs.
+
 `--seeds=N` (or `--seeds=A-B`) runs every row over that many seeds side by
 side, one thread each: every cell is then their mean, and a dim line under the
 row gives the least and the most. A seed is one draw of everything random in a
@@ -276,7 +321,7 @@ multiply by a thousand peers. The suite's own scratch buffers are allocated
 outside the measured region for the same reason: a benchmark that charges itself
 to the subject is measuring the wrong thing.
 
-It runs in well under a second and is deterministic by construction: same build,
+A run takes some fifteen seconds with one seed and is deterministic by construction: same build,
 same numbers, every time. That is the point — it makes small regressions visible,
 which no real path does. The cost of that is the usual one for a model: no
 ack compression, and reordering, competing traffic and variable delay only in
@@ -300,6 +345,9 @@ librats built as a subproject** instead of compiling a hand-listed set of source
 issued before the subdirectory is added, so the library is built with the suite's
 flags whatever the parent tree is configured as. `-DBENCH_TRANSPORT=OFF` skips it
 if you only want the micro-suites.
+
+It lists no benchmarks and writes no JSON records: live sockets and a minute of
+wall time do not give figures stable enough to track between builds.
 
 The question it answers is not "is our UDP faster than TCP" — on loopback that
 comparison is rigged, because a user-space stack skips no kernel work there. It
@@ -414,7 +462,8 @@ head-to-head over 8 KiB payloads.
 
 The reference cannot link as-is — librats kept the upstream function names verbatim
 on copy — so each `baseline/noisec_*.c` shim `#define`-renames the upstream public
-symbols behind an `nc_*`/`ncref_*` prefix before `#include`-ing the reference `.c`
+symbols behind an `nc_*`/`ncref_*` prefix (the variant is called `noisec` in the
+names) before `#include`-ing the reference `.c`
 (as `<src/crypto/...>`, resolved against whatever noise-c root is on the include
 path), exposing only the small one-shot API in `baseline/noisec.h`. Nothing of
 noise-c is *built* — only those few `.c` files are pulled in. For the byte-primitives

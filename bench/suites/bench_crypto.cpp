@@ -30,7 +30,9 @@ extern "C" {
 
 using bench::do_not_optimize;
 
-int main() {
+int main(int argc, char** argv) {
+    bench::init(argc, argv);
+
     constexpr size_t N = 8192;  // payload for the bulk primitives
     std::vector<uint8_t> in(N), out(N + 16);
     for (size_t i = 0; i < N; i++) in[i] = (uint8_t)(i * 131 + 7);
@@ -42,65 +44,57 @@ int main() {
 
     uint8_t h32[32], h64[64], mac[16], pub[32];
 
-    bench::Bench b("librats crypto vs noise-c reference (8 KiB payloads, -O3)");
+    bench::banner("librats crypto vs the noise-c reference it was ported from",
+                  "same source on both sides for the primitives: 1.00x is the expected result");
+    bench::Bench b;
     b.config().min_time = 0.6;
     b.config().rounds   = 9;
 
-    // ── SHA-256 ──────────────────────────────────────────────────────────────
-    b.group("SHA-256  (8 KiB)").bytes(N);
+    b.group("SHA-256 · 8 KiB", "sha256/8k").bytes(N);
     b.run("librats", [&]{ rats_sha256_hash(h32, in.data(), N); do_not_optimize(h32); });
-    b.run("noise-c", [&]{ nc_sha256(h32, in.data(), N);   do_not_optimize(h32); });
+    b.run("noisec",  [&]{ nc_sha256(h32, in.data(), N);        do_not_optimize(h32); });
 
-    // ── SHA-512 ──────────────────────────────────────────────────────────────
-    b.group("SHA-512  (8 KiB)").bytes(N);
+    b.group("SHA-512 · 8 KiB", "sha512/8k").bytes(N);
     b.run("librats", [&]{ rats_sha512_hash(h64, in.data(), N); do_not_optimize(h64); });
-    b.run("noise-c", [&]{ nc_sha512(h64, in.data(), N);   do_not_optimize(h64); });
+    b.run("noisec",  [&]{ nc_sha512(h64, in.data(), N);        do_not_optimize(h64); });
 
-    // ── BLAKE2b ──────────────────────────────────────────────────────────────
-    b.group("BLAKE2b  (8 KiB)").bytes(N);
+    b.group("BLAKE2b · 8 KiB", "blake2b/8k").bytes(N);
     b.run("librats", [&]{ rats_blake2b_context_t c; rats_blake2b_reset(&c);
                           rats_blake2b_update(&c, in.data(), N); rats_blake2b_finish(&c, h64);
                           do_not_optimize(h64); });
-    b.run("noise-c", [&]{ nc_blake2b(h64, in.data(), N); do_not_optimize(h64); });
+    b.run("noisec",  [&]{ nc_blake2b(h64, in.data(), N); do_not_optimize(h64); });
 
-    // ── BLAKE2s ──────────────────────────────────────────────────────────────
-    b.group("BLAKE2s  (8 KiB)").bytes(N);
+    b.group("BLAKE2s · 8 KiB", "blake2s/8k").bytes(N);
     b.run("librats", [&]{ rats_blake2s_context_t c; rats_blake2s_reset(&c);
                           rats_blake2s_update(&c, in.data(), N); rats_blake2s_finish(&c, h32);
                           do_not_optimize(h32); });
-    b.run("noise-c", [&]{ nc_blake2s(h32, in.data(), N); do_not_optimize(h32); });
+    b.run("noisec",  [&]{ nc_blake2s(h32, in.data(), N); do_not_optimize(h32); });
 
-    // ── ChaCha20 keystream ───────────────────────────────────────────────────
-    b.group("ChaCha20  (8 KiB)").bytes(N);
+    b.group("ChaCha20 · 8 KiB", "chacha20/8k").bytes(N);
     b.run("librats", [&]{ rats_chacha_ctx x; rats_chacha_keysetup(&x, key, 256);
                           rats_chacha_ivsetup(&x, iv, counter);
                           rats_chacha_encrypt_bytes(&x, in.data(), out.data(), (uint32_t)N);
                           do_not_optimize(out[0]); });
-    b.run("noise-c", [&]{ nc_chacha20(out.data(), in.data(), N, key, iv, counter);
+    b.run("noisec",  [&]{ nc_chacha20(out.data(), in.data(), N, key, iv, counter);
                           do_not_optimize(out[0]); });
 
-    // ── Poly1305 MAC ─────────────────────────────────────────────────────────
-    b.group("Poly1305  (8 KiB)").bytes(N);
+    b.group("Poly1305 · 8 KiB", "poly1305/8k").bytes(N);
     b.run("librats", [&]{ rats_poly1305_auth(mac, in.data(), N, key); do_not_optimize(mac); });
-    b.run("noise-c", [&]{ nc_poly1305(mac, in.data(), N, key);   do_not_optimize(mac); });
+    b.run("noisec",  [&]{ nc_poly1305(mac, in.data(), N, key);        do_not_optimize(mac); });
 
-    // ── ChaCha20-Poly1305 AEAD (seal) ────────────────────────────────────────
-    b.group("ChaCha20-Poly1305 seal  (8 KiB)").bytes(N);
+    b.group("ChaCha20-Poly1305 seal · 8 KiB", "chachapoly_seal/8k").bytes(N);
     b.run("librats", [&]{ rats_chachapoly_encrypt(key, nonce, nullptr, 0, in.data(), N, out.data());
                           do_not_optimize(out[0]); });
-    b.run("noise-c", [&]{ nc_chachapoly_encrypt(key, nonce, nullptr, 0, in.data(), N, out.data());
+    b.run("noisec",  [&]{ nc_chachapoly_encrypt(key, nonce, nullptr, 0, in.data(), N, out.data());
                           do_not_optimize(out[0]); });
 
-    // ── X25519 scalar multiplication (the handshake hot path) ────────────────
-    // Chain outputs so each op depends on the last — no throughput bytes, just
-    // ops/s (a Noise_XX handshake performs 4 of these per side).
+    // Outputs chained so each op depends on the last; a Noise_XX handshake does
+    // four of these per side.
     uint8_t sk[32]; memcpy(sk, key, 32);
-    b.group("X25519 scalarmult  (per op)").items(1);
+    b.group("X25519 scalar multiplication", "x25519").items(1);
     b.run("librats", [&]{ rats_curve25519_donna(pub, sk, rats_curve25519_basepoint);
                           sk[0] = pub[0]; do_not_optimize(pub); });
-    b.run("noise-c", [&]{ nc_curve25519(pub, sk, rats_curve25519_basepoint);
+    b.run("noisec",  [&]{ nc_curve25519(pub, sk, rats_curve25519_basepoint);
                           sk[0] = pub[0]; do_not_optimize(pub); });
-
-    b.report();
     return 0;
 }

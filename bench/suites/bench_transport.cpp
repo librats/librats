@@ -65,6 +65,8 @@
 // target, which suits a nanosecond-scale loop and not a benchmark whose unit of
 // work is a whole connection. Like bench_dht, this suite brings its own loop.
 
+#include "framework/bench.h"
+
 #include "librats/node/node.h"
 #include "librats/util/logger.h"
 
@@ -1566,38 +1568,38 @@ int connect_and_measure(const Options& o) {
     table.head("dial — connect() to established peer, over the real path");
     table.line("median", tcp.dial_median_ms, udp.dial_median_ms, "ms", true);
     table.line("p95",    tcp.dial_p95_ms,    udp.dial_p95_ms,    "ms", true);
-    std::printf("  (round trips now, not node setup: TCP pays connect + Noise_XX, the datagram\n"
-                "   side Noise_XX alone — its Initial is the first Noise message, so a dial here\n"
-                "   should be one RTT shorter than TCP's.)\n");
+    // (round trips now, not node setup: TCP pays connect + Noise_XX, the datagram
+    // side Noise_XX alone — its Initial is the first Noise message, so a dial here
+    // should be one RTT shorter than TCP's.)
 
     table.head("rtt — serial request/response");
     table.line("min",    tcp.rtt_min_ms,    udp.rtt_min_ms,    "ms", true, "%8.3f");
     table.line("median", tcp.rtt_median_ms, udp.rtt_median_ms, "ms", true, "%8.3f");
     table.line("p99",    tcp.rtt_p99_ms,    udp.rtt_p99_ms,    "ms", true, "%8.3f");
-    std::printf("  (min is the path itself; median-minus-min is what this stack adds; a p99 that\n"
-                "   jumps ~20 ms above the median is UdpConnection::kDelayedAck on the critical path.)\n");
+    // (min is the path itself; median-minus-min is what this stack adds; a p99 that
+    // jumps ~20 ms above the median is UdpConnection::kDelayedAck on the critical path.)
 
     table.head("bulk — one way, ack-paced");
     table.line("upload   (we send)",   tcp.up_mb_s,       udp.up_mb_s,       "MB/s", false);
     table.line("download (we recv)",   tcp.down_mb_s,     udp.down_mb_s,     "MB/s", false);
     table.line("CPU per GB, upload",   tcp.up_cpu_s_gb,   udp.up_cpu_s_gb,   "s/GB", true);
     table.line("CPU per GB, download", tcp.down_cpu_s_gb, udp.down_cpu_s_gb, "s/GB", true);
-    std::printf("  (both directions are measured because real links are asymmetric. Throughput\n"
-                "   converges when the path, not the stack, is the bottleneck — raise --bulk-mb\n"
-                "   until it stops changing before reading the two wires against each other.\n"
-                "   The upload figure is timed to the final ack, so it includes one closing round\n"
-                "   trip: the larger the transfer, the smaller that share. On a very fast path\n"
-                "   both wires carry one extra artifact — the ack stream is small messages, and\n"
-                "   every frame currently costs its own write (see the note above bench_small),\n"
-                "   so a narrow credit window paces the sender late. --credit-kb is the runway\n"
-                "   that absorbs it, and on any link slow enough for its bandwidth-delay product\n"
-                "   to fit inside the credit window it does not arise at all.)\n");
+    // (both directions are measured because real links are asymmetric. Throughput
+    // converges when the path, not the stack, is the bottleneck — raise --bulk-mb
+    // until it stops changing before reading the two wires against each other.
+    // The upload figure is timed to the final ack, so it includes one closing round
+    // trip: the larger the transfer, the smaller that share. On a very fast path
+    // both wires carry one extra artifact — the ack stream is small messages, and
+    // every frame currently costs its own write (see the note above bench_small),
+    // so a narrow credit window paces the sender late. --credit-kb is the runway
+    // that absorbs it, and on any link slow enough for its bandwidth-delay product
+    // to fit inside the credit window it does not arise at all.)
 
     table.head("small — many small frames, message-paced");
     table.line("messages", tcp.small_msgs_s, udp.small_msgs_s, "msg/s", false, "%10.0f");
-    std::printf("  (as on loopback, read this next to rtt. Both wires write a reactor turn's\n"
-                "   frames in one go (StreamTransport); the datagram side also packs frames\n"
-                "   into shared datagrams. See the note above bench_small().)\n");
+    // (as on loopback, read this next to rtt. Both wires write a reactor turn's
+    // frames in one go (StreamTransport); the datagram side also packs frames
+    // into shared datagrams. See the note above bench_small().)
 
     if (o.live_secs > 0) {
         char title[160];
@@ -1624,17 +1626,17 @@ int connect_and_measure(const Options& o) {
         };
         block("", tcp.live, udp.live);
         if (o.live_duplex) block("back: ", tcp.back, udp.back);
-        std::printf("  (each frame is a live message: repaired while it can still arrive in time,\n"
-                    "   dropped whole once it cannot. The round trip is sent -> delivered whole ->\n"
-                    "   echoed back, so it is the frame's delivery plus one small message the other\n"
-                    "   way; read it against rtt min. A frame that arrived but whose echo was lost\n"
-                    "   with the connection does not count. \"Given up\" is the sender's view: a\n"
-                    "   frame whose deadline came with a piece of it unacknowledged and taken for\n"
-                    "   lost — its acknowledgement late, or a loss that was none — may have arrived\n"
-                    "   all the same, so the two rows can add up past 100%%. Over TCP nothing\n"
-                    "   already in the socket can be dropped, so there a loss delays the frames\n"
-                    "   behind it instead. Repair symbols are the forward error correction a\n"
-                    "   lossy datagram path gets, as a share of the video.)\n");
+        // (each frame is a live message: repaired while it can still arrive in time,
+        // dropped whole once it cannot. The round trip is sent -> delivered whole ->
+        // echoed back, so it is the frame's delivery plus one small message the other
+        // way; read it against rtt min. A frame that arrived but whose echo was lost
+        // with the connection does not count. "Given up" is the sender's view: a
+        // frame whose deadline came with a piece of it unacknowledged and taken for
+        // lost — its acknowledgement late, or a loss that was none — may have arrived
+        // all the same, so the two rows can add up past 100%. Over TCP nothing
+        // already in the socket can be dropped, so there a loss delays the frames
+        // behind it instead. Repair symbols are the forward error correction a
+        // lossy datagram path gets, as a share of the video.)
         if (o.live_adapt)
             std::printf("  (--live-adapt: the video ran first, on the fresh connection, at 90%% of\n"
                         "   the estimate from 1 Mbit/s up to --live-mbps. \"At full rate after\" is\n"
@@ -1825,10 +1827,9 @@ bool parse_args(int argc, char** argv, Options& o) {
 /// by the remote mode below it — `bench_transport` with no arguments still runs
 /// exactly this and nothing else.
 int run_loopback_suite() {
-    std::printf("%slibrats transport suite — the same encrypted protocol over two wires%s\n",
-                col("\x1b[1m"), col("\x1b[0m"));
-    std::printf("two real Nodes in this process, 127.0.0.1, Noise_XX, one reactor thread each\n");
-    std::printf("CPU figures are whole-process: they cover sender AND receiver\n");
+    bench::banner("Transport — the same encrypted protocol over two wires",
+                  "two real Nodes on 127.0.0.1, Noise_XX, one reactor thread each; CPU is whole-process "
+                  "(sender and receiver); loopback figures are a floor on cost, --connect for a real path");
 
     // ── dial ────────────────────────────────────────────────────────────────
     {
@@ -1838,9 +1839,9 @@ int run_loopback_suite() {
         header("dial — connect() to established peer (25 dials)");
         row("median", tcp.median_ms, udp.median_ms, "ms", true);
         row("p95",    tcp.p95_ms,    udp.p95_ms,    "ms", true);
-        std::printf("  (TCP spends a round trip on its three-way handshake before Noise_XX; the\n"
-                    "   datagram dial's Initial already is the first Noise message, so on a real\n"
-                    "   path UDP is one round trip ahead. Loopback hides it under node setup.)\n");
+        // (TCP spends a round trip on its three-way handshake before Noise_XX; the
+        // datagram dial's Initial already is the first Noise message, so on a real
+        // path UDP is one round trip ahead. Loopback hides it under node setup.)
     }
 
     // ── rtt ─────────────────────────────────────────────────────────────────
@@ -1852,8 +1853,8 @@ int run_loopback_suite() {
         header("rtt — serial request/response, 64 B (3000 turns)");
         row("median", tcp.median_us, udp.median_us, "us", true);
         row("p99",    tcp.p99_us,    udp.p99_us,    "us", true);
-        std::printf("  (a p99 anywhere near 20000 us would mean UdpConnection::kDelayedAck has landed\n"
-                    "   on the critical path; a ping-pong is the shape most likely to put it there.)\n");
+        // (a p99 anywhere near 20000 us would mean UdpConnection::kDelayedAck has landed
+        // on the critical path; a ping-pong is the shape most likely to put it there.)
     }
 
     // ── bulk ────────────────────────────────────────────────────────────────
@@ -1866,8 +1867,8 @@ int run_loopback_suite() {
         header("bulk — 64 MiB one way, 16 KiB frames, 2 MiB credit");
         row("throughput",  tcp.mb_per_s,     udp.mb_per_s,     "MB/s", false);
         row("CPU per GB",  tcp.cpu_s_per_gb, udp.cpu_s_per_gb, "s/GB", true);
-        std::printf("  (throughput on loopback flatters user space — there is no kernel TCP work\n"
-                    "   to skip. CPU per gigabyte is the figure that survives a real network.)\n");
+        // (throughput on loopback flatters user space — there is no kernel TCP work
+        // to skip. CPU per gigabyte is the figure that survives a real network.)
     }
 
     // ── small ───────────────────────────────────────────────────────────────
@@ -1880,10 +1881,10 @@ int run_loopback_suite() {
         header("small — 200k x 256 B, 512 messages in flight");
         row("messages",   tcp.msgs_per_s,     udp.msgs_per_s,     "msg/s", false, "%10.0f");
         row("CPU per msg", tcp.cpu_us_per_msg, udp.cpu_us_per_msg, "us",   true, "%8.3f");
-        std::printf("  (a turn's frames leave in one write on both wires (StreamTransport), which\n"
-                    "   is what lets TCP run with Nagle off; the datagram side also packs frames\n"
-                    "   into shared datagrams and batches those per syscall. See the note above\n"
-                    "   bench_small() for how the two got here.)\n");
+        // (a turn's frames leave in one write on both wires (StreamTransport), which
+        // is what lets TCP run with Nagle off; the datagram side also packs frames
+        // into shared datagrams and batches those per syscall. See the note above
+        // bench_small() for how the two got here.)
     }
 
     // ── idle ────────────────────────────────────────────────────────────────
@@ -1895,12 +1896,12 @@ int run_loopback_suite() {
         row("CPU",             tcp.cpu_percent_core, udp.cpu_percent_core, "% core", true);
         row("resident / peer", tcp.bytes_per_peer / 1024.0, udp.bytes_per_peer / 1024.0,
             "KiB", true);
-        std::printf("  (the datagram side schedules each connection at its own next deadline\n"
-                    "   (UdpConnection::next_deadline), so an idle one asks to be woken once\n"
-                    "   per keep-alive rather than every 20 ms. What is left here is the\n"
-                    "   reactor's own Reactor::kMaxPollMs = 50 ms idle poll cap, which both\n"
-                    "   transports pay. Each peer is a whole Node, so 'resident / peer'\n"
-                    "   covers both ends.)\n");
+        // (the datagram side schedules each connection at its own next deadline
+        // (UdpConnection::next_deadline), so an idle one asks to be woken once
+        // per keep-alive rather than every 20 ms. What is left here is the
+        // reactor's own Reactor::kMaxPollMs = 50 ms idle poll cap, which both
+        // transports pay. Each peer is a whole Node, so 'resident / peer'
+        // covers both ends.)
     }
 
     // ── burst ───────────────────────────────────────────────────────────────
@@ -1911,8 +1912,8 @@ int run_loopback_suite() {
         const double udp = bench_burst(TransportKind::Udp, kFrame, kCap);
         header("burst — unpaced offer until SlowConsumer (cap 512 MiB)");
         row("survived", tcp / (1024.0 * 1024.0), udp / (1024.0 * 1024.0), "MiB", false, "%8.1f");
-        std::printf("  (0.0 = never dropped inside the cap. This application ignores send()'s\n"
-                    "   answer and on_peer_writable; one that heeds them is never dropped.)\n");
+        // (0.0 = never dropped inside the cap. This application ignores send()'s
+        // answer and on_peer_writable; one that heeds them is never dropped.)
     }
 
     // ── fallback ────────────────────────────────────────────────────────────
@@ -1923,25 +1924,28 @@ int run_loopback_suite() {
         std::printf("  configured transport_fallback_ms   %8u ms\n", fb.configured_ms);
         std::printf("  cold dial  (address never tried)   %8.1f ms\n", fb.cold_ms);
         std::printf("  re-dial    (same address, met it)  %8.1f ms\n", fb.warm_ms);
-        std::printf("  (identify already told this node the peer is TCP-only, and Dialer::remember\n"
-                    "   keeps that by address, so it outlives the disconnect. The re-dial should\n"
-                    "   therefore start on TCP and never reach the fallback timer; a figure back up\n"
-                    "   at the cold one means that knowledge stopped reaching the dial.)\n");
+        // (identify already told this node the peer is TCP-only, and Dialer::remember
+        // keeps that by address, so it outlives the disconnect. The re-dial should
+        // therefore start on TCP and never reach the fallback timer; a figure back up
+        // at the cold one means that knowledge stopped reaching the dial.)
     }
 
-    std::printf("\nnote: loopback has no loss, no reordering and a near-zero RTT, so congestion\n"
-                "control, retransmission and the selective-ack path are all measured at their\n"
-                "cheapest. Every UDP figure above is a floor on cost, not a ceiling.\n"
-                "for the ceiling, run the same experiments over a real path:\n"
-                "  there: ./bench_transport --serve      here: ./bench_transport --connect HOST:PORT\n");
+    // note: loopback has no loss, no reordering and a near-zero RTT, so congestion
+    // control, retransmission and the selective-ack path are all measured at their
+    // cheapest. Every UDP figure above is a floor on cost, not a ceiling.
+    // for the ceiling, run the same experiments over a real path:
+    // there: ./bench_transport --serve      here: ./bench_transport --connect HOST:PORT
     return 0;
 }
 
 int main(int argc, char** argv) {
+    // Live sockets and a minute of wall time: no stable figures to hand to a
+    // regression tracker, so this suite lists no benchmarks and writes no JSON.
+    bench::init(argc, argv);
+    if (bench::listing()) return 0;
+    g_color = bench::color();
+
     Logger::getInstance().set_log_level(LogLevel::ERROR);
-#if !defined(_WIN32)
-    g_color = isatty(1) != 0;
-#endif
     // --serve prints and then blocks for as long as the run takes; fully-buffered
     // stdout (which is what a redirect to a file gets) would hold all of it until
     // the process ends, including the port line the other side needs.

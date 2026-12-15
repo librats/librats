@@ -1,20 +1,15 @@
-// bench_dht.cpp — microbenchmarks comparing librats' DHT keyspace primitives
-// against the equivalent libtorrent algorithms.
+// bench_dht.cpp — librats' DHT keyspace primitives against the equivalent
+// libtorrent algorithms.
 //
-// We can't link real libtorrent here (reference/ pulls in Boost.Asio and the whole
-// session machinery), so the "libtorrent" side is a faithful, standalone re-port of
-// the exact algorithms from reference/kademlia/node_id.cpp + sha1_hash.hpp, kept in
-// libtorrent's *native* representation (a 160-bit id as 5×uint32, like digest32) so
-// the comparison isn't rigged in librats' favour. Where we model libtorrent
-// favourably (e.g. skipping the network-to-host byte swap digest32::operator< does),
-// it's noted — that only makes our wins conservative.
-//
-// Build:  cmake -S bench -B bench/build && cmake --build bench/build --target bench_dht
-// Run:    ./bench/build/bin/bench_dht
-//
-// Header-only (src/dht/id.h) and self-timing — it predates framework/bench.h and
-// brings its own loop.
+// Real libtorrent cannot be linked here (it pulls in Boost.Asio and the whole
+// session machinery), so the "libtorrent" side is a faithful, standalone re-port
+// of reference/kademlia/node_id.cpp + sha1_hash.hpp, kept in libtorrent's
+// *native* representation (a 160-bit id as 5×uint32, like digest32) so the
+// comparison is not rigged in librats' favour. Where libtorrent is modelled
+// favourably (skipping the byte swap digest32::operator< does), it is noted —
+// that only makes librats' wins conservative.
 
+#include "framework/bench.h"
 #include "librats/dht/id.h"
 
 #include <algorithm>
@@ -28,9 +23,6 @@
 using librats::dht::NodeId;
 using librats::dht::closer_to;
 using librats::dht::shared_prefix_bits;
-
-// Keep the optimizer from deleting the work we're timing.
-static volatile uint64_t g_sink = 0;
 
 // ---------------------------------------------------------------------------
 // libtorrent-equivalent primitives, native 5×uint32 representation.
@@ -91,34 +83,9 @@ inline Id from_node_id(const NodeId& id) {
 
 } // namespace ltref
 
-// ---------------------------------------------------------------------------
-// Timing harness: run `body` `repeats` times, report the *minimum* ns/op
-// (min is the most stable estimator — it strips scheduler/noise spikes).
-// ---------------------------------------------------------------------------
-template <class F>
-double bench(std::size_t ops, F&& body, int repeats = 7) {
-    using clock = std::chrono::steady_clock;
-    double best = 1e30;
-    for (int r = 0; r < repeats; ++r) {
-        auto t0 = clock::now();
-        body();
-        auto t1 = clock::now();
-        const double ns = std::chrono::duration<double, std::nano>(t1 - t0).count();
-        best = std::min(best, ns);
-    }
-    return best / static_cast<double>(ops);
-}
+int main(int argc, char** argv) {
+    bench::init(argc, argv);
 
-static void row(const char* name, double rats_ns, double lt_ns) {
-    const double ratio = lt_ns / rats_ns;  // >1 → librats faster
-    const char* verdict = ratio > 1.05 ? "librats faster"
-                        : ratio < 0.95 ? "libtorrent faster"
-                                       : "~equal";
-    std::printf("  %-26s  %8.2f   %8.2f    %5.2fx   %s\n",
-                name, rats_ns, lt_ns, ratio, verdict);
-}
-
-int main() {
     std::mt19937_64 rng(0xC0FFEE);  // fixed seed → reproducible
     std::uniform_int_distribution<int> byte(0, 255);
     auto rand_id = [&] {
@@ -127,117 +94,76 @@ int main() {
         return id;
     };
 
-    std::printf("librats DHT primitives vs libtorrent algorithms\n");
-    std::printf("(libtorrent side = standalone re-port of reference/kademlia, native 5x uint32)\n\n");
-    std::printf("  %-26s  %8s   %8s    %6s\n", "benchmark", "rats ns", "lt ns", "speedup");
-    std::printf("  %-26s  %8s   %8s    %6s\n", "--------------------------",
-                "-------", "-------", "------");
+    bench::banner("librats DHT keyspace primitives vs libtorrent's",
+                  "libtorrent side: a standalone re-port of reference/kademlia, native 5x uint32");
+    bench::Bench b;
+    uint64_t acc = 0;
 
-    // === 1) The hot comparator: closer_to vs compare_ref =====================
-    {
-        const std::size_t N = 1u << 20;  // 1M comparisons
-        std::vector<NodeId>     a(N), b(N), t(N);
-        std::vector<ltref::Id>  la(N), lb(N), lt(N);
-        for (std::size_t i = 0; i < N; ++i) {
-            a[i] = rand_id(); b[i] = rand_id(); t[i] = rand_id();
-            la[i] = ltref::from_node_id(a[i]);
-            lb[i] = ltref::from_node_id(b[i]);
-            lt[i] = ltref::from_node_id(t[i]);
-        }
-        const double rats = bench(N, [&] {
-            uint64_t acc = 0;
-            for (std::size_t i = 0; i < N; ++i) acc += closer_to(a[i], b[i], t[i]);
-            g_sink ^= acc;
-        });
-        const double ltn = bench(N, [&] {
-            uint64_t acc = 0;
-            for (std::size_t i = 0; i < N; ++i) acc += ltref::compare_ref(la[i], lb[i], lt[i]);
-            g_sink ^= acc;
-        });
-        row("closer_to / compare_ref", rats, ltn);
+    // Inputs far larger than the caches, walked in order: what a lookup sees.
+    constexpr std::size_t N = 1u << 20;
+    std::vector<NodeId>    a(N), c(N), t(N);
+    std::vector<ltref::Id> la(N), lc(N), lt(N);
+    for (std::size_t i = 0; i < N; ++i) {
+        a[i] = rand_id(); c[i] = rand_id(); t[i] = rand_id();
+        la[i] = ltref::from_node_id(a[i]);
+        lc[i] = ltref::from_node_id(c[i]);
+        lt[i] = ltref::from_node_id(t[i]);
     }
+    std::size_t i = 0;
 
-    // === 2) Prefix length: shared_prefix_bits vs distance_exp ================
-    {
-        const std::size_t N = 1u << 20;
-        std::vector<NodeId>    a(N), b(N);
-        std::vector<ltref::Id> la(N), lb(N);
-        for (std::size_t i = 0; i < N; ++i) {
-            a[i] = rand_id(); b[i] = rand_id();
-            la[i] = ltref::from_node_id(a[i]);
-            lb[i] = ltref::from_node_id(b[i]);
-        }
-        const double rats = bench(N, [&] {
-            uint64_t acc = 0;
-            for (std::size_t i = 0; i < N; ++i) acc += shared_prefix_bits(a[i], b[i]);
-            g_sink ^= acc;
-        });
-        const double ltn = bench(N, [&] {
-            uint64_t acc = 0;
-            for (std::size_t i = 0; i < N; ++i) acc += ltref::distance_exp(la[i], lb[i]);
-            g_sink ^= acc;
-        });
-        row("prefix bits (byte vs clz)", rats, ltn);
-    }
+    // The hot comparator of every lookup and bucket.
+    b.group("Closer to a target · one comparison", "closer_to");
+    b.run("librats", [&] { acc += closer_to(a[i], c[i], t[i]); i = (i + 1) & (N - 1); });
+    b.run("libtorrent", [&] { acc += ltref::compare_ref(la[i], lc[i], lt[i]); i = (i + 1) & (N - 1); });
 
-    // === 3) Sorted candidate insert: linear 2-pass vs lower_bound vs 1-pass ==
-    // The question from review: "is libtorrent's binary search better?"
-    // Comparator is held constant (closer_to) so we isolate scan-vs-binsearch +
-    // 2-pass-vs-1-pass. Each trial builds a sorted list of M nodes from scratch.
-    std::printf("\n  sorted insert — build an M-node candidate list (comparator held constant)\n");
-    std::printf("  %-10s  %12s  %12s  %12s\n", "M", "linear-2pass", "lower_bound", "linear-1pass");
-    std::printf("  %-10s  %12s  %12s  %12s\n", "----------",
-                "(librats)", "(libtorrent)", "(merged)");
+    b.group("Shared prefix length · one pair", "prefix_bits");
+    b.run("librats", [&] { acc += shared_prefix_bits(a[i], c[i]); i = (i + 1) & (N - 1); });
+    b.run("libtorrent", [&] { acc += ltref::distance_exp(la[i], lc[i]); i = (i + 1) & (N - 1); });
 
-    auto insert_linear_2pass = [](std::vector<NodeId>& v, int& sorted,
-                                  const NodeId& id, const NodeId& target) {
-        for (int i = 0; i < sorted; ++i) if (v[i] == id) return;          // dedup pass
-        int pos = 0;
-        while (pos < sorted && closer_to(v[pos], id, target)) ++pos;       // position pass
-        v.insert(v.begin() + pos, id); ++sorted;
+    // Building a sorted candidate list of M nodes: librats' two linear passes vs
+    // libtorrent's binary search vs one merged linear pass. The comparator is the
+    // same in all three, so this isolates scan vs bisection.
+    auto insert_linear_2pass = [](std::vector<NodeId>& v, const NodeId& id, const NodeId& target) {
+        for (const NodeId& x : v) if (x == id) return;                     // dedup pass
+        std::size_t pos = 0;
+        while (pos < v.size() && closer_to(v[pos], id, target)) ++pos;     // position pass
+        v.insert(v.begin() + static_cast<std::ptrdiff_t>(pos), id);
     };
-    auto insert_lower_bound = [](std::vector<NodeId>& v, int& sorted,
-                                 const NodeId& id, const NodeId& target) {
-        auto end = v.begin() + sorted;
-        auto it = std::lower_bound(v.begin(), end, id,
+    auto insert_lower_bound = [](std::vector<NodeId>& v, const NodeId& id, const NodeId& target) {
+        auto it = std::lower_bound(v.begin(), v.end(), id,
             [&](const NodeId& x, const NodeId& y) { return closer_to(x, y, target); });
-        if (it == end || *it != id) { v.insert(it, id); ++sorted; }
+        if (it == v.end() || *it != id) v.insert(it, id);
     };
-    auto insert_linear_1pass = [](std::vector<NodeId>& v, int& sorted,
-                                  const NodeId& id, const NodeId& target) {
-        int pos = 0;
-        while (pos < sorted && closer_to(v[pos], id, target)) ++pos;
-        if (pos < sorted && v[pos] == id) return;                          // dedup at pos
-        v.insert(v.begin() + pos, id); ++sorted;
+    auto insert_linear_1pass = [](std::vector<NodeId>& v, const NodeId& id, const NodeId& target) {
+        std::size_t pos = 0;
+        while (pos < v.size() && closer_to(v[pos], id, target)) ++pos;
+        if (pos < v.size() && v[pos] == id) return;                         // dedup at pos
+        v.insert(v.begin() + static_cast<std::ptrdiff_t>(pos), id);
     };
 
-    for (int M : {16, 64, 128, 256, 512, 1024, 2048}) {
-        // Keep total work (~trials * M^2) roughly constant across sizes.
-        const long long want = 120000000LL / (static_cast<long long>(M) * M);
-        const int trials = static_cast<int>(std::min<long long>(20000, std::max<long long>(30, want)));
+    for (int M : {16, 128, 1024}) {
         const NodeId target = rand_id();
-        std::vector<std::vector<NodeId>> sets(trials);
-        for (auto& s : sets) { s.reserve(M); for (int i = 0; i < M; ++i) s.push_back(rand_id()); }
-
-        auto run = [&](auto&& insert) {
-            return bench(static_cast<std::size_t>(trials) * M, [&] {
-                uint64_t acc = 0;
-                std::vector<NodeId> v; v.reserve(M);
-                for (auto& s : sets) {
-                    v.clear(); int sorted = 0;
-                    for (const auto& id : s) insert(v, sorted, id, target);
-                    acc += v.front()[0];
-                }
-                g_sink ^= acc;
-            }, 5);
+        std::vector<std::vector<NodeId>> sets(64);
+        for (auto& s : sets) { s.reserve(M); for (int k = 0; k < M; ++k) s.push_back(rand_id()); }
+        std::vector<NodeId> v;
+        v.reserve(M);
+        std::size_t next = 0;
+        auto build = [&](auto&& insert) {
+            return [&, insert] {
+                const auto& s = sets[next++ & 63];
+                v.clear();
+                for (const NodeId& id : s) insert(v, id, target);
+                acc += v.front()[0];
+            };
         };
-        const double a = run(insert_linear_2pass);
-        const double b = run(insert_lower_bound);
-        const double c = run(insert_linear_1pass);
-        std::printf("  %-10d  %10.2f ns  %10.2f ns  %10.2f ns\n", M, a, b, c);
+        b.group("Sorted insert · list of " + std::to_string(M) + " nodes",
+                "sorted_insert/m:" + std::to_string(M)).items(M);
+        b.run("linear, 2 passes (librats)", "linear_2pass", build(insert_linear_2pass));
+        b.run("lower_bound (libtorrent)", "lower_bound", build(insert_lower_bound));
+        b.run("linear, 1 pass", "linear_1pass", build(insert_linear_1pass));
     }
 
-    std::printf("\n(ns are per-operation; insert rows are per-inserted-node, build cost amortised)\n");
-    std::printf("sink=%llu\n", static_cast<unsigned long long>(g_sink));
+    b.report();
+    bench::do_not_optimize(acc);
     return 0;
 }

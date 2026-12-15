@@ -21,7 +21,7 @@
 //              That was the measured state of this code — exactly 2.00 reports per
 //              message, half of them finding nothing — and it doubled wakeups and
 //              reads across the whole receive path. It is a ratio, not a duration,
-//              so it is reported on its own and it is the number to watch first.
+//              so it rides on the round-trip rows as the `reports` counter.
 //
 //   recovery   The same datagram socket before and after an unreachable
 //              destination. On Windows the ICMP report that comes back is handed
@@ -154,33 +154,25 @@ int round_trip(IOPoller& poller, socket_t rx, socket_t tx, bool datagram, int rx
 }
 
 //=============================================================================
-// Experiment 1 — readiness reports per message
+// Experiment 1 — one message round trip, and the reports it costs
 //=============================================================================
 
-struct Reports { double per_message; long long wasted; };
-
-Reports count_reports(IOPoller& poller, socket_t rx, socket_t tx, bool datagram,
-                      int rx_port, int rounds) {
-    long long total = 0, wasted = 0;
-    for (int i = 0; i < rounds; ++i) {
-        const int got = round_trip(poller, rx, tx, datagram, rx_port);
-        total  += got;
-        wasted += got > 1 ? got - 1 : 0;   // one report is the message; the rest are not
-    }
-    return {double(total) / rounds, wasted};
+/// Readiness reports per message, averaged over `rounds` messages.
+double reports_per_message(IOPoller& poller, socket_t rx, socket_t tx, bool datagram,
+                           int rx_port, int rounds) {
+    long long total = 0;
+    for (int i = 0; i < rounds; ++i) total += round_trip(poller, rx, tx, datagram, rx_port);
+    return double(total) / rounds;
 }
 
-void experiment_reports() {
-    std::printf("\nreports — readiness notifications it takes to deliver one message\n");
-    std::printf("  %-28s %14s %14s\n", "", "reports/msg", "wasted");
-
+void experiment_round_trip(bench::Bench& b) {
+    b.group("One message round trip", "round_trip").items(1);
     {
         Pair p = make_tcp_pair();
         auto poller = IOPoller::create();
         poller->add(p.rx, PollIn);
-        count_reports(*poller, p.rx, p.tx, false, 0, 50);            // warm up
-        const Reports r = count_reports(*poller, p.rx, p.tx, false, 0, 2000);
-        std::printf("  %-28s %14.2f %14lld\n", "stream (TCP)", r.per_message, r.wasted);
+        bench::Result& r = b.run("stream (TCP)", "tcp", [&] { round_trip(*poller, p.rx, p.tx, false, 0); });
+        if (r.active()) r.counter("reports", reports_per_message(*poller, p.rx, p.tx, false, 0, 2000));
         poller->remove(p.rx);
         close_socket(p.rx);
         close_socket(p.tx);
@@ -191,86 +183,66 @@ void experiment_reports() {
         socket_t tx = make_udp(nullptr);
         auto poller = IOPoller::create();
         poller->add(rx, PollIn);
-        count_reports(*poller, rx, tx, true, port, 50);              // warm up
-        const Reports r = count_reports(*poller, rx, tx, true, port, 2000);
-        std::printf("  %-28s %14.2f %14lld\n", "datagram (UDP)", r.per_message, r.wasted);
+        bench::Result& r = b.run("datagram (UDP)", "udp", [&] { round_trip(*poller, rx, tx, true, port); });
+        if (r.active()) r.counter("reports", reports_per_message(*poller, rx, tx, true, port, 2000));
         poller->remove(rx);
         close_socket(rx);
         close_socket(tx);
     }
-
-    std::printf("  (1.00 is the floor and every backend can reach it. 2.00 means the poller is\n"
-                "   arming its next receive before the caller has read the data that triggered\n"
-                "   the last one, so that receive completes at once and the caller comes back to\n"
-                "   an empty socket: every wakeup and every read on this path, doubled.)\n");
 }
 
 //=============================================================================
-// Experiment 2 — does a socket come back from the fallback mechanism?
+// Experiment 2 — does a socket come back from an ICMP error?
 //=============================================================================
 
-void experiment_recovery() {
-    bench::Bench b("");
-    b.config().min_time = 0.30;
-
+void experiment_recovery(bench::Bench& b) {
     int      port   = 0;
     socket_t rx     = make_udp(&port);
     socket_t tx     = make_udp(nullptr);
     auto     poller = IOPoller::create();
     poller->add(rx, PollIn);
 
-    b.group("recovery — one datagram round trip, before and after an ICMP error");
-    b.items(1);
-    b.run("steady state", [&] { round_trip(*poller, rx, tx, true, port); });
+    b.group("Datagram round trip around an ICMP error (must stay equal)", "icmp_recovery").items(1);
+    b.run("before the error", "before", [&] { round_trip(*poller, rx, tx, true, port); });
 
     // Provoke it: a destination nobody is listening on. The ICMP Port Unreachable
-    // that comes back is delivered to the next receive as an error, the arm that
-    // follows fails with it, and the poller falls back to polling this socket.
-    const int dead = dead_port();
-    const std::vector<uint8_t> probe(64, 0x11);
-    for (int i = 0; i < 3; ++i)
-        send_udp_data(rx, probe, "127.0.0.1", dead, AddressFamily::IPv4);
-    std::this_thread::sleep_for(std::chrono::milliseconds(150));
-    for (int i = 0; i < 5; ++i) {
-        PollResult results[8];
-        poller->wait(results, 8, 20);
-        std::vector<uint8_t> buf(2048);
-        Address from;
-        while (recv_udp_from(rx, buf.data(), buf.size(), from) >= 0) {}
+    // that comes back is delivered to the next receive as an error.
+    if (!bench::listing()) {
+        const int dead = dead_port();
+        const std::vector<uint8_t> probe(64, 0x11);
+        for (int i = 0; i < 3; ++i)
+            send_udp_data(rx, probe, "127.0.0.1", dead, AddressFamily::IPv4);
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        for (int i = 0; i < 5; ++i) {
+            PollResult results[8];
+            poller->wait(results, 8, 20);
+            std::vector<uint8_t> buf(2048);
+            Address from;
+            while (recv_udp_from(rx, buf.data(), buf.size(), from) >= 0) {}
+        }
     }
 
-    b.run("after an ICMP error", [&] { round_trip(*poller, rx, tx, true, port); });
+    b.run("after the error", "after", [&] { round_trip(*poller, rx, tx, true, port); });
 
     poller->remove(rx);
     close_socket(rx);
     close_socket(tx);
-
-    b.report();
-    std::printf("  (these two rows must stay EQUAL. A gap means an ICMP error left the socket\n"
-                "   on a slower path than it started on — what the overlapped-receive backend\n"
-                "   before AFD polling did, for good: one transient ICMP packet pinned the mux\n"
-                "   socket to its WSAPoll fallback.)\n");
 }
 
 //=============================================================================
 // Experiment 3 — cost per event as the registered set grows
 //=============================================================================
 
-void experiment_scale() {
-    bench::Bench b("");
-    b.config().min_time = 0.30;
-
-    struct Case { const char* name; int idle; bool listener; };
+void experiment_scale(bench::Bench& b) {
+    struct Case { const char* name; const char* key; int idle; bool listener; };
     static const Case cases[] = {
-        {"1 socket",              0, false},
-        {"1 socket + a listener", 0, true },
-        {"64 sockets",           63, false},
-        {"256 sockets",         255, false},
+        {"1 socket",              "sockets:1",   0,   false},
+        {"1 socket + a listener", "listener",    0,   true },
+        {"64 sockets",            "sockets:64",  63,  false},
+        {"256 sockets",           "sockets:256", 255, false},
     };
 
-    b.group("scale — one message round trip with N sockets registered");
-    b.items(1);
-
+    b.group("Round trip with N sockets registered (should be flat)", "scale").items(1);
     for (const Case& c : cases) {
         auto              poller   = IOPoller::create();
         Pair              active   = make_tcp_pair();
@@ -278,9 +250,11 @@ void experiment_scale() {
         std::vector<Pair> idle;
 
         poller->add(active.rx, PollIn);
-        for (int i = 0; i < c.idle; ++i) {
-            idle.push_back(make_tcp_pair());
-            poller->add(idle.back().rx, PollIn);
+        if (!bench::listing()) {
+            for (int i = 0; i < c.idle; ++i) {
+                idle.push_back(make_tcp_pair());
+                poller->add(idle.back().rx, PollIn);
+            }
         }
         if (c.listener) {
             listener = create_tcp_server(0, 8, "127.0.0.1", AddressFamily::IPv4);
@@ -288,7 +262,7 @@ void experiment_scale() {
             poller->add(listener, PollIn);
         }
 
-        b.run(c.name, [&] { round_trip(*poller, active.rx, active.tx, false, 0); });
+        b.run_case(c.name, c.key, [&] { round_trip(*poller, active.rx, active.tx, false, 0); });
 
         poller.reset();
         close_socket(active.rx);
@@ -296,36 +270,30 @@ void experiment_scale() {
         for (Pair& p : idle) { close_socket(p.rx); close_socket(p.tx); }
         if (is_valid_socket(listener)) close_socket(listener);
     }
-
-    b.report();
-    std::printf("  (the idle sockets never carry a byte, so whatever they add is the poller's own\n"
-                "   bookkeeping. The listener row should read as the one above it: before AFD\n"
-                "   polling a listen socket lived in a second mechanism polled on every wait(),\n"
-                "   1.44x here — a cost every server node paid on every iteration of its\n"
-                "   reactor loop, whether or not anything was connecting.)\n");
 }
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    bench::init(argc, argv);
     // Socket creation logs a line per socket at INFO, and the scale experiment
-    // opens hundreds of them inside the timed region.
+    // opens hundreds of them.
     Logger::getInstance().set_log_level(LogLevel::ERROR);
     init_socket_library();
 
     auto probe = IOPoller::create();
-    std::printf("librats poller suite — what one readiness notification costs\n");
-    std::printf("backend: %s, real loopback sockets, driven as Reactor::run() drives it\n",
-                probe->name());
+    bench::banner("Poller — what one readiness notification costs",
+                  std::string("backend: ") + probe->name() +
+                      ", real loopback sockets; reports = notifications per message, 1.00 is the floor");
     probe.reset();
 
-    experiment_reports();
-    experiment_recovery();
-    experiment_scale();
-
-    std::printf("\nnote: loopback delivery is immediate, so these figures isolate the poller's own\n"
-                "cost and nothing else. A real network adds latency to the wait, not to the work\n"
-                "measured here — which is exactly why a wasted wakeup shows up so clearly.\n");
+    {
+        bench::Bench b;
+        b.config().min_time = 0.30;
+        experiment_round_trip(b);
+        experiment_recovery(b);
+        experiment_scale(b);
+    }
 
     cleanup_socket_library();
     return 0;
