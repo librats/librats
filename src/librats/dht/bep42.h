@@ -14,7 +14,6 @@
 #include "librats/core/ip_address.h"
 #include "librats/dht/id.h"
 
-#include <random>
 #include <string>
 
 namespace librats {
@@ -24,9 +23,10 @@ namespace dht {
 // wrapper over network_utils::is_public_ip so every subsystem shares one definition.
 bool is_public_address(const IpAddress& ip);
 
-// Build a fresh BEP 42-compliant id for `ip`. Returns false and leaves `out`
-// untouched only if `ip` is unspecified. `rng` supplies the seed and random tail.
-bool generate_node_id_from_ip(const IpAddress& ip, NodeId& out, std::mt19937& rng);
+// Build a fresh BEP 42-compliant id for `ip`, its seed and random tail from the OS
+// (sys::secure_random). Returns false and leaves `out` untouched only if `ip` is
+// unspecified.
+bool generate_node_id_from_ip(const IpAddress& ip, NodeId& out);
 
 // Does `id` satisfy BEP 42 for a peer observed at `ip`? Always true for non-public
 // or unspecified IPs (they can't be verified), so it never rejects on uncertainty.

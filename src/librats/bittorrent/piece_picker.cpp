@@ -2,6 +2,8 @@
 #include "librats/bittorrent/log.h"
 #include "librats/bittorrent/types.h"  // kBlockSize
 
+#include <degitx/sys/random.hpp>
+
 #include <algorithm>
 
 namespace librats::bittorrent {
@@ -16,7 +18,7 @@ PiecePicker::PiecePicker(std::uint32_t num_pieces, std::uint32_t piece_length, s
     , pieces_left_(num_pieces)
     , order_pos_(num_pieces, 0)
     , in_order_(num_pieces, 0)
-    , rng_(std::random_device{}()) {
+    , rng_(degitx::sys::secure_random_u64()) {
     // Every piece starts wanted (Normal priority, not-have, availability 0), so it
     // all begins life in the single bucket {Normal, 0}.
     for (std::uint32_t p = 0; p < num_pieces_; ++p) order_insert(p);
@@ -293,11 +295,11 @@ std::vector<PieceBlock> PiecePicker::pick_blocks(const Bitfield& peer_have, int 
             for (auto& col : buckets_)
                 for (auto& bucket : col)
                     if (!bucket.empty()) bkts.push_back(&bucket);
-            std::shuffle(bkts.begin(), bkts.end(), rng_);
+            degitx::shuffle(rng_, bkts);
             for (auto* bucket : bkts) {
                 if (int(result.size()) >= count) break;
                 const std::size_t n     = bucket->size();
-                const std::size_t start = std::uniform_int_distribution<std::size_t>(0, n - 1)(rng_);
+                const std::size_t start = static_cast<std::size_t>(degitx::uniform_below(rng_, n));
                 for (std::size_t k = 0; k < n && int(result.size()) < count; ++k)
                     try_new_piece((*bucket)[(start + k) % n]);
             }
@@ -315,7 +317,7 @@ std::vector<PieceBlock> PiecePicker::pick_blocks(const Bitfield& peer_have, int 
                     std::vector<std::uint32_t>& bucket = col[av];
                     if (bucket.empty()) continue;
                     const std::size_t n     = bucket.size();
-                    const std::size_t start = std::uniform_int_distribution<std::size_t>(0, n - 1)(rng_);
+                    const std::size_t start = static_cast<std::size_t>(degitx::uniform_below(rng_, n));
                     for (std::size_t k = 0; k < n && int(result.size()) < count; ++k)
                         try_new_piece(bucket[(start + k) % n]);
                 }

@@ -3,9 +3,11 @@
 #include "librats/util/network_utils.h"
 #include "librats/util/os.h"
 #include "librats/core/socket.h"
+
+#include <degitx/sys/random.hpp>
+
 #include <algorithm>
 #include <cctype>
-#include <random>
 #include <sstream>
 #include <iomanip>
 #include <cstring>
@@ -34,7 +36,7 @@ MdnsClient::MdnsClient(const std::string& service_instance_name, uint16_t servic
       discovering_(false),
       announcement_interval_(std::chrono::seconds(60)),
       query_interval_(std::chrono::seconds(30)),
-      rng_(std::random_device{}()) {
+      rng_(degitx::sys::secure_random_u64()) {
     
     // Get local network information
     local_hostname_ = get_local_hostname();
@@ -602,8 +604,7 @@ void MdnsClient::process_query(const DnsMessage& query, const std::string& sende
             std::vector<uint8_t> packet = serialize_dns_message(response);
             
             // Add a small random delay to avoid response collisions
-            std::uniform_int_distribution<> dis(20, 120);
-            std::this_thread::sleep_for(std::chrono::milliseconds(dis(rng_)));
+            std::this_thread::sleep_for(std::chrono::milliseconds(degitx::uniform_int(rng_, 20, 120)));
             
             send_multicast_packet(packet);
         }

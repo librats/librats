@@ -8,12 +8,14 @@
 #include "librats/util/http.h"
 #include "librats/util/logger.h"
 
+#include <degitx/core/random.hpp>
+#include <degitx/sys/random.hpp>
+
 #include <cstring>
 #include <cstdio>
 #include <cstdlib>
 #include <algorithm>
 #include <cctype>
-#include <random>
 #include <sstream>
 
 #define LOG_UPNP_DEBUG(message) LOG_DEBUG("upnp", message)
@@ -480,9 +482,9 @@ bool UpnpClient::add_port_mapping(const Device& dev, Mapping& m) {
         if (upnp_error == 718 || upnp_error == 501) {
             // External port conflicts with an existing mapping (some routers report
             // 501 Action Failed instead): pick another port and retry.
-            static std::mt19937 rng(std::random_device{}());
-            std::uniform_int_distribution<int> dist(49152, 65535);
-            uint16_t new_port = static_cast<uint16_t>(dist(rng));
+            // thread_local: a plain static generator raced between mapping threads.
+            static thread_local degitx::Xoshiro256PlusPlus rng{degitx::sys::secure_random_u64()};
+            const uint16_t new_port = degitx::uniform_int<uint16_t>(rng, 49152, 65535);
             LOG_UPNP_DEBUG("External port " << m.external_port << " conflicts (error " << upnp_error
                            << "); retrying with " << new_port);
             m.external_port = new_port;

@@ -2,7 +2,7 @@
 
 #include "librats/bittorrent/bencode.h"
 #include "librats/bittorrent/magnet_uri.h"
-#include "librats/crypto/sha1.h"
+#include "librats/crypto/digest.h"
 #include "librats/util/fs.h"
 
 #include <cctype>
@@ -169,7 +169,7 @@ std::optional<TorrentInfo> TorrentInfo::from_info_dict(const Bytes& info_dict_by
         TorrentInfo ti;
         if (!ti.parse_info_dict(info, err)) return std::nullopt;
         ti.info_dict_bytes_ = info_dict_bytes;
-        ti.info_hash_       = SHA1::hash_raw(info_dict_bytes.data(), info_dict_bytes.size());
+        ti.info_hash_       = sha1(info_dict_bytes);
         if (!is_all_zero(expected) && ti.info_hash_ != expected) {
             if (err) err->message = "info-hash mismatch";
             return std::nullopt;
@@ -195,7 +195,7 @@ std::optional<TorrentInfo> TorrentInfo::from_bytes(const Bytes& data, TorrentPar
 
         ti.info_dict_bytes_.assign(data.begin() + std::ptrdiff_t(span->first),
                                    data.begin() + std::ptrdiff_t(span->second));
-        ti.info_hash_ = SHA1::hash_raw(ti.info_dict_bytes_.data(), ti.info_dict_bytes_.size());
+        ti.info_hash_ = sha1(ti.info_dict_bytes_);
 
         // Optional top-level fields.
         if (const auto* a = find_string(root, "announce")) ti.announce_ = *a;

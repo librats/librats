@@ -58,9 +58,7 @@
 #include "librats/peer/peer_id.h"
 #include "librats/util/fs.h"
 
-extern "C" {
-#include "librats/crypto/sha256.h"
-}
+#include <degitx/crypto/sha256.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -283,7 +281,7 @@ private:
         /// Queued again while a worker held it: that worker runs it once more.
         bool                     rerun = false;
         bool                     finished = false;
-        rats_sha256_context_t         hash{};
+        degitx::crypto::Sha256   hash{};
         std::chrono::steady_clock::time_point last_activity{};
         RateTracker              rate;
     };
@@ -309,7 +307,7 @@ private:
         uint64_t offset = 0;
         Bytes    data;                   ///< chunk bytes (empty for a file-end job)
         bool     is_file_end = false;
-        uint8_t  sha[RATS_SHA256_HASH_SIZE]{};
+        uint8_t  sha[degitx::crypto::Sha256::kDigestSize]{};
     };
 
     struct Incoming {
@@ -337,7 +335,7 @@ private:
         FileStream                 out;             ///< currently open temp file
         size_t                     out_idx = SIZE_MAX;
         int                        hashing_file = -1;///< which file `hash` currently covers
-        rats_sha256_context_t           hash{};
+        degitx::crypto::Sha256     hash{};
 
         ~Incoming();  ///< closes `out` and reclaims any un-finalized temp files
     };

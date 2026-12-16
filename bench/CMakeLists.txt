@@ -76,6 +76,7 @@ function(add_bench name)
         ${A_INCLUDES}
     )
     target_compile_definitions(${name} PRIVATE ${A_DEFS})
+    target_link_libraries(${name} PRIVATE degitx::core degitx::crypto degitx::sys)
     if(WIN32 AND A_WIN_LIBS)
         target_link_libraries(${name} PRIVATE ${A_WIN_LIBS})
     endif()
@@ -172,6 +173,19 @@ else()
                     "(pass -DBENCH_NOISEC_DIR=/path/to/noise-c)")
 endif()
 
+# ── degitx common ────────────────────────────────────────────────────────────
+#
+# librats is built on it, so the headers the micro-suites compile reach it too
+# (core/result.h, dht/id.h, …), and bench_crypto measures its SHA-2. Added the
+# way the librats tree adds it (and before it, so the librats subproject below
+# reuses this copy): RATS_COMMON_SOURCE_DIR picks another checkout.
+set(RATS_COMMON_SOURCE_DIR "${LIBRATS_ROOT}/external/common" CACHE PATH
+    "degitx common sources (default: the external/common submodule)")
+if(NOT TARGET degitx::core)
+    set(DEGITX_INSTALL OFF)
+    add_subdirectory("${RATS_COMMON_SOURCE_DIR}" common_build EXCLUDE_FROM_ALL)
+endif()
+
 # ── The code under test ──────────────────────────────────────────────────────
 #
 # librats sources are compiled straight into each benchmark rather than linked
@@ -188,8 +202,6 @@ set(IO_UNDER_TEST
 # Crypto primitives librats ported from noise-c. Compiled straight in so they are
 # optimized identically to the reference they are measured against.
 set(CRYPTO_UNDER_TEST
-    ${LIBRATS_ROOT}/src/librats/crypto/sha256.c
-    ${LIBRATS_ROOT}/src/librats/crypto/sha512.c
     ${LIBRATS_ROOT}/src/librats/crypto/blake2b.c
     ${LIBRATS_ROOT}/src/librats/crypto/blake2s.c
     ${LIBRATS_ROOT}/src/librats/crypto/chacha.c

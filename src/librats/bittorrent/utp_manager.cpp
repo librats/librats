@@ -3,17 +3,18 @@
 #include "librats/bittorrent/log.h"
 
 #include <algorithm>
-#include <random>
+#include <degitx/core/random.hpp>
+#include <degitx/sys/random.hpp>
 
 namespace librats::bittorrent::utp {
 
 namespace {
 
 std::uint16_t random_id() {
-    static thread_local std::mt19937 rng{std::random_device{}()};
+    static thread_local degitx::Xoshiro256PlusPlus rng{degitx::sys::secure_random_u64()};
     // Leave room for the +1: the pair must not straddle the wrap, or the two ids
     // would not be adjacent in the arithmetic every peer uses to derive them.
-    return std::uint16_t(std::uniform_int_distribution<std::uint32_t>(1, 0xfffd)(rng));
+    return static_cast<std::uint16_t>(degitx::uniform_int<std::uint64_t>(rng, 1, 0xfffd));
 }
 
 /// Datagrams read per readable event before we go back to the poller. Without a

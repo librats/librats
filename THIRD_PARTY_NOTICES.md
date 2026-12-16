@@ -49,36 +49,35 @@ MIT AND BSD-3-Clause
 
 * Upstream: <https://github.com/rweather/noise-c>
 * Copyright (C) 2016 Southern Storm Software, Pty Ltd. (Rhys Weatherley)
-* In tree: `src/librats/crypto/chacha.{c,h}`, `src/librats/crypto/sha256.{c,h}`,
-  `src/librats/crypto/sha512.{c,h}`, `src/librats/crypto/blake2b.{c,h}`,
-  `src/librats/crypto/blake2s.{c,h}`, `src/librats/crypto/blake2_endian.h`
+* In tree: `src/librats/crypto/chacha.{c,h}`, `src/librats/crypto/blake2b.{c,h}`,
+  `src/librats/crypto/blake2s.{c,h}`, `src/librats/crypto/blake2_endian.h` (the
+  SHA-256 and SHA-512 sources were removed when librats moved its hashes onto
+  degitx common)
 * License text: [`licenses/noise-c.LICENSE`](licenses/noise-c.LICENSE)
 * Modifications: near-verbatim, apart from a systematic rename. Every
   C-linkage symbol, type and macro carries a `rats_` / `RATS_` prefix
-  (`sha256_reset` → `rats_sha256_reset`, `BLAKE2b_reset` →
+  (`BLAKE2b_reset` →
   `rats_blake2b_reset`, `chacha_ctx` → `rats_chacha_ctx`, `BLAKE2B_HASH_SIZE` →
   `RATS_BLAKE2B_HASH_SIZE`, …) so a static librats cannot collide with another
   library that vendored the same reference code — the `.c` files cannot use a
   C++ namespace, since several rely on C99 compound literals with vector types,
   so the prefix is the mechanism. Header guards renamed to `LIBRATS_*`,
   `blake2-endian.h` renamed to `blake2_endian.h`, explicit narrowing casts
-  added to silence MSVC warnings, a one-shot `rats_sha256_hash()` convenience
-  wrapper added, and the big-endian BLAKE2b message-load stride corrected.
+  added to silence MSVC warnings, and the big-endian BLAKE2b message-load stride
+  corrected.
 * The BLAKE2b/BLAKE2s sources note that they in turn start from
   <https://github.com/rweather/arduinolibs>, by the same author under the same
   license.
-* librats' Noise Protocol implementation (`src/librats/crypto/noise.{h,cpp}`), the
-  HKDF-SHA256 (`src/librats/crypto/hkdf.{c,h}`) and ChaCha20-Poly1305 AEAD
-  (`src/librats/crypto/chachapoly.{c,h}`) layers on top are original librats code
-  written against RFC 5869 / RFC 8439 and the Noise specification, and are
-  MIT-licensed as part of librats.
+* librats' Noise Protocol implementation (`src/librats/crypto/noise.{h,cpp}`) and
+  the ChaCha20-Poly1305 AEAD (`src/librats/crypto/chachapoly.{c,h}`) layered on top
+  are original librats code written against RFC 8439 and the Noise specification,
+  and are MIT-licensed as part of librats. SHA-1, SHA-256, HMAC, HKDF and CRC-32 come
+  from degitx common (MIT, the `external/common` submodule).
 
 ## Original librats code
 
-Everything else under `src/`, including `src/librats/crypto/sha1.{h,cpp}`,
-`src/librats/crypto/crc32.{h,cpp}`, `src/librats/crypto/hkdf.{c,h}`,
-`src/librats/crypto/chachapoly.{c,h}` and `src/librats/crypto/noise.{h,cpp}`, is original
-librats code under the MIT license.
+Everything else under `src/`, including `src/librats/crypto/chachapoly.{c,h}` and
+`src/librats/crypto/noise.{h,cpp}`, is original librats code under the MIT license.
 
 Note that `install(DIRECTORY src/ ...)` installs the whole header tree, so the
 third-party headers listed above are installed alongside librats' own headers

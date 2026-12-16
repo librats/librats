@@ -4,9 +4,11 @@
 #include "librats/transport/udp_transport.h"
 #include "librats/util/logger.h"
 
+#include <degitx/sys/random.hpp>
+
 #include <algorithm>
 #include <cstring>
-#include <random>
+#include <span>
 #include <utility>
 
 namespace librats {
@@ -15,16 +17,11 @@ using namespace udp;
 
 namespace {
 
-/// Fresh bytes for a secret, straight from the system source rather than the
-/// mux's generator: that one is seeded once and predictable from enough output,
-/// the wrong property for what stands between a forged address and an allocation.
-void fill_random(uint8_t* out, size_t len) {
-    std::random_device dev;
-    for (size_t i = 0; i < len; i += sizeof(unsigned int)) {
-        const unsigned int word = dev();
-        const size_t       n    = (std::min)(sizeof(word), len - i);
-        std::memcpy(out + i, &word, n);
-    }
+/// Fresh bytes for a secret, straight from the OS rather than the mux's
+/// generator: that one is seeded once and predictable from enough output, the
+/// wrong property for what stands between a forged address and an allocation.
+void fill_secret(uint8_t* out, size_t len) {
+    degitx::sys::secure_random(std::as_writable_bytes(std::span{out, len}));
 }
 
 void put_cid(uint8_t* p, Cid cid) noexcept {
@@ -47,14 +44,14 @@ UdpMux::UdpMux(socket_t socket, AddressFamily family, UdpMuxDelegate& delegate,
       send_(offload_.max_segments),
       recv_(kMaxDatagram, offload_.coalesced_receive),
       secret_rotated_at_(Clock::now()),
-      rng_(std::random_device{}()) {
+      rng_(degitx::sys::secure_random_u64()) {
     set_socket_buffer_sizes(socket_, kSocketBufferBytes, kSocketBufferBytes);
-    for (Secret& secret : token_secret_) fill_random(secret.data(), secret.size());
+    for (Secret& secret : token_secret_) fill_secret(secret.data(), secret.size());
 
     const bool keyed = std::any_of(limits.reset_key.begin(), limits.reset_key.end(),
                                    [](uint8_t b) { return b != 0; });
     if (keyed) reset_key_ = limits.reset_key;
-    else       fill_random(reset_key_.data(), reset_key_.size());
+    else       fill_secret(reset_key_.data(), reset_key_.size());
 }
 
 UdpMux::~UdpMux() {
@@ -285,7 +282,7 @@ bool UdpMux::token_valid(const Address& from, Cid dcid, ByteView token) const {
 void UdpMux::rotate_token_secret(Clock::time_point now) {
     if (now - secret_rotated_at_ < kTokenSecretLifetime) return;
     token_secret_[1] = token_secret_[0];
-    fill_random(token_secret_[0].data(), token_secret_[0].size());
+    fill_secret(token_secret_[0].data(), token_secret_[0].size());
     secret_rotated_at_ = now;
 }
 
@@ -550,7 +547,8 @@ bool UdpMux::pair_taken(Cid cid) const {
 
 bool UdpMux::allocate_cid(Cid& cid) {
     for (int attempt = 0; attempt < 32; ++attempt) {
-        const Cid base = rng_() & ~Cid{1};   // the dialer's half is even
+        // From the OS: an id an off-path sender can predict is one it can inject under.
+        const Cid base = degitx::sys::secure_random_u64() & ~Cid{1};   // the dialer's half is even
         if (pair_taken(base)) continue;
         cid = base;
         return true;

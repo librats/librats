@@ -6,7 +6,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
-#include <random>
+#include <degitx/core/random.hpp>
+#include <degitx/sys/random.hpp>
 
 namespace librats::bittorrent::utp {
 
@@ -22,8 +23,8 @@ std::uint32_t micros(Stream::Clock::time_point t) noexcept {
 }
 
 std::uint16_t random_seq() {
-    static thread_local std::mt19937 rng{std::random_device{}()};
-    return std::uint16_t(std::uniform_int_distribution<std::uint32_t>(1, 0xfffe)(rng));
+    static thread_local degitx::Xoshiro256PlusPlus rng{degitx::sys::secure_random_u64()};
+    return static_cast<std::uint16_t>(degitx::uniform_int<std::uint64_t>(rng, 1, 0xfffe));
 }
 
 /// uTorrent has been observed sending an uninitialised INT_MAX here; treat it as

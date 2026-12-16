@@ -1,8 +1,11 @@
 #include "librats/bittorrent/types.h"
 
+#include <degitx/core/encoding.hpp>
+#include <degitx/sys/random.hpp>
+
 #include <cstdio>
 #include <cstring>
-#include <random>
+#include <span>
 
 namespace librats::bittorrent {
 
@@ -11,33 +14,13 @@ namespace librats::bittorrent {
 // =============================================================================
 
 std::string to_hex(const std::uint8_t* data, std::size_t len) {
-    static const char digits[] = "0123456789abcdef";
-    std::string out;
-    out.resize(len * 2);
-    for (std::size_t i = 0; i < len; ++i) {
-        out[i * 2]     = digits[data[i] >> 4];
-        out[i * 2 + 1] = digits[data[i] & 0x0F];
-    }
-    return out;
+    return degitx::hex_encode(std::as_bytes(std::span{data, len}));
 }
 
 std::optional<InfoHash> info_hash_from_hex(const std::string& hex) {
     if (hex.size() != kInfoHashSize * 2) return std::nullopt;
-
-    auto nibble = [](char c) -> int {
-        if (c >= '0' && c <= '9') return c - '0';
-        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-        return -1;
-    };
-
     InfoHash out{};
-    for (std::size_t i = 0; i < kInfoHashSize; ++i) {
-        const int hi = nibble(hex[i * 2]);
-        const int lo = nibble(hex[i * 2 + 1]);
-        if (hi < 0 || lo < 0) return std::nullopt;
-        out[i] = std::uint8_t(hi << 4 | lo);
-    }
+    if (!degitx::hex_decode_to(hex, std::as_writable_bytes(std::span{out}))) return std::nullopt;
     return out;
 }
 
@@ -51,10 +34,7 @@ PeerId generate_peer_id(const std::string& client_prefix) {
     const std::size_t prefix_len = (std::min)(client_prefix.size(), kPeerIdSize);
     for (std::size_t i = 0; i < prefix_len; ++i) id[i] = std::uint8_t(client_prefix[i]);
 
-    std::random_device rd;
-    std::mt19937 gen(rd());
-    std::uniform_int_distribution<int> dist(0, 255);
-    for (std::size_t i = prefix_len; i < kPeerIdSize; ++i) id[i] = std::uint8_t(dist(gen));
+    degitx::sys::secure_random(std::as_writable_bytes(std::span{id}.subspan(prefix_len)));
 
     return id;
 }

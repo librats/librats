@@ -1,8 +1,12 @@
 #include "librats/dht/storage.h"
-#include "librats/crypto/sha1.h"
+
+#include <degitx/core/encoding.hpp>
+#include <degitx/crypto/memory.hpp>
+#include <degitx/crypto/sha1.hpp>
+#include <degitx/sys/random.hpp>
 
 #include <algorithm>
-#include <random>
+#include <span>
 
 namespace librats {
 namespace dht {
@@ -11,8 +15,7 @@ namespace dht {
 
 void TokenManager::maybe_rotate(TimePointSys now) {
     if (!initialized_) {
-        std::random_device rd;
-        for (auto& b : secret_) b = static_cast<uint8_t>(rd());
+        degitx::sys::secure_random(std::as_writable_bytes(std::span{secret_}));
         prev_secret_ = secret_;
         rotated_at_ = now;
         initialized_ = true;
@@ -20,8 +23,7 @@ void TokenManager::maybe_rotate(TimePointSys now) {
     }
     if (now - rotated_at_ >= kRotateInterval) {
         prev_secret_ = secret_;
-        std::random_device rd;
-        for (auto& b : secret_) b = static_cast<uint8_t>(rd());
+        degitx::sys::secure_random(std::as_writable_bytes(std::span{secret_}));
         rotated_at_ = now;
     }
 }
@@ -31,12 +33,11 @@ std::string TokenManager::compute(const Address& querier, const InfoHash& info_h
     // Port is deliberately excluded — a NAT may show a different source port on the
     // follow-up announce, but the address stays the same.
     const ByteView ip = querier.ip.bytes();
-    std::vector<uint8_t> data;
-    data.reserve(secret.size() + ip.size() + info_hash.size());
-    data.insert(data.end(), secret.begin(), secret.end());
-    data.insert(data.end(), ip.begin(), ip.end());
-    data.insert(data.end(), info_hash.begin(), info_hash.end());
-    return SHA1::hash_bytes(data);
+    degitx::crypto::Sha1 hash;
+    hash.update(std::as_bytes(std::span{secret}));
+    hash.update(std::as_bytes(std::span{ip.data(), ip.size()}));
+    hash.update(std::as_bytes(std::span{info_hash}));
+    return degitx::hex_encode(hash.finish());
 }
 
 std::string TokenManager::generate(const Address& querier, const InfoHash& info_hash, TimePointSys now) {
@@ -48,8 +49,14 @@ bool TokenManager::verify(const Address& querier, const InfoHash& info_hash,
                           const std::string& token, TimePointSys now) {
     if (token.empty()) return false;
     maybe_rotate(now);
-    return token == compute(querier, info_hash, secret_)
-        || token == compute(querier, info_hash, prev_secret_);
+    // Constant time: how much of a guessed token matched must not show in the reply time.
+    const auto matches = [&](const std::array<uint8_t, 16>& secret) {
+        const std::string expected = compute(querier, info_hash, secret);
+        return degitx::crypto::constant_time_equal(
+            std::as_bytes(std::span{token.data(), token.size()}),
+            std::as_bytes(std::span{expected.data(), expected.size()}));
+    };
+    return matches(secret_) || matches(prev_secret_);
 }
 
 // ---- PeerStore -------------------------------------------------------------

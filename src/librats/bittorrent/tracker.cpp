@@ -7,11 +7,12 @@
 #include "librats/util/http.h"
 #include "librats/util/network_utils.h"
 
+#include <degitx/sys/random.hpp>
+
 #include <algorithm>
 #include <cctype>
 #include <cstring>
 #include <iomanip>
-#include <random>
 #include <sstream>
 #include <thread>
 
@@ -25,9 +26,10 @@ constexpr std::uint32_t kActionConnect  = 0;
 constexpr std::uint32_t kActionAnnounce = 1;
 constexpr std::uint32_t kActionError    = 3;
 
+// Transaction ids and the announce key: whoever guesses them can answer for the
+// tracker, so they come from the OS.
 std::uint32_t random_u32() {
-    thread_local std::mt19937 gen(std::random_device{}());
-    return std::uniform_int_distribution<std::uint32_t>{}(gen);
+    return static_cast<std::uint32_t>(degitx::sys::secure_random_u64());
 }
 
 // Parse a TCP/UDP port out of an untrusted tracker URL. Returns 0 on anything

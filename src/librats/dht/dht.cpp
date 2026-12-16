@@ -8,10 +8,12 @@
 #include "librats/util/network_utils.h"
 #include "librats/util/fs.h"
 
+#include <degitx/sys/random.hpp>
+
 #include <atomic>
 #include <future>
-#include <random>
 #include <shared_mutex>
+#include <span>
 #include <utility>
 
 namespace librats {
@@ -114,9 +116,7 @@ DhtClient::DhtClient(int port, const std::string& bind_address,
     impl_->family = address_family;
     impl_->ipv6 = (address_family == AddressFamily::IPv6);
 
-    std::mt19937 gen(std::random_device{}());
-    std::uniform_int_distribution<int> b(0, 255);
-    for (auto& x : impl_->self) x = static_cast<uint8_t>(b(gen));
+    degitx::sys::secure_random(std::as_writable_bytes(std::span{impl_->self}));
 
     LOG_DEBUG("dht", "client created (" << (impl_->ipv6 ? "IPv6" : "IPv4")
                      << ", port " << impl_->port << ", data_dir '" << impl_->data_directory << "')");
@@ -341,9 +341,8 @@ void DhtClient::set_external_ip(const std::string& ip_str) {
     if (ip->is_v6() != impl_->ipv6) return;
     impl_->external_address = ip_str;
     if (dht::verify_node_id_for_ip(impl_->self, *ip)) return;
-    std::mt19937 gen(std::random_device{}());
     NodeId regenerated;
-    if (dht::generate_node_id_from_ip(*ip, regenerated, gen)) {
+    if (dht::generate_node_id_from_ip(*ip, regenerated)) {
         impl_->self = regenerated;
         LOG_INFO("dht", "external IP " << ip_str << " set before start, node id → "
                         << dht::short_hex(impl_->self));

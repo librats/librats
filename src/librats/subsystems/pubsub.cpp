@@ -2,8 +2,9 @@
 #include "librats/node/node_context.h"
 #include "librats/util/logger.h"
 
+#include <degitx/sys/random.hpp>
+
 #include <algorithm>
-#include <random>
 #include <tuple>
 
 namespace librats {
@@ -92,12 +93,10 @@ Bytes build_iwant(const std::vector<std::string>& ids) {
 
 PubSub::PubSub() : PubSub(Config{}) {}
 
-PubSub::PubSub(Config config) : config_(config) {
-    std::random_device rd;
-    rng_.seed(rd());
+PubSub::PubSub(Config config) : config_(config), rng_(degitx::sys::secure_random_u64()) {
     // Seed the sequence counter randomly so a restarted node does not reuse the
     // (origin, seqno) ids a previous instance with the same PeerId already burned.
-    seqno_ = (static_cast<uint64_t>(rd()) << 32) ^ rd();
+    seqno_ = degitx::sys::secure_random_u64();
 }
 
 PubSub::~PubSub() { stop(); }
@@ -534,7 +533,7 @@ std::vector<PeerId> PubSub::random_sample(std::vector<PeerId> in, int n) {
     if (n <= 0 || in.empty()) return {};
     if (static_cast<int>(in.size()) <= n) return in;
     std::lock_guard<std::mutex> lock(rng_mutex_);
-    std::shuffle(in.begin(), in.end(), rng_);
+    degitx::shuffle(rng_, in);
     in.resize(static_cast<std::size_t>(n));
     return in;
 }

@@ -5,6 +5,7 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <memory>
 #include <optional>
 #include <string>
@@ -177,6 +178,22 @@ TEST(PeerIdTest, DerivedFromKeyIsStableAndHex) {
     auto parsed = PeerId::from_hex(id.id.to_hex());
     ASSERT_TRUE(parsed.has_value());
     EXPECT_EQ(*parsed, id.id);
+}
+
+// The id is SHA-256 of the static public key: every node derives the same id from the key it
+// authenticated, so the value is part of the protocol. Computed with Python's hashlib.
+TEST(PeerIdTest, IsTheSha256OfThePublicKey) {
+    std::array<uint8_t, 32> key{};
+    for (size_t i = 0; i < key.size(); ++i) {
+        key[i] = static_cast<uint8_t>(i);
+    }
+    const PeerId id = PeerId::from_public_key(key.data(), key.size());
+    const std::string expected = "630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd";
+    EXPECT_EQ(id.to_hex(), expected);
+    const std::string upper = "630DCD2966C4336691125448BBB25B4FF412A49C732DB2C8ABC1B8581BD710DD";
+    EXPECT_EQ(PeerId::from_hex(upper), id); // either case parses
+    EXPECT_FALSE(PeerId::from_hex(std::string(64, 'g')).has_value());
+    EXPECT_FALSE(PeerId::from_hex(expected.substr(1)).has_value());
 }
 
 TEST(PeerIdTest, DistinctKeysYieldDistinctIds) {

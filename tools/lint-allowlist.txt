@@ -5,6 +5,7 @@
 # are added when they are created.
 
 src/librats/core/result.h
+src/librats/crypto/digest.h
 src/librats/peer
 src/librats/security
 src/librats/wire

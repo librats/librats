@@ -4,18 +4,23 @@
 //  For each primitive the two implementations are compiled from source at -O3
 //  into one binary (the reference side symbol-isolated behind `nc_*`, see
 //  baseline/noisec.h) and ranked head-to-head. The ported byte-primitives
-//  (SHA-2, BLAKE2, ChaCha20, Poly1305, Curve25519) are the *same source* on both
-//  sides, so identical numbers are the expected, correct result — this suite
-//  proves the port introduced no performance regression. The AEAD group compares
-//  librats' own chachapoly glue against the equivalent construction over the
-//  reference primitives.
+//  (BLAKE2, ChaCha20, Poly1305, Curve25519) are the *same source* on both sides,
+//  so identical numbers are the expected, correct result — this suite proves the
+//  port introduced no performance regression. SHA-256 and SHA-512 are degitx
+//  common's since step 1.2 of the migration (with the CPU's SHA instructions where
+//  it has them): the "librats" rows there measure what librats now runs. The AEAD
+//  group compares librats' own chachapoly glue against the equivalent
+//  construction over the reference primitives.
 // ─────────────────────────────────────────────────────────────────────────────
 #include "framework/bench.h"
 #include "baseline/noisec.h"
 
+#include <degitx/crypto/sha256.hpp>
+#include <degitx/crypto/sha512.hpp>
+
+#include <span>
+
 extern "C" {
-#include "librats/crypto/sha256.h"
-#include "librats/crypto/sha512.h"
 #include "librats/crypto/blake2b.h"
 #include "librats/crypto/blake2s.h"
 #include "librats/crypto/chacha.h"
@@ -45,17 +50,19 @@ int main(int argc, char** argv) {
     uint8_t h32[32], h64[64], mac[16], pub[32];
 
     bench::banner("librats crypto vs the noise-c reference it was ported from",
-                  "same source on both sides for the primitives: 1.00x is the expected result");
+                  "same source on both sides except SHA-2 (common's): 1.00x is the expected result");
     bench::Bench b;
     b.config().min_time = 0.6;
     b.config().rounds   = 9;
 
     b.group("SHA-256 · 8 KiB", "sha256/8k").bytes(N);
-    b.run("librats", [&]{ rats_sha256_hash(h32, in.data(), N); do_not_optimize(h32); });
+    b.run("librats", [&]{ auto d = degitx::crypto::Sha256::hash(std::as_bytes(std::span{in}));
+                          std::memcpy(h32, d.data(), d.size()); do_not_optimize(h32); });
     b.run("noisec",  [&]{ nc_sha256(h32, in.data(), N);        do_not_optimize(h32); });
 
     b.group("SHA-512 · 8 KiB", "sha512/8k").bytes(N);
-    b.run("librats", [&]{ rats_sha512_hash(h64, in.data(), N); do_not_optimize(h64); });
+    b.run("librats", [&]{ auto d = degitx::crypto::Sha512::hash(std::as_bytes(std::span{in}));
+                          std::memcpy(h64, d.data(), d.size()); do_not_optimize(h64); });
     b.run("noisec",  [&]{ nc_sha512(h64, in.data(), N);        do_not_optimize(h64); });
 
     b.group("BLAKE2b · 8 KiB", "blake2b/8k").bytes(N);

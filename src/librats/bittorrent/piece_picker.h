@@ -23,9 +23,10 @@
 
 #include "librats/bittorrent/bitfield.h"
 
+#include <degitx/core/random.hpp>
+
 #include <array>
 #include <cstdint>
-#include <random>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -194,7 +195,7 @@ private:
     std::array<std::vector<std::vector<std::uint32_t>>, kNumPrio> buckets_;
     std::vector<std::uint32_t> order_pos_;
     std::vector<std::uint8_t>  in_order_;
-    mutable std::mt19937       rng_;
+    mutable degitx::Xoshiro256PlusPlus rng_;
 };
 
 } // namespace librats::bittorrent

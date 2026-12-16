@@ -2,6 +2,7 @@
 #include "test_status.h"
 #include "test_paths.h"
 
+#include "librats/crypto/digest.h"
 #include "librats/node/node.h"
 #include "librats/subsystems/file_transfer.h"
 #include "librats/util/fs.h"
@@ -600,7 +601,7 @@ TEST(FilexferTest, ShaMismatchRejectsAndReclaimsTemp) {
     fe.push_back(4);                        // OP_FILE_END
     put_u64(fe, id);
     put_u32(fe, 0);
-    fe.insert(fe.end(), RATS_SHA256_HASH_SIZE, 0xEE);
+    fe.insert(fe.end(), librats::Sha256Digest{}.size(), 0xEE);
     p.client->send(p.server->local_id(), MessageType::FileChunk, ByteView(fe));
 
     ASSERT_TRUE(wait_for([&] { return rdone.load(); }));
@@ -912,13 +913,12 @@ TEST(FilexferTest, ResumeFallsBackWhenTheSenderStreamsFromZero) {
                  content.begin() + static_cast<std::ptrdiff_t>(off + n));
         p.client->send(p.server->local_id(), MessageType::FileChunk, ByteView(c));
     }
-    uint8_t digest[RATS_SHA256_HASH_SIZE];
-    rats_sha256_hash(digest, content.data(), content.size());
+    const librats::Sha256Digest digest = librats::sha256(content);
     std::vector<uint8_t> e;
     e.push_back(4);                                   // OP_FILE_END
     put_u64(e, kId);
     put_u32(e, 0);
-    e.insert(e.end(), digest, digest + RATS_SHA256_HASH_SIZE);
+    e.insert(e.end(), digest.begin(), digest.end());
     p.client->send(p.server->local_id(), MessageType::FileChunk, ByteView(e));
 
     ASSERT_TRUE(wait_for([&] { return rdone.load(); }));

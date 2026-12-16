@@ -9,8 +9,6 @@ based on noise-c. The following librats sources are derived from noise-c and
 carry the Southern Storm Software copyright notice:
 
     src/crypto/chacha.c           src/crypto/chacha.h
-    src/crypto/sha256.c           src/crypto/sha256.h
-    src/crypto/sha512.c           src/crypto/sha512.h
     src/crypto/blake2b.c          src/crypto/blake2b.h
     src/crypto/blake2s.c          src/crypto/blake2s.h
     src/crypto/blake2_endian.h

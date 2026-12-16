@@ -1,11 +1,15 @@
 #include "librats/bittorrent/mse.h"
 #include "librats/bittorrent/byte_io.h"
 #include "librats/bittorrent/log.h"
-#include "librats/crypto/sha1.h"
+#include <degitx/core/random.hpp>
+#include <degitx/crypto/sha1.hpp>
+#include <degitx/sys/random.hpp>
 
 #include <algorithm>
+#include <bit>
 #include <cstring>
-#include <random>
+#include <span>
+#include <string_view>
 
 namespace librats::bittorrent::mse {
 
@@ -13,26 +17,25 @@ namespace {
 
 // ── Randomness ──────────────────────────────────────────────────────────────
 //
-// The DH exponent comes straight from random_device: it is drawn once per
-// connection, so the cost is irrelevant and seeding a PRNG from a single 32-bit
-// value to produce it would be strictly worse. The pads are cosmetic — their only
-// job is to vary the message length — so a cheap engine is fine there.
+// The DH exponent is a secret: it comes from the OS (sys::secure_random). The pads
+// are cosmetic — their only job is to vary the message length — so a fast seeded
+// generator is fine there.
 
 void random_bytes(std::uint8_t* out, std::size_t len) {
-    std::random_device rd;
-    for (std::size_t i = 0; i < len; ++i) out[i] = std::uint8_t(rd() & 0xFF);
+    degitx::sys::secure_random(std::as_writable_bytes(std::span{out, len}));
+}
+
+degitx::Xoshiro256PlusPlus& pad_rng() {
+    static thread_local degitx::Xoshiro256PlusPlus rng{degitx::sys::secure_random_u64()};
+    return rng;
 }
 
 void pad_bytes(std::uint8_t* out, std::size_t len) {
-    static thread_local std::mt19937 gen(std::random_device{}());
-    std::uniform_int_distribution<int> dist(0, 255);
-    for (std::size_t i = 0; i < len; ++i) out[i] = std::uint8_t(dist(gen));
+    degitx::fill_random(pad_rng(), std::as_writable_bytes(std::span{out, len}));
 }
 
 std::size_t random_pad_len() {
-    static thread_local std::mt19937 gen(std::random_device{}());
-    std::uniform_int_distribution<std::size_t> dist(0, kMaxPad - 1);
-    return dist(gen);
+    return static_cast<std::size_t>(degitx::uniform_below(pad_rng(), kMaxPad));
 }
 
 // ── 768-bit modular arithmetic ──────────────────────────────────────────────
@@ -230,11 +233,11 @@ using Digest = std::array<std::uint8_t, 20>;
 /// hash MSE defines has exactly this shape.
 Digest tagged_hash(const char (&tag)[5], const std::uint8_t* a, std::size_t alen,
                    const std::uint8_t* b = nullptr, std::size_t blen = 0) {
-    librats::SHA1 h;
-    h.update(reinterpret_cast<const std::uint8_t*>(tag), 4);
-    if (a && alen) h.update(a, alen);
-    if (b && blen) h.update(b, blen);
-    return h.finalize_bytes();
+    degitx::crypto::Sha1 h;
+    h.update(std::string_view{tag, 4});
+    if (a && alen) h.update(std::as_bytes(std::span{a, alen}));
+    if (b && blen) h.update(std::as_bytes(std::span{b, blen}));
+    return std::bit_cast<Digest>(h.finish());
 }
 
 Digest xor_digest(const Digest& a, const Digest& b) {

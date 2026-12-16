@@ -1,7 +1,7 @@
 #include "librats/bittorrent/disk_io.h"
 
 #include "librats/bittorrent/log.h"
-#include "librats/crypto/sha1.h"
+#include "librats/crypto/digest.h"
 #include "librats/util/fs.h"
 
 #include <algorithm>
@@ -169,7 +169,7 @@ void ThreadedDiskIo::async_hash(std::uint32_t piece, DiskHashHandler handler) {
         Bytes buf;
         const bool ok = read_range(piece, 0, ps, buf, /*use_store=*/true, /*allow_short=*/false);
         std::array<std::uint8_t, 20> digest{};
-        if (ok) digest = SHA1::hash_raw(buf.data(), buf.size());
+        if (ok) digest = sha1(buf);
         complete([handler = std::move(handler), ok, digest]() mutable {
             if (handler) handler(ok, digest);
         });
@@ -190,7 +190,7 @@ void ThreadedDiskIo::async_check_files(Bitfield trusted_have, DiskCheckProgress 
             } else {
                 Bytes buf;
                 if (read_range(p, 0, files_.piece_size(p), buf, /*use_store=*/false, /*allow_short=*/true)) {
-                    auto digest = SHA1::hash_raw(buf.data(), buf.size());
+                    const Sha1Digest digest = sha1(buf);
                     if (std::memcmp(digest.data(), piece_hashes_.data() + std::size_t(p) * 20, 20) == 0)
                         have.set(p);
                 }

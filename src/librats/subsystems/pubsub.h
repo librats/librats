@@ -34,6 +34,8 @@
 #include "librats/core/bytes.h"
 #include "librats/peer/peer_id.h"
 
+#include <degitx/core/random.hpp>
+
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -41,7 +43,6 @@
 #include <deque>
 #include <functional>
 #include <mutex>
-#include <random>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -164,7 +165,7 @@ private:
     std::deque<std::string>                        seen_order_; ///< FIFO eviction order for seen_
 
     std::mutex   rng_mutex_;
-    std::mt19937 rng_;
+    degitx::Xoshiro256PlusPlus rng_;  ///< peer sampling
 
     std::atomic<bool>       running_{false};
     std::thread             heartbeat_thread_;

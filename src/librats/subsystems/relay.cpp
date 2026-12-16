@@ -9,10 +9,11 @@
 #include "librats/subsystems/hole_punch_service.h"
 #include "librats/util/logger.h"
 
+#include <degitx/sys/random.hpp>
+
 #include <algorithm>
 #include <atomic>
 #include <optional>
-#include <random>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -310,7 +311,6 @@ struct Relay::State : public std::enable_shared_from_this<Relay::State> {
     size_t outbound_circuits = 0;
     size_t inbound_circuits  = 0;
     size_t carried_circuits  = 0;
-    std::mt19937_64 rng{std::random_device{}()};   ///< connection ids we forward under
 
     // — inbound dispatch (reactor threads) —
     void handle(const Peer& from, ByteView payload);
@@ -599,11 +599,10 @@ void Relay::State::handle_open(const PeerId& from, uint32_t circuit, ByteView bo
     auto meter = std::make_shared<Meter>();
     meter->started = Clock::now();
     if (offered && circuits && *from_wire == TransportKind::Udp && *dst_wire == TransportKind::Udp) {
+        // A connection id is what an off-path sender has to guess to inject into the
+        // forwarded flow, so it comes from the OS.
         uint64_t cid = 0;
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            while (cid == 0) cid = rng() & ~uint64_t{1};   // the dialer's half is even
-        }
+        while (cid == 0) cid = degitx::sys::secure_random_u64() & ~uint64_t{1};   // the dialer's half is even
         if (circuits->forward_datagrams(from, *dst, cid,
                                         std::shared_ptr<std::atomic<uint64_t>>(meter, &meter->bytes),
                                         rate_bytes(), burst_bytes()))

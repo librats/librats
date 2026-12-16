@@ -2,7 +2,7 @@
 
 #include "librats/bittorrent/torrent_info.h"
 #include "librats/bittorrent/bencode.h"
-#include "librats/crypto/sha1.h"
+#include "librats/crypto/digest.h"
 
 #include <string>
 
@@ -40,13 +40,13 @@ librats::Bytes single_file_info(const std::string& name, std::int64_t length,
 
 TEST(BtTorrentInfo, Sha1RawMatchesKnown) {
     // Cross-check the raw-digest SHA-1 used for info-hashes against a known vector.
-    auto d = librats::SHA1::hash_raw(reinterpret_cast<const std::uint8_t*>("abc"), 3);
+    auto d = librats::sha1(std::span{reinterpret_cast<const std::uint8_t*>("abc"), 3});
     EXPECT_EQ(to_hex(d), "a9993e364706816aba3e25717850c26c9cd0d89d");
 }
 
 TEST(BtTorrentInfo, ParseSingleFile) {
     librats::Bytes info = single_file_info("hello.txt", 2500, 1024, 3);
-    auto expected = librats::SHA1::hash_raw(info.data(), info.size());
+    auto expected = librats::sha1(info);
     librats::Bytes torrent = make_torrent(info, "http://tracker.example/announce");
 
     auto ti = TorrentInfo::from_bytes(torrent);
@@ -90,7 +90,7 @@ TEST(BtTorrentInfo, ParseMultiFile) {
     info["files"] = files;
 
     librats::Bytes info_bytes = info.encode();
-    auto expected = librats::SHA1::hash_raw(info_bytes.data(), info_bytes.size());
+    auto expected = librats::sha1(info_bytes);
     auto ti = TorrentInfo::from_bytes(make_torrent(info_bytes, "udp://t/announce"));
 
     ASSERT_TRUE(ti.has_value());
@@ -123,7 +123,7 @@ TEST(BtTorrentInfo, PieceHashExtraction) {
 
 TEST(BtTorrentInfo, FromInfoDictVerifiesHash) {
     librats::Bytes info = single_file_info("x", 10, 16384, 1);
-    auto good = librats::SHA1::hash_raw(info.data(), info.size());
+    auto good = librats::sha1(info);
 
     auto ok = TorrentInfo::from_info_dict(info, good);
     ASSERT_TRUE(ok.has_value());
@@ -139,7 +139,7 @@ TEST(BtTorrentInfo, FromInfoDictVerifiesHash) {
 
 TEST(BtTorrentInfo, MagnetThenSetMetadata) {
     librats::Bytes info = single_file_info("movie.mkv", 5000, 2048, 3);
-    auto ih = librats::SHA1::hash_raw(info.data(), info.size());
+    auto ih = librats::sha1(info);
 
     auto ti = TorrentInfo::from_magnet("magnet:?xt=urn:btih:" + to_hex(ih) + "&dn=movie.mkv");
     ASSERT_TRUE(ti.has_value());
@@ -158,7 +158,7 @@ TEST(BtTorrentInfo, MagnetThenSetMetadata) {
 TEST(BtTorrentInfo, SetMetadataRejectsWrongBytes) {
     librats::Bytes real  = single_file_info("a", 10, 16384, 1);
     librats::Bytes other = single_file_info("b", 99, 16384, 1);
-    auto ih = librats::SHA1::hash_raw(real.data(), real.size());
+    auto ih = librats::sha1(real);
 
     auto ti = TorrentInfo::from_magnet("magnet:?xt=urn:btih:" + to_hex(ih));
     ASSERT_TRUE(ti.has_value());

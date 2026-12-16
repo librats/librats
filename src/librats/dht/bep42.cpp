@@ -1,27 +1,18 @@
 #include "librats/dht/bep42.h"
 #include "librats/util/network_utils.h"
 
+#include <degitx/core/crc.hpp>
+#include <degitx/sys/random.hpp>
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 namespace librats {
 namespace dht {
 
 namespace {
-
-// CRC-32C (Castagnoli), the polynomial mandated by BEP 42: reflected, init
-// 0xFFFFFFFF, final XOR 0xFFFFFFFF, bytes processed in array order. These exact
-// parameters reproduce the BEP 42 reference test vectors.
-uint32_t crc32c(const uint8_t* data, std::size_t len) {
-    uint32_t crc = 0xFFFFFFFFu;
-    for (std::size_t i = 0; i < len; ++i) {
-        crc ^= data[i];
-        for (int k = 0; k < 8; ++k)
-            crc = (crc & 1u) ? (crc >> 1) ^ 0x82F63B78u : (crc >> 1);
-    }
-    return crc ^ 0xFFFFFFFFu;
-}
 
 // Mask the leading octets of `ip` per BEP 42 (4 for IPv4, 8 for IPv6). Returns the
 // number of octets written to `out`, or 0 for the unspecified address. The address
@@ -50,7 +41,9 @@ bool bep42_prefix(const IpAddress& ip, uint8_t seed, uint8_t prefix[3]) {
     const int num = masked_octets(ip, octets);
     if (num == 0) return false;
     octets[0] |= static_cast<uint8_t>((seed & 0x7) << 5);
-    const uint32_t c = crc32c(octets, static_cast<std::size_t>(num));
+    // CRC-32C (Castagnoli), as BEP 42 mandates: common's crc32c, which follows the
+    // usual convention (reflected, init and final XOR 0xFFFFFFFF) the BEP 42 vectors use.
+    const uint32_t c = degitx::crc32c(std::as_bytes(std::span{octets, static_cast<std::size_t>(num)}));
     prefix[0] = static_cast<uint8_t>((c >> 24) & 0xff);
     prefix[1] = static_cast<uint8_t>((c >> 16) & 0xff);
     prefix[2] = static_cast<uint8_t>((c >> 8) & 0xf8);
@@ -63,19 +56,17 @@ bool is_public_address(const IpAddress& ip) {
     return network_utils::is_public_ip(ip);
 }
 
-bool generate_node_id_from_ip(const IpAddress& ip, NodeId& out, std::mt19937& rng) {
-    std::uniform_int_distribution<int> byte(0, 255);
-    const uint8_t seed = static_cast<uint8_t>(byte(rng));
+bool generate_node_id_from_ip(const IpAddress& ip, NodeId& out) {
+    NodeId id{};
+    degitx::sys::secure_random(std::as_writable_bytes(std::span{id}));
+    const uint8_t seed = id[19];
 
     uint8_t prefix[3];
     if (!bep42_prefix(ip, seed, prefix)) return false;
 
-    NodeId id{};
     id[0] = prefix[0];
     id[1] = prefix[1];
-    id[2] = static_cast<uint8_t>(prefix[2] | (byte(rng) & 0x7));  // low 3 bits random
-    for (std::size_t i = 3; i < 19; ++i) id[i] = static_cast<uint8_t>(byte(rng));
-    id[19] = seed;
+    id[2] = static_cast<uint8_t>(prefix[2] | (id[2] & 0x7));  // low 3 bits random
     out = id;
     return true;
 }

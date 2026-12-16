@@ -520,9 +520,6 @@ private:
     void mark_dirty();
 };
 
-// CRC32 calculation utility function
-uint32_t storage_calculate_crc32(const void* data, size_t length);
-
 // Convert StorageValueType to string
 std::string storage_value_type_to_string(StorageValueType type);
 

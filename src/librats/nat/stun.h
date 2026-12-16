@@ -16,7 +16,6 @@
 #include <cstdint>
 #include <memory>
 #include <chrono>
-#include <random>
 
 namespace librats {
 
@@ -444,27 +443,11 @@ public:
     
 private:
     StunClientConfig config_;
-    std::mt19937 rng_;
 };
 
 // ============================================================================
 // STUN Utility Functions
 // ============================================================================
-
-/**
- * Compute CRC32 for STUN FINGERPRINT attribute
- * Uses CRC-32 as defined in RFC 5389 (ISO 3309)
- */
-uint32_t stun_crc32(const uint8_t* data, size_t length);
-
-/**
- * Compute HMAC-SHA1 for MESSAGE-INTEGRITY attribute
- * @param key The key (typically: MD5(username:realm:password))
- * @param data The message data to authenticate
- * @return 20-byte HMAC-SHA1 result
- */
-std::array<uint8_t, 20> stun_hmac_sha1(const std::vector<uint8_t>& key,
-                                       const std::vector<uint8_t>& data);
 
 /**
  * Compute long-term credential key: MD5(username:realm:password)

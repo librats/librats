@@ -1,4 +1,5 @@
 #include "librats/subsystems/file_transfer.h"
+#include "librats/crypto/digest.h"
 #include "librats/node/node_context.h"
 #include "librats/util/fs.h"
 #include "librats/util/logger.h"
@@ -6,6 +7,7 @@
 #include <algorithm>
 #include <cstring>
 #include <format>
+#include <span>
 #include <vector>
 
 namespace librats {
@@ -309,7 +311,7 @@ void FileTransfer::run_send(const std::shared_ptr<Outgoing>& t) {
             file_size  = t->files[file_index].size;
             source     = t->sources[file_index];
             if (t->hash_file != file_index) {
-                rats_sha256_reset(&t->hash);
+                t->hash.reset();
                 // Resumed: the digest still has to cover the bytes the receiver
                 // already has, which this send is about to skip over. hash_file is
                 // the claim "this context already covers that prefix", so it is
@@ -326,8 +328,7 @@ void FileTransfer::run_send(const std::shared_ptr<Outgoing>& t) {
             // Hashed into a local context and only then handed over: the transfer's
             // mutex is what the reactor thread takes to deliver acks and cancels, and
             // a multi-gigabyte prefix read is not something to hold it across.
-            rats_sha256_context_t seed;
-            rats_sha256_reset(&seed);
+            degitx::crypto::Sha256 seed;
             FileStream hp;
             std::vector<uint8_t> buf(64 * 1024);
             bool ok = hp.open_read(source.c_str());
@@ -343,7 +344,7 @@ void FileTransfer::run_send(const std::shared_ptr<Outgoing>& t) {
                 if (!running_.load()) return;
                 const size_t want = static_cast<size_t>(std::min<uint64_t>(buf.size(), left));
                 if (hp.read(buf.data(), want) != want) { ok = false; break; }
-                rats_sha256_update(&seed, buf.data(), want);
+                seed.update(std::as_bytes(std::span{buf.data(), want}));
                 left -= want;
             }
             if (!ok) {
@@ -359,11 +360,10 @@ void FileTransfer::run_send(const std::shared_ptr<Outgoing>& t) {
 
         // Empty file: no chunks, just the per-file SHA (of the empty input).
         if (file_size == 0) {
-            rats_sha256_context_t e; rats_sha256_reset(&e);
-            uint8_t digest[RATS_SHA256_HASH_SIZE]; rats_sha256_finish(&e, digest);
+            const Sha256Digest digest = sha256(std::span<const uint8_t>{});
             Bytes fe; fe.push_back(OP_FILE_END); put_u64(fe, t->id);
             put_u32(fe, static_cast<uint32_t>(file_index));
-            fe.insert(fe.end(), digest, digest + RATS_SHA256_HASH_SIZE);
+            fe.insert(fe.end(), digest.begin(), digest.end());
             send_to(t->peer, fe);
             fp.close(); open_idx = SIZE_MAX;
             std::lock_guard<std::mutex> lk(t->mtx);
@@ -399,15 +399,15 @@ void FileTransfer::run_send(const std::shared_ptr<Outgoing>& t) {
         send_to(t->peer, m);
 
         bool file_done = false;
-        uint8_t digest[RATS_SHA256_HASH_SIZE];
+        Sha256Digest digest{};
         {
             std::lock_guard<std::mutex> lk(t->mtx);
-            rats_sha256_update(&t->hash, m.data() + kChunkHeader, want);
+            t->hash.update(std::as_bytes(std::span{m.data() + kChunkHeader, want}));
             t->cur_offset += want;
             t->bytes_done += want;
             t->last_activity = std::chrono::steady_clock::now();
             if (t->cur_offset >= file_size) {
-                rats_sha256_finish(&t->hash, digest);
+                digest = to_uint8(t->hash.finish());
                 t->cur_file++; t->cur_offset = 0; t->files_done++;
                 file_done = true;
             }
@@ -417,7 +417,7 @@ void FileTransfer::run_send(const std::shared_ptr<Outgoing>& t) {
         if (file_done) {
             Bytes e; e.push_back(OP_FILE_END); put_u64(e, t->id);
             put_u32(e, static_cast<uint32_t>(file_index));
-            e.insert(e.end(), digest, digest + RATS_SHA256_HASH_SIZE);
+            e.insert(e.end(), digest.begin(), digest.end());
             send_to(t->peer, e);
         }
         emit_progress(t);
@@ -633,7 +633,7 @@ void FileTransfer::drain_writes(const std::shared_ptr<Incoming>& t) {
 // prefix already on disk before the first new chunk is hashed.
 bool FileTransfer::begin_hash(const std::shared_ptr<Incoming>& t, uint32_t fidx,
                               const std::string& path, uint64_t prefix) {
-    rats_sha256_reset(&t->hash);
+    t->hash.reset();
     t->hashing_file = static_cast<int>(fidx);
     if (prefix == 0) return true;
 
@@ -644,7 +644,7 @@ bool FileTransfer::begin_hash(const std::shared_ptr<Incoming>& t, uint32_t fidx,
     while (left > 0) {
         const size_t want = static_cast<size_t>(std::min<uint64_t>(buf.size(), left));
         if (in.read(buf.data(), want) != want) return false;
-        rats_sha256_update(&t->hash, buf.data(), want);
+        t->hash.update(std::as_bytes(std::span{buf.data(), want}));
         left -= want;
         // Same reason as on the send side: this is work, and the maintenance thread
         // would otherwise read the whole read as a dead link.
@@ -698,7 +698,7 @@ void FileTransfer::process_data(const std::shared_ptr<Incoming>& t, WriteJob& jo
         finish_incoming(t, false, "failed to write chunk to disk");
         return;
     }
-    rats_sha256_update(&t->hash, job.data.data(), job.data.size());
+    t->hash.update(std::as_bytes(std::span{job.data}));
 
     const uint64_t ack_interval =
         std::min<uint64_t>(config_.progress_interval, std::max<uint32_t>(1, config_.window_bytes / 2));
@@ -745,10 +745,9 @@ void FileTransfer::process_file_end(const std::shared_ptr<Incoming>& t, WriteJob
         finish_incoming(t, false, "cannot read the partial file");
         return;
     }
-    uint8_t local[RATS_SHA256_HASH_SIZE];
-    rats_sha256_finish(&t->hash, local);
+    const Sha256Digest local = to_uint8(t->hash.finish());
     t->hashing_file = -1;
-    if (config_.verify_integrity && std::memcmp(local, job.sha, RATS_SHA256_HASH_SIZE) != 0) {
+    if (config_.verify_integrity && std::memcmp(local.data(), job.sha, local.size()) != 0) {
         LOG_ERROR("filexfer", "SHA-256 mismatch for " << rel << " on transfer " << t->id);
         // Whatever is on disk is provably not this file, so a resumable partial is
         // dropped here rather than kept: continuing from bytes that already failed
@@ -915,7 +914,7 @@ void FileTransfer::on_message(const Peer& peer, ByteView payload) {
         case OP_FILE_END: {
             const uint64_t id   = r.u64();
             const uint32_t fidx = r.u32();
-            ByteView sha = r.bytes(RATS_SHA256_HASH_SIZE);
+            ByteView sha = r.bytes(degitx::crypto::Sha256::kDigestSize);
             if (!r.ok) return;
             handle_file_end(from, id, fidx, sha.data());
             return;
@@ -1075,7 +1074,7 @@ void FileTransfer::handle_file_end(const PeerId& from, uint64_t id, uint32_t fid
             } else {
                 WriteJob job;
                 job.fidx = fidx; job.is_file_end = true;
-                std::memcpy(job.sha, sha, RATS_SHA256_HASH_SIZE);
+                std::memcpy(job.sha, sha, sizeof(job.sha));
                 t->wq.push(std::move(job));
                 t->recv_file++;               // subsequent chunks belong to the next file
                 if (!t->scheduled) { t->scheduled = true; need_schedule = true; }

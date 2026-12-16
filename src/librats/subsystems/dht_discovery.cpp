@@ -4,7 +4,7 @@
 #include "librats/node/dial_service.h"
 #include "librats/node/reflexive_probe.h"
 #include "librats/nat/stun.h"
-#include "librats/crypto/sha1.h"
+#include "librats/crypto/digest.h"
 #include "librats/util/fs.h"
 #include "librats/util/network_utils.h"
 #include "librats/util/logger.h"
@@ -14,13 +14,6 @@
 namespace librats {
 
 namespace {
-int hex_val(char c) {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return 0;
-}
-
 // A couple of well-known public STUN servers, tried in order. Kept short so a
 // total-outage startup costs at most a few timeouts before we fall back to voting.
 std::vector<HostEndpoint> default_stun_servers() {
@@ -41,11 +34,7 @@ std::string bind_for(const std::string& cfg, bool want_v6) {
 } // namespace
 
 InfoHash DhtDiscovery::hash_for_key(const std::string& key) {
-    const std::string hex = SHA1::hash(key);  // 40 hex chars
-    InfoHash hash{};
-    for (size_t i = 0; i < hash.size() && (2 * i + 1) < hex.size(); ++i)
-        hash[i] = static_cast<uint8_t>((hex_val(hex[2 * i]) << 4) | hex_val(hex[2 * i + 1]));
-    return hash;
+    return sha1(key);
 }
 
 // ── Redials ─────────────────────────────────────────────────────────────────

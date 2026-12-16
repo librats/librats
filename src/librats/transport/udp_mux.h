@@ -121,6 +121,8 @@
 #include "librats/transport/transport.h"
 #include "librats/transport/udp_connection.h"
 
+#include <degitx/core/random.hpp>
+
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -129,7 +131,6 @@
 #include <functional>
 #include <memory>
 #include <optional>
-#include <random>
 #include <unordered_map>
 #include <vector>
 
@@ -455,7 +456,7 @@ private:
     Secret                reset_key_{};
 
     ForeignHandler    foreign_;
-    std::mt19937_64   rng_;
+    degitx::Xoshiro256PlusPlus rng_;  ///< stateless resets' filler (not secret)
     Clock::time_point reply_window_started_{};
     int               replies_in_window_ = 0;
 };

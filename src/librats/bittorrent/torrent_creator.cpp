@@ -2,7 +2,7 @@
 
 #include "librats/bittorrent/bencode.h"
 #include "librats/bittorrent/file_storage.h"
-#include "librats/crypto/sha1.h"
+#include "librats/crypto/digest.h"
 #include "librats/util/fs.h"
 
 #include <ctime>
@@ -81,7 +81,7 @@ std::optional<TorrentInfo> TorrentCreator::create_from_path(const std::string& p
                 return fail("failed to read source file");
             buf.insert(buf.end(), chunk.begin(), chunk.end());
         }
-        auto h = SHA1::hash_raw(buf.data(), buf.size());
+        const Sha1Digest h = sha1(buf);
         pieces.append(reinterpret_cast<const char*>(h.data()), 20);
         if (on_progress) on_progress(p + 1, total_pieces);
     }

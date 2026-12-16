@@ -3,6 +3,9 @@
 #include "librats/core/result.h"
 #include "librats/core/socket.h"
 #include "librats/core/wakeup_pipe.h"
+
+#include <degitx/core/random.hpp>
+
 #include <string>
 #include <vector>
 #include <memory>
@@ -14,7 +17,6 @@
 #include <map>
 #include <cstdint>
 #include <condition_variable>
-#include <random>
 
 namespace librats {
 
@@ -195,7 +197,7 @@ private:
     std::chrono::seconds query_interval_;
     
     // Random number generator for response delays
-    mutable std::mt19937 rng_;
+    mutable degitx::Xoshiro256PlusPlus rng_;  ///< response jitter
     
     // Socket operations
     Status create_multicast_socket();

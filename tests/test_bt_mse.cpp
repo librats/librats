@@ -1,7 +1,7 @@
 #include <gtest/gtest.h>
 
 #include "librats/bittorrent/mse.h"
-#include "librats/crypto/sha1.h"
+#include "librats/crypto/digest.h"
 
 #include <algorithm>
 #include <cstring>
@@ -166,11 +166,10 @@ TEST(BtMse, SkeyMatchesOnlyTheRightTorrent) {
     std::array<std::uint8_t, 20> req3{};
     for (std::size_t i = 0; i < req3.size(); ++i) req3[i] = std::uint8_t(0xA5 ^ i);
 
-    librats::SHA1 h;
-    const char tag[] = "req2";
-    h.update(reinterpret_cast<const std::uint8_t*>(tag), 4);
-    h.update(ih.data(), ih.size());
-    const auto req2 = h.finalize_bytes();
+    degitx::crypto::Sha1 h;
+    h.update(std::string_view{"req2"});
+    h.update(std::as_bytes(std::span{ih}));
+    const auto req2 = librats::to_uint8(h.finish());
 
     std::array<std::uint8_t, 20> obfuscated{};
     for (std::size_t i = 0; i < obfuscated.size(); ++i)

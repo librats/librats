@@ -2,8 +2,8 @@
 //
 // The FileTransfer subsystem implements a push model: the sender offers a file,
 // the receiver accepts (choosing a destination), the sender streams it, and the
-// receiver verifies a per-chunk CRC32 and a whole-file SHA-256 before moving it
-// into place.
+// receiver checks the whole file's SHA-256 before moving it into place (each
+// chunk is already authenticated by the encrypted session).
 //
 // Receiver (auto-accepts any offer into ./received):
 //   04_file_transfer <listen_port>

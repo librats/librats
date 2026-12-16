@@ -171,6 +171,14 @@ TEST(DhtDiscoveryTest, HashIsDeterministicPerKey) {
     EXPECT_NE(DhtDiscovery::hash_for_key("app-a"), DhtDiscovery::hash_for_key("app-b"));
 }
 
+// Every node announces and looks up SHA-1 of the key, so the value is what lets nodes of
+// different versions find each other. Computed with Python's hashlib.
+TEST(DhtDiscoveryTest, HashIsTheSha1OfTheKey) {
+    const InfoHash expected = {0xae, 0xd8, 0x01, 0x0b, 0x02, 0x4f, 0xd0, 0x6b, 0x28, 0xa6,
+                               0xca, 0xc0, 0x3e, 0x59, 0xb7, 0x86, 0xdc, 0x30, 0xde, 0xfa};
+    EXPECT_EQ(DhtDiscovery::hash_for_key("librats"), expected);
+}
+
 // A peer found is dialed at once, then again as found again — no oftener than
 // every in its first stretch, and after it no oftener than slow.
 TEST(DhtDiscoveryTest, RedialsWhatItFindsForAWhile) {

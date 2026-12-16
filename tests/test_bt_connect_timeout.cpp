@@ -4,7 +4,7 @@
 #include "librats/bittorrent/torrent_info.h"
 #include "librats/bittorrent/types.h"
 #include "librats/bittorrent/bencode.h"
-#include "librats/crypto/sha1.h"
+#include "librats/crypto/digest.h"
 #include "librats/core/socket.h"
 
 #include <cstring>
@@ -38,7 +38,7 @@ Bytes build_info(std::uint32_t plen, std::uint32_t pieces) {
     std::string hashes;
     for (std::uint32_t p = 0; p < pieces; ++p) {
         const std::uint8_t seed = std::uint8_t(p);
-        auto h = librats::SHA1::hash_raw(&seed, 1);
+        auto h = librats::sha1(std::span{&seed, 1});
         hashes.append(reinterpret_cast<const char*>(h.data()), 20);
     }
     BencodeValue info = BencodeValue::create_dict();

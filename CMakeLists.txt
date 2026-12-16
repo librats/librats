@@ -456,11 +456,8 @@ set(LIBRARY_SOURCES
     src/librats/mdns/log.h
     src/librats/mdns/mdns.cpp
 
-# crypto/ — hashes, ciphers, KDFs
-    src/librats/crypto/sha1.h
-    src/librats/crypto/sha1.cpp
-    src/librats/crypto/crc32.h
-    src/librats/crypto/crc32.cpp
+# crypto/ — ciphers and curve (hashes, HMAC, HKDF and CRC come from degitx common)
+    src/librats/crypto/digest.h
     src/librats/crypto/curve25519.c
     src/librats/crypto/curve25519.h
     src/librats/crypto/chacha.c
@@ -469,12 +466,6 @@ set(LIBRARY_SOURCES
     src/librats/crypto/poly1305.h
     src/librats/crypto/chachapoly.c
     src/librats/crypto/chachapoly.h
-    src/librats/crypto/sha256.c
-    src/librats/crypto/sha256.h
-    src/librats/crypto/sha512.c
-    src/librats/crypto/sha512.h
-    src/librats/crypto/hkdf.c
-    src/librats/crypto/hkdf.h
     src/librats/crypto/blake2s.c
     src/librats/crypto/blake2s.h
     src/librats/crypto/blake2b.c
@@ -626,7 +617,7 @@ target_link_libraries(rats PUBLIC Threads::Threads)
 # no more of common than it needs; the installed ratsConfig.cmake asks for the same
 # list. PUBLIC for the static library, whose consumers link common themselves;
 # PRIVATE for the shared one, which contains its copy.
-set(RATS_DEGITX_COMPONENTS core)
+set(RATS_DEGITX_COMPONENTS core crypto sys)
 list(TRANSFORM RATS_DEGITX_COMPONENTS PREPEND "degitx::" OUTPUT_VARIABLE _rats_degitx_targets)
 if(RATS_SHARED_LIBRARY)
     target_link_libraries(rats PRIVATE ${_rats_degitx_targets})
@@ -822,7 +813,6 @@ if(RATS_BUILD_TESTS)
         tests/test_socket.cpp
         tests/test_ip_address.cpp
         tests/test_bencode.cpp
-        tests/test_sha1.cpp
         tests/test_network_utils.cpp
         tests/test_http.cpp
         tests/test_dht.cpp
@@ -846,7 +836,6 @@ if(RATS_BUILD_TESTS)
 # Noise Protocol Crypto tests
         tests/test_crypto_curve25519.cpp
         tests/test_crypto_chacha_poly.cpp
-        tests/test_crypto_sha2.cpp
         tests/test_crypto_blake2.cpp
         tests/test_noise.cpp
 # NAT traversal tests (STUN)
@@ -942,7 +931,6 @@ if(RATS_BUILD_TESTS)
     # Add Storage tests if RATS_STORAGE is enabled
     if(RATS_STORAGE)
         list(APPEND TEST_SOURCES 
-            tests/test_crc32.cpp
             tests/test_storage.cpp
         )
     endif()

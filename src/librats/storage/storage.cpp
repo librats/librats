@@ -1,11 +1,14 @@
 #include "librats/storage/storage.h"
 #include "librats/node/node_context.h"
-#include "librats/crypto/crc32.h"
 #include "librats/util/fs.h"
 #include "librats/util/logger.h"
+
+#include <degitx/core/crc.hpp>
+
 #include <algorithm>
 #include <cerrno>
 #include <format>
+#include <span>
 #include <cstring>
 #include <cstdlib>
 #include <cstdio>
@@ -40,7 +43,7 @@ uint32_t read_u32(const uint8_t* p) {
 //=============================================================================
 
 void StorageEntry::calculate_checksum() {
-    // Calculate CRC32 over key + type + data + timestamp + peer_id
+    // CRC-32 (zlib's) over key + type + data + timestamp + peer_id + deleted flag
     std::vector<uint8_t> buffer;
 
     // Add key
@@ -63,7 +66,7 @@ void StorageEntry::calculate_checksum() {
     // Add deleted flag
     buffer.push_back(deleted ? 1 : 0);
 
-    checksum = storage_calculate_crc32(buffer.data(), buffer.size());
+    checksum = degitx::crc32(std::as_bytes(std::span{buffer}));
 }
 
 bool StorageEntry::verify_checksum() const {

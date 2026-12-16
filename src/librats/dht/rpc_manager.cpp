@@ -2,6 +2,8 @@
 #include "librats/dht/krpc.h"
 #include "librats/dht/log.h"
 
+#include <degitx/sys/random.hpp>
+
 #include <vector>
 
 namespace librats {
@@ -29,14 +31,16 @@ uint16_t RpcManager::next_txn() {
     // Random, unpredictable transaction ids. A counter is trivially predictable, so an off-path
     // attacker could forge replies to our queries; with a random id it must guess a
     // 16-bit value *and* spoof the exact endpoint we queried (handle_response checks
-    // both). pending_ is keyed by txn, so re-draw on the rare collision with an id
-    // still in flight — 65536 ids vastly exceed what we ever have outstanding.
-    std::uniform_int_distribution<uint32_t> draw(0, 0xffff);
+    // both). The ids come from the OS: a seeded generator's state could be recovered
+    // from the ids a node we query sees. pending_ is keyed by txn, so re-draw on the
+    // rare collision with an id still in flight — 65536 ids vastly exceed what we ever
+    // have outstanding.
+    const auto draw = [] { return static_cast<uint16_t>(degitx::sys::secure_random_u64()); };
     for (int i = 0; i < 65536; ++i) {
-        const uint16_t t = static_cast<uint16_t>(draw(rng_));
+        const uint16_t t = draw();
         if (pending_.find(t) == pending_.end()) return t;
     }
-    return static_cast<uint16_t>(draw(rng_));  // table full — unreachable in practice
+    return draw();  // table full — unreachable in practice
 }
 
 bool RpcManager::invoke(KrpcMessage& msg, const Address& to, const ObserverPtr& obs, TimePoint now) {

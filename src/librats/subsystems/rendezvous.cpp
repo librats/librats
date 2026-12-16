@@ -1,6 +1,6 @@
 #include "librats/subsystems/rendezvous.h"
 
-#include "librats/crypto/sha256.h"
+#include "librats/crypto/digest.h"
 #include "librats/node/dial_service.h"
 #include "librats/node/node_context.h"
 #include "librats/peer/peer.h"
@@ -116,9 +116,7 @@ std::optional<Address> resolve(const HostEndpoint& at) {
 } // namespace
 
 Rendezvous::Key Rendezvous::key_of(const std::string& key) {
-    Key out{};
-    rats_sha256_hash(out.data(), key.data(), key.size());
-    return out;
+    return sha256(key);
 }
 
 std::vector<Address> Rendezvous::choose(const Key& key, const std::vector<Address>& candidates,
@@ -136,10 +134,9 @@ std::vector<Address> Rendezvous::choose(const Key& key, const std::vector<Addres
         Bytes input(key.begin(), key.end());
         const ByteView ip = at.ip.bytes();
         input.insert(input.end(), ip.begin(), ip.end());
-        uint8_t hash[32];
-        rats_sha256_hash(hash, input.data(), input.size());
+        const Sha256Digest hash = sha256(input);
         uint64_t rank = 0;
-        for (int i = 0; i < 8; ++i) rank = (rank << 8) | hash[i];
+        for (size_t i = 0; i < 8; ++i) rank = (rank << 8) | hash[i];
         ranked.push_back({rank, at});
     }
     std::sort(ranked.begin(), ranked.end(),

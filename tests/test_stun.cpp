@@ -341,37 +341,35 @@ TEST_F(StunTest, ChannelNumberAttribute) {
 }
 
 // ============================================================================
-// CRC32 Tests
+// MESSAGE-INTEGRITY and FINGERPRINT
 // ============================================================================
 
-TEST_F(StunTest, CRC32Calculation) {
-    // Test vector: "123456789" should produce 0xCBF43926
-    const uint8_t test_data[] = "123456789";
-    uint32_t crc = stun_crc32(test_data, 9);
-    EXPECT_EQ(crc, 0xCBF43926);
-    
-    // Empty data
-    uint32_t empty_crc = stun_crc32(nullptr, 0);
-    EXPECT_EQ(empty_crc, 0x00000000);
-}
+// The expected bytes were computed independently (Python hmac/zlib) from RFC 5389 §15.4/§15.5:
+// the HMAC-SHA1 covers the header with the length already counting MESSAGE-INTEGRITY, the
+// CRC-32 the header with the length counting FINGERPRINT, XORed with 0x5354554e. Transaction
+// id, address and password are RFC 5769 §2.2's.
+TEST_F(StunTest, IntegrityAndFingerprintMatchTheRfc) {
+    StunMessage msg;
+    msg.type = StunMessageType::BindingSuccessResponse;
+    const uint8_t tid[] = {0xb7, 0xe7, 0xa7, 0x01, 0xbc, 0x34, 0xd6, 0x86, 0xfa, 0x87, 0xdf, 0xae};
+    std::copy(std::begin(tid), std::end(tid), msg.transaction_id.begin());
+    const std::string software = "test vector ";
+    msg.add_attribute(StunAttributeType::Software, std::vector<uint8_t>(software.begin(), software.end()));
+    msg.add_attribute(StunAttributeType::XorMappedAddress,
+                      {0x00, 0x01, 0xa1, 0x47, 0xe1, 0x12, 0xa6, 0x43});
 
-// ============================================================================
-// HMAC-SHA1 Tests
-// ============================================================================
+    const std::vector<uint8_t> wire = msg.serialize_with_integrity("VOkJxbRl1RmTxUk/WvJxBt");
 
-TEST_F(StunTest, HmacSha1Calculation) {
-    // Test vector from RFC 2202
-    std::vector<uint8_t> key(20, 0x0b);
-    std::string data_str = "Hi There";
-    std::vector<uint8_t> data(data_str.begin(), data_str.end());
-    
-    auto hmac = stun_hmac_sha1(key, data);
-    
-    // Expected: 0xb617318655057264e28bc0b6fb378c8ef146be00
-    EXPECT_EQ(hmac.size(), 20u);
-    EXPECT_EQ(hmac[0], 0xb6);
-    EXPECT_EQ(hmac[1], 0x17);
-    EXPECT_EQ(hmac[2], 0x31);
+    static const char digits[] = "0123456789abcdef";
+    std::string hex;
+    for (uint8_t b : wire) {
+        hex += digits[b >> 4];
+        hex += digits[b & 0x0f];
+    }
+    EXPECT_EQ(hex,
+              "0101003c2112a442b7e7a701bc34d686fa87dfae8022000c7465737420766563746f7220"
+              "002000080001a147e112a64300080014ec923cd9093723ca00c930a81f6db3ce7ad14d01"
+              "802800040c3abeb7");
 }
 
 // ============================================================================

@@ -10,11 +10,14 @@
  * routing table and lookup hot paths can be inlined.
  */
 
+#include <degitx/core/encoding.hpp>
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <span>
 #include <string>
 
 #if defined(_MSC_VER)
@@ -121,13 +124,7 @@ inline uint32_t bits_at(const NodeId& id, int start, int n) noexcept {
 
 // Lowercase 40-char hex. to_hex / from_hex are exact inverses for valid input.
 inline std::string to_hex(const NodeId& id) {
-    static constexpr char kDigits[] = "0123456789abcdef";
-    std::string out(kIdSize * 2, '0');
-    for (std::size_t i = 0; i < kIdSize; ++i) {
-        out[i * 2]     = kDigits[id[i] >> 4];
-        out[i * 2 + 1] = kDigits[id[i] & 0x0f];
-    }
-    return out;
+    return degitx::hex_encode(std::as_bytes(std::span{id}));
 }
 
 // Parse 40 hex chars. Returns a zero-filled id if the input isn't exactly 40 valid
@@ -135,18 +132,7 @@ inline std::string to_hex(const NodeId& id) {
 inline NodeId from_hex(const std::string& hex) {
     NodeId id{};
     if (hex.size() != kIdSize * 2) return id;
-    const auto nibble = [](char c) -> int {
-        if (c >= '0' && c <= '9') return c - '0';
-        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-        return -1;
-    };
-    for (std::size_t i = 0; i < kIdSize; ++i) {
-        const int hi = nibble(hex[i * 2]);
-        const int lo = nibble(hex[i * 2 + 1]);
-        if (hi < 0 || lo < 0) return NodeId{};
-        id[i] = static_cast<uint8_t>((hi << 4) | lo);
-    }
+    if (!degitx::hex_decode_to(hex, std::as_writable_bytes(std::span{id}))) return NodeId{};
     return id;
 }
 

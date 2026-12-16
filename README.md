@@ -66,7 +66,7 @@ Projects and companies building on librats:
 - **Streaming transfers**: files streamed in order over the reliable peer connection — bounded memory regardless of file size
 - **Directory transfer**: whole directory trees sent recursively as one transfer
 - **Backpressure**: windowed flow control keeps the sender from outrunning the receiver
-- **Integrity**: per-chunk CRC32 plus a whole-file SHA-256 verified before delivery
+- **Integrity**: a whole-file SHA-256 verified before delivery (each chunk is already authenticated by the encrypted session)
 - **Atomic delivery**: data lands in a temp file and is renamed to its destination only after verification
 - **Transfer control**: pause, resume, and cancel from either side, with real-time progress callbacks
 - **Offer/Accept model**: incoming transfers are offered to the application, which accepts (with a destination) or rejects
@@ -1116,7 +1116,7 @@ The [`examples/`](examples/) directory holds small, focused programs — one cap
 | `chat` | A bare `Node`: encrypted transport + raw channel messaging, manual dialing |
 | `pubsub` | The `PubSub` (GossipSub) subsystem — a topic mesh that relays across hops |
 | `typed_messaging` | `MessageJson` typed JSON messages, keyed by the authenticated sender |
-| `file_transfer` | `FileTransfer` — streaming a file with CRC32 / SHA-256 integrity + progress |
+| `file_transfer` | `FileTransfer` — streaming a file with a SHA-256 integrity check + progress |
 | `dht_discovery` | `DhtDiscovery` — automatic peer discovery over the Kademlia DHT |
 | `backpressure` | Streaming flat out without being dropped: `send()`'s return value, `on_peer_writable`, and what ignoring them costs |
 | `full_chat` | "Batteries-included" chat: DHT + mDNS + PEX discovery, the full NAT ladder (port mapping → hole punching → relay), reconnection, ping and pub/sub — peers find each other with no addresses typed in, from behind a router |

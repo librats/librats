@@ -102,6 +102,20 @@ TEST_F(StorageTest, EntryChecksumVerification) {
     EXPECT_FALSE(entry.verify_checksum());
 }
 
+// The checksum is stored in the data file and sent with every synced entry, so its value is a
+// format: CRC-32 (zlib's) over key, type, data, big-endian timestamp, origin peer and the deleted
+// flag. The expected value was computed independently with Python's zlib.crc32.
+TEST_F(StorageTest, EntryChecksumIsTheFormatsCrc32) {
+    StorageEntry entry;
+    entry.key = "checksum_test";
+    entry.type = StorageValueType::INT64;
+    entry.data = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x2A};
+    entry.timestamp_ms = 1000000;
+    entry.origin_peer_id = "peer_abc";
+    entry.calculate_checksum();
+    EXPECT_EQ(entry.checksum, 0x5afd6264U);
+}
+
 TEST_F(StorageTest, EntryLWWComparison) {
     StorageEntry older;
     older.key = "test";

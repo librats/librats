@@ -6,11 +6,20 @@
  */
 
 #include "librats/nat/stun.h"
+#include "librats/crypto/digest.h"
 #include "librats/util/logger.h"
 #include "librats/util/network_utils.h"
+
+#include <degitx/core/crc.hpp>
+#include <degitx/crypto/hmac.hpp>
+#include <degitx/crypto/sha1.hpp>
+#include <degitx/sys/random.hpp>
+
 #include <cstring>
 #include <algorithm>
+#include <bit>
 #include <chrono>
+#include <span>
 
 #ifdef _WIN32
 #include <winsock2.h>
@@ -30,243 +39,6 @@ namespace librats {
 #define LOG_STUN_INFO(msg) LOG_INFO("stun", msg)
 #define LOG_STUN_WARN(msg) LOG_WARN("stun", msg)
 #define LOG_STUN_ERROR(msg) LOG_ERROR("stun", msg)
-
-// ============================================================================
-// CRC32 Table (ISO 3309 / ITU-T V.42)
-// ============================================================================
-
-static const uint32_t crc32_table[256] = {
-    0x00000000, 0x77073096, 0xee0e612c, 0x990951ba, 0x076dc419, 0x706af48f,
-    0xe963a535, 0x9e6495a3, 0x0edb8832, 0x79dcb8a4, 0xe0d5e91e, 0x97d2d988,
-    0x09b64c2b, 0x7eb17cbd, 0xe7b82d07, 0x90bf1d91, 0x1db71064, 0x6ab020f2,
-    0xf3b97148, 0x84be41de, 0x1adad47d, 0x6ddde4eb, 0xf4d4b551, 0x83d385c7,
-    0x136c9856, 0x646ba8c0, 0xfd62f97a, 0x8a65c9ec, 0x14015c4f, 0x63066cd9,
-    0xfa0f3d63, 0x8d080df5, 0x3b6e20c8, 0x4c69105e, 0xd56041e4, 0xa2677172,
-    0x3c03e4d1, 0x4b04d447, 0xd20d85fd, 0xa50ab56b, 0x35b5a8fa, 0x42b2986c,
-    0xdbbbc9d6, 0xacbcf940, 0x32d86ce3, 0x45df5c75, 0xdcd60dcf, 0xabd13d59,
-    0x26d930ac, 0x51de003a, 0xc8d75180, 0xbfd06116, 0x21b4f4b5, 0x56b3c423,
-    0xcfba9599, 0xb8bda50f, 0x2802b89e, 0x5f058808, 0xc60cd9b2, 0xb10be924,
-    0x2f6f7c87, 0x58684c11, 0xc1611dab, 0xb6662d3d, 0x76dc4190, 0x01db7106,
-    0x98d220bc, 0xefd5102a, 0x71b18589, 0x06b6b51f, 0x9fbfe4a5, 0xe8b8d433,
-    0x7807c9a2, 0x0f00f934, 0x9609a88e, 0xe10e9818, 0x7f6a0dbb, 0x086d3d2d,
-    0x91646c97, 0xe6635c01, 0x6b6b51f4, 0x1c6c6162, 0x856530d8, 0xf262004e,
-    0x6c0695ed, 0x1b01a57b, 0x8208f4c1, 0xf50fc457, 0x65b0d9c6, 0x12b7e950,
-    0x8bbeb8ea, 0xfcb9887c, 0x62dd1ddf, 0x15da2d49, 0x8cd37cf3, 0xfbd44c65,
-    0x4db26158, 0x3ab551ce, 0xa3bc0074, 0xd4bb30e2, 0x4adfa541, 0x3dd895d7,
-    0xa4d1c46d, 0xd3d6f4fb, 0x4369e96a, 0x346ed9fc, 0xad678846, 0xda60b8d0,
-    0x44042d73, 0x33031de5, 0xaa0a4c5f, 0xdd0d7cc9, 0x5005713c, 0x270241aa,
-    0xbe0b1010, 0xc90c2086, 0x5768b525, 0x206f85b3, 0xb966d409, 0xce61e49f,
-    0x5edef90e, 0x29d9c998, 0xb0d09822, 0xc7d7a8b4, 0x59b33d17, 0x2eb40d81,
-    0xb7bd5c3b, 0xc0ba6cad, 0xedb88320, 0x9abfb3b6, 0x03b6e20c, 0x74b1d29a,
-    0xead54739, 0x9dd277af, 0x04db2615, 0x73dc1683, 0xe3630b12, 0x94643b84,
-    0x0d6d6a3e, 0x7a6a5aa8, 0xe40ecf0b, 0x9309ff9d, 0x0a00ae27, 0x7d079eb1,
-    0xf00f9344, 0x8708a3d2, 0x1e01f268, 0x6906c2fe, 0xf762575d, 0x806567cb,
-    0x196c3671, 0x6e6b06e7, 0xfed41b76, 0x89d32be0, 0x10da7a5a, 0x67dd4acc,
-    0xf9b9df6f, 0x8ebeeff9, 0x17b7be43, 0x60b08ed5, 0xd6d6a3e8, 0xa1d1937e,
-    0x38d8c2c4, 0x4fdff252, 0xd1bb67f1, 0xa6bc5767, 0x3fb506dd, 0x48b2364b,
-    0xd80d2bda, 0xaf0a1b4c, 0x36034af6, 0x41047a60, 0xdf60efc3, 0xa867df55,
-    0x316e8eef, 0x4669be79, 0xcb61b38c, 0xbc66831a, 0x256fd2a0, 0x5268e236,
-    0xcc0c7795, 0xbb0b4703, 0x220216b9, 0x5505262f, 0xc5ba3bbe, 0xb2bd0b28,
-    0x2bb45a92, 0x5cb36a04, 0xc2d7ffa7, 0xb5d0cf31, 0x2cd99e8b, 0x5bdeae1d,
-    0x9b64c2b0, 0xec63f226, 0x756aa39c, 0x026d930a, 0x9c0906a9, 0xeb0e363f,
-    0x72076785, 0x05005713, 0x95bf4a82, 0xe2b87a14, 0x7bb12bae, 0x0cb61b38,
-    0x92d28e9b, 0xe5d5be0d, 0x7cdcefb7, 0x0bdbdf21, 0x86d3d2d4, 0xf1d4e242,
-    0x68ddb3f8, 0x1fda836e, 0x81be16cd, 0xf6b9265b, 0x6fb077e1, 0x18b74777,
-    0x88085ae6, 0xff0f6a70, 0x66063bca, 0x11010b5c, 0x8f659eff, 0xf862ae69,
-    0x616bffd3, 0x166ccf45, 0xa00ae278, 0xd70dd2ee, 0x4e048354, 0x3903b3c2,
-    0xa7672661, 0xd06016f7, 0x4969474d, 0x3e6e77db, 0xaed16a4a, 0xd9d65adc,
-    0x40df0b66, 0x37d83bf0, 0xa9bcae53, 0xdebb9ec5, 0x47b2cf7f, 0x30b5ffe9,
-    0xbdbdf21c, 0xcabac28a, 0x53b39330, 0x24b4a3a6, 0xbad03605, 0xcdd706b3,
-    0x54de5729, 0x23d967bf, 0xb3667a2e, 0xc4614ab8, 0x5d681b02, 0x2a6f2b94,
-    0xb40bbe37, 0xc30c8ea1, 0x5a05df1b, 0x2d02ef8d
-};
-
-uint32_t stun_crc32(const uint8_t* data, size_t length) {
-    uint32_t crc = 0xFFFFFFFF;
-    for (size_t i = 0; i < length; i++) {
-        crc = crc32_table[(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
-    }
-    return crc ^ 0xFFFFFFFF;
-}
-
-// ============================================================================
-// HMAC-SHA1 Implementation (simplified for STUN)
-// ============================================================================
-
-// SHA1 implementation for HMAC
-namespace {
-
-struct SHA1Context {
-    uint32_t state[5];
-    uint64_t count;
-    uint8_t buffer[64];
-};
-
-void sha1_init(SHA1Context* ctx) {
-    ctx->state[0] = 0x67452301;
-    ctx->state[1] = 0xEFCDAB89;
-    ctx->state[2] = 0x98BADCFE;
-    ctx->state[3] = 0x10325476;
-    ctx->state[4] = 0xC3D2E1F0;
-    ctx->count = 0;
-}
-
-inline uint32_t rol32(uint32_t x, int n) {
-    return (x << n) | (x >> (32 - n));
-}
-
-void sha1_transform(uint32_t state[5], const uint8_t buffer[64]) {
-    uint32_t a, b, c, d, e;
-    uint32_t w[80];
-    
-    // Convert buffer to 32-bit words
-    for (int i = 0; i < 16; i++) {
-        w[i] = (static_cast<uint32_t>(buffer[i * 4]) << 24) |
-               (static_cast<uint32_t>(buffer[i * 4 + 1]) << 16) |
-               (static_cast<uint32_t>(buffer[i * 4 + 2]) << 8) |
-               (static_cast<uint32_t>(buffer[i * 4 + 3]));
-    }
-    
-    // Extend to 80 words
-    for (int i = 16; i < 80; i++) {
-        w[i] = rol32(w[i-3] ^ w[i-8] ^ w[i-14] ^ w[i-16], 1);
-    }
-    
-    a = state[0];
-    b = state[1];
-    c = state[2];
-    d = state[3];
-    e = state[4];
-    
-    for (int i = 0; i < 80; i++) {
-        uint32_t f, k;
-        if (i < 20) {
-            f = (b & c) | ((~b) & d);
-            k = 0x5A827999;
-        } else if (i < 40) {
-            f = b ^ c ^ d;
-            k = 0x6ED9EBA1;
-        } else if (i < 60) {
-            f = (b & c) | (b & d) | (c & d);
-            k = 0x8F1BBCDC;
-        } else {
-            f = b ^ c ^ d;
-            k = 0xCA62C1D6;
-        }
-        
-        uint32_t temp = rol32(a, 5) + f + e + k + w[i];
-        e = d;
-        d = c;
-        c = rol32(b, 30);
-        b = a;
-        a = temp;
-    }
-    
-    state[0] += a;
-    state[1] += b;
-    state[2] += c;
-    state[3] += d;
-    state[4] += e;
-}
-
-void sha1_update(SHA1Context* ctx, const uint8_t* data, size_t len) {
-    size_t i = 0;
-    size_t index = ctx->count % 64;
-    ctx->count += len;
-    
-    if (index) {
-        size_t left = 64 - index;
-        if (len < left) {
-            memcpy(&ctx->buffer[index], data, len);
-            return;
-        }
-        memcpy(&ctx->buffer[index], data, left);
-        sha1_transform(ctx->state, ctx->buffer);
-        i = left;
-    }
-    
-    while (i + 64 <= len) {
-        sha1_transform(ctx->state, &data[i]);
-        i += 64;
-    }
-    
-    if (i < len) {
-        memcpy(ctx->buffer, &data[i], len - i);
-    }
-}
-
-void sha1_final(SHA1Context* ctx, uint8_t digest[20]) {
-    uint8_t finalcount[8];
-    
-    uint64_t bits = ctx->count * 8;
-    for (int i = 0; i < 8; i++) {
-        finalcount[i] = static_cast<uint8_t>(bits >> ((7 - i) * 8));
-    }
-    
-    uint8_t pad = 0x80;
-    sha1_update(ctx, &pad, 1);
-    
-    while ((ctx->count % 64) != 56) {
-        pad = 0x00;
-        sha1_update(ctx, &pad, 1);
-    }
-    
-    sha1_update(ctx, finalcount, 8);
-    
-    for (int i = 0; i < 5; i++) {
-        digest[i * 4] = static_cast<uint8_t>(ctx->state[i] >> 24);
-        digest[i * 4 + 1] = static_cast<uint8_t>(ctx->state[i] >> 16);
-        digest[i * 4 + 2] = static_cast<uint8_t>(ctx->state[i] >> 8);
-        digest[i * 4 + 3] = static_cast<uint8_t>(ctx->state[i]);
-    }
-}
-
-std::array<uint8_t, 20> sha1(const uint8_t* data, size_t len) {
-    SHA1Context ctx;
-    sha1_init(&ctx);
-    sha1_update(&ctx, data, len);
-    std::array<uint8_t, 20> result;
-    sha1_final(&ctx, result.data());
-    return result;
-}
-
-} // anonymous namespace
-
-std::array<uint8_t, 20> stun_hmac_sha1(const std::vector<uint8_t>& key,
-                                       const std::vector<uint8_t>& data) {
-    const size_t block_size = 64;
-    std::vector<uint8_t> k(block_size, 0);
-    
-    if (key.size() > block_size) {
-        auto hashed = sha1(key.data(), key.size());
-        std::copy(hashed.begin(), hashed.end(), k.begin());
-    } else {
-        std::copy(key.begin(), key.end(), k.begin());
-    }
-    
-    std::vector<uint8_t> o_key_pad(block_size);
-    std::vector<uint8_t> i_key_pad(block_size);
-    
-    for (size_t i = 0; i < block_size; i++) {
-        o_key_pad[i] = k[i] ^ 0x5C;
-        i_key_pad[i] = k[i] ^ 0x36;
-    }
-    
-    // Inner hash
-    std::vector<uint8_t> inner;
-    inner.reserve(block_size + data.size());
-    inner.insert(inner.end(), i_key_pad.begin(), i_key_pad.end());
-    inner.insert(inner.end(), data.begin(), data.end());
-    auto inner_hash = sha1(inner.data(), inner.size());
-    
-    // Outer hash
-    std::vector<uint8_t> outer;
-    outer.reserve(block_size + 20);
-    outer.insert(outer.end(), o_key_pad.begin(), o_key_pad.end());
-    outer.insert(outer.end(), inner_hash.begin(), inner_hash.end());
-    
-    return sha1(outer.data(), outer.size());
-}
 
 // ============================================================================
 // MD5 for long-term credentials (simplified)
@@ -344,7 +116,7 @@ void md5_transform(uint32_t state[4], const uint8_t block[64]) {
         uint32_t temp = d;
         d = c;
         c = b;
-        b = b + rol32(a + f + k[i] + m[g], s[i]);
+        b = b + std::rotl(a + f + k[i] + m[g], s[i]);
         a = temp;
     }
     
@@ -426,13 +198,9 @@ std::vector<uint8_t> stun_compute_long_term_key(const std::string& username,
 // ============================================================================
 
 void StunMessage::generate_transaction_id() {
-    std::random_device rd;
-    std::mt19937 gen(rd());
-    std::uniform_int_distribution<uint32_t> dis(0, 255);
-    
-    for (auto& byte : transaction_id) {
-        byte = static_cast<uint8_t>(dis(gen));
-    }
+    // RFC 5389 §6: "uniformly and randomly chosen", and a guessable one lets an
+    // off-path attacker answer the request.
+    degitx::sys::secure_random(std::as_writable_bytes(std::span{transaction_id}));
 }
 
 StunMessageClass StunMessage::get_class() const {
@@ -843,8 +611,8 @@ std::vector<uint8_t> StunMessage::serialize_with_integrity(const std::string& ke
     buffer[3] = static_cast<uint8_t>(new_length);
     
     // Compute HMAC-SHA1
-    std::vector<uint8_t> key_bytes(key.begin(), key.end());
-    auto hmac = stun_hmac_sha1(key_bytes, buffer);
+    const Sha1Digest hmac = to_uint8(degitx::crypto::Hmac<degitx::crypto::Sha1>::compute(
+        std::as_bytes(std::span{key.data(), key.size()}), std::as_bytes(std::span{buffer})));
     
     // Add MESSAGE-INTEGRITY attribute
     buffer.push_back(0x00);
@@ -858,7 +626,7 @@ std::vector<uint8_t> StunMessage::serialize_with_integrity(const std::string& ke
     buffer[2] = static_cast<uint8_t>(new_length >> 8);
     buffer[3] = static_cast<uint8_t>(new_length);
     
-    uint32_t crc = stun_crc32(buffer.data(), buffer.size()) ^ 0x5354554E;
+    uint32_t crc = degitx::crc32(std::as_bytes(std::span{buffer})) ^ 0x5354554E;
     
     buffer.push_back(0x80);
     buffer.push_back(0x28);  // FINGERPRINT type
@@ -945,10 +713,10 @@ std::optional<StunMessage> StunMessage::deserialize(const std::vector<uint8_t>& 
 // StunClient Implementation
 // ============================================================================
 
-StunClient::StunClient() : rng_(std::random_device{}()) {}
+StunClient::StunClient() = default;
 
 StunClient::StunClient(const StunClientConfig& config) 
-    : config_(config), rng_(std::random_device{}()) {}
+    : config_(config) {}
 
 StunClient::~StunClient() = default;
 

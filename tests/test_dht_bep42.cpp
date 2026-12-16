@@ -3,7 +3,6 @@
 #include "librats/dht/bep42.h"
 #include "librats/dht/id.h"
 
-#include <random>
 
 using namespace librats::dht;
 using librats::IpAddress;
@@ -28,20 +27,29 @@ TEST(DhtBep42, OfficialTestVectors) {
 
 // A freshly generated id must always verify for the IP it came from (v4 and v6).
 TEST(DhtBep42, GenerateVerifyRoundTrip) {
-    std::mt19937 rng(0xC0FFEE);
     for (const char* ip : {"1.2.3.4", "198.51.100.7", "2606:4700:4700::1111"}) {
-        NodeId id;
-        ASSERT_TRUE(generate_node_id_from_ip(*IpAddress::parse(ip), id, rng)) << ip;
-        EXPECT_TRUE(verify_node_id_for_ip(id, ip)) << ip;
+        for (int round = 0; round < 64; ++round) {  // every seed value is likely among them
+            NodeId id;
+            ASSERT_TRUE(generate_node_id_from_ip(*IpAddress::parse(ip), id)) << ip;
+            EXPECT_TRUE(verify_node_id_for_ip(id, ip)) << ip << " seed " << int(id[19]);
+        }
     }
 }
 
+TEST(DhtBep42, GeneratedIdsAreRandomBeyondThePrefix) {
+    const IpAddress ip = *IpAddress::parse("1.2.3.4");
+    NodeId a;
+    NodeId b;
+    ASSERT_TRUE(generate_node_id_from_ip(ip, a));
+    ASSERT_TRUE(generate_node_id_from_ip(ip, b));
+    EXPECT_NE(a, b);  // 2^-128 to fail by chance
+}
+
 TEST(DhtBep42, GenerateRejectsUnspecifiedIp) {
-    std::mt19937 rng(1);
     NodeId id;
     id.fill(0xAB);
     const NodeId before = id;
-    EXPECT_FALSE(generate_node_id_from_ip(IpAddress{}, id, rng));
+    EXPECT_FALSE(generate_node_id_from_ip(IpAddress{}, id));
     EXPECT_EQ(id, before);  // left untouched on failure
 }
 

@@ -3,7 +3,7 @@
 #include "librats/bittorrent/client.h"
 #include "librats/bittorrent/torrent_info.h"
 #include "librats/bittorrent/bencode.h"
-#include "librats/crypto/sha1.h"
+#include "librats/crypto/digest.h"
 
 #include <chrono>
 #include <filesystem>
@@ -40,7 +40,7 @@ std::string piece_hashes_for(const Bytes& data, std::uint32_t plen) {
     for (std::size_t p = 0; p < n; ++p) {
         const std::size_t off = p * plen;
         const std::size_t len = std::min<std::size_t>(plen, data.size() - off);
-        auto h = librats::SHA1::hash_raw(data.data() + off, len);
+        auto h = librats::sha1(std::span{data.data() + off, len});
         pieces.append(reinterpret_cast<const char*>(h.data()), 20);
     }
     return pieces;

@@ -5,15 +5,21 @@
 
 #include "librats/crypto/noise.h"
 #include "librats/util/logger.h"
+
+#include <degitx/core/encoding.hpp>
+#include <degitx/crypto/hkdf.hpp>
+#include <degitx/crypto/hmac.hpp>
+#include <degitx/crypto/memory.hpp>
+#include <degitx/crypto/sha256.hpp>
+#include <degitx/sys/random.hpp>
+
+#include <array>
 #include <cstring>
-#include <random>
-#include <iomanip>
-#include <sstream>
+#include <span>
+#include <string_view>
 
 extern "C" {
 #include "librats/crypto/chachapoly.h"
-#include "librats/crypto/hkdf.h"
-#include "librats/crypto/sha256.h"
 #include "librats/crypto/curve25519.h"
 }
 
@@ -27,28 +33,33 @@ namespace librats {
 
 /* Helper to format public key prefix for logging (first 8 hex chars) */
 static std::string format_key_prefix(const uint8_t* key) {
-    std::ostringstream oss;
-    oss << std::hex << std::setfill('0');
-    for (int i = 0; i < 4; i++) {
-        oss << std::setw(2) << static_cast<int>(key[i]);
-    }
-    return oss.str();
+    return degitx::hex_encode(std::as_bytes(std::span{key, 4}));
 }
 
-/* Secure memory zeroing */
+/* Secure memory zeroing: common's, which the optimizer cannot remove */
 static void secure_zero(void* ptr, size_t len) {
-    volatile uint8_t* p = static_cast<volatile uint8_t*>(ptr);
-    while (len--) {
-        *p++ = 0;
-    }
+    degitx::crypto::secure_zero(std::span{static_cast<std::byte*>(ptr), len});
 }
 
-/* Generate random bytes using platform CSPRNG */
+/* Key material from the OS (BCryptGenRandom, getrandom, arc4random_buf) */
 static void generate_random_bytes(uint8_t* output, size_t len) {
-    std::random_device rd;
-    for (size_t i = 0; i < len; i++) {
-        output[i] = static_cast<uint8_t>(rd());
-    }
+    degitx::sys::secure_random(std::as_writable_bytes(std::span{output, len}));
+}
+
+/* HKDF(chaining_key, input_key_material) with two outputs (Noise rev. 34, section 4.3): RFC 5869
+ * extract with the chaining key as salt, then expand with empty info. */
+static void noise_hkdf2(const uint8_t chaining_key[NOISE_HASH_SIZE], const uint8_t* ikm,
+                        size_t ikm_len, uint8_t out1[NOISE_HASH_SIZE],
+                        uint8_t out2[NOISE_HASH_SIZE]) {
+    std::array<std::byte, 2 * NOISE_HASH_SIZE> okm{};
+    const degitx::Status derived = degitx::crypto::hkdf<degitx::crypto::Sha256>(
+        std::as_bytes(std::span{chaining_key, NOISE_HASH_SIZE}),
+        std::as_bytes(std::span{ikm, ikm_len}), {}, okm);
+    // Its only failure is an output longer than 255 hash lengths; this one is two.
+    static_cast<void>(derived);
+    memcpy(out1, okm.data(), NOISE_HASH_SIZE);
+    memcpy(out2, okm.data() + NOISE_HASH_SIZE, NOISE_HASH_SIZE);
+    degitx::crypto::secure_zero(okm);
 }
 
 /* Create 12-byte nonce from 64-bit counter */
@@ -167,7 +178,11 @@ size_t NoiseCipherState::open(uint64_t nonce, const uint8_t* ad, size_t ad_len,
 }
 
 void NoiseCipherState::derive(const char* label, uint8_t out[NOISE_KEY_SIZE]) const {
-    rats_hmac_sha256(key_, NOISE_KEY_SIZE, reinterpret_cast<const uint8_t*>(label), strlen(label), out);
+    auto tag = degitx::crypto::Hmac<degitx::crypto::Sha256>::compute(
+        std::as_bytes(std::span{key_, NOISE_KEY_SIZE}),
+        std::as_bytes(std::span{label, strlen(label)}));
+    memcpy(out, tag.data(), NOISE_KEY_SIZE);
+    degitx::crypto::secure_zero(tag);
 }
 
 void NoiseCipherState::take(NoiseCipherState& other) {
@@ -203,7 +218,8 @@ void NoiseSymmetricState::initialize_symmetric(const char* protocol_name) {
         memcpy(h_, protocol_name, name_len);
     } else {
         /* Otherwise, hash the protocol name */
-        rats_sha256_hash(h_, protocol_name, name_len);
+        const auto digest = degitx::crypto::Sha256::hash(std::string_view{protocol_name, name_len});
+        memcpy(h_, digest.data(), NOISE_HASH_SIZE);
     }
     
     /* ck = h */
@@ -216,7 +232,7 @@ void NoiseSymmetricState::mix_key(const uint8_t* input_key_material, size_t len)
     uint8_t temp_k[NOISE_KEY_SIZE];
     
     /* HKDF(ck, input_key_material) -> (new_ck, temp_k) */
-    rats_noise_hkdf_2(ck_, input_key_material, len, ck_, temp_k);
+    noise_hkdf2(ck_, input_key_material, len, ck_, temp_k);
     
     /* Initialize cipher with temp_k */
     cipher_.initialize_key(temp_k);
@@ -228,11 +244,11 @@ void NoiseSymmetricState::mix_key(const uint8_t* input_key_material, size_t len)
 
 void NoiseSymmetricState::mix_hash(const uint8_t* data, size_t len) {
     /* h = SHA256(h || data) */
-    rats_sha256_context_t ctx;
-    rats_sha256_reset(&ctx);
-    rats_sha256_update(&ctx, h_, NOISE_HASH_SIZE);
-    rats_sha256_update(&ctx, data, len);
-    rats_sha256_finish(&ctx, h_);
+    degitx::crypto::Sha256 hash;
+    hash.update(std::as_bytes(std::span{h_, NOISE_HASH_SIZE}));
+    hash.update(std::as_bytes(std::span{data, len}));
+    const auto digest = hash.finish();
+    memcpy(h_, digest.data(), NOISE_HASH_SIZE);
     
     LOG_NOISE_DEBUG("MixHash: mixed " << len << " bytes into handshake hash");
 }
@@ -283,7 +299,7 @@ void NoiseSymmetricState::split(NoiseCipherState& c1, NoiseCipherState& c2) {
     uint8_t temp_k2[NOISE_KEY_SIZE];
     
     /* HKDF(ck, empty) -> (temp_k1, temp_k2) */
-    rats_noise_hkdf_2(ck_, nullptr, 0, temp_k1, temp_k2);
+    noise_hkdf2(ck_, nullptr, 0, temp_k1, temp_k2);
     
     c1.initialize_key(temp_k1);
     c2.initialize_key(temp_k2);

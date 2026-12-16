@@ -240,6 +240,15 @@ PeerId some_id(uint8_t first) {
 
 // Two that know a key meet through the server, and only they: one with another
 // key is told of nobody.
+// Peers register under SHA-256 of the key, so the value is what lets nodes of different
+// versions meet. Computed with Python's hashlib.
+TEST(Rendezvous, KeyIsTheSha256OfTheName) {
+    const Rendezvous::Key expected = {
+        0x11, 0x41, 0x1c, 0x02, 0x74, 0xc4, 0x3a, 0xa4, 0x52, 0xa6, 0x25, 0xe5, 0x55, 0xf1, 0x3f, 0x0e,
+        0x39, 0x50, 0xd5, 0xc2, 0x89, 0x43, 0xfa, 0x94, 0xd3, 0x68, 0x6c, 0x8d, 0xee, 0xaa, 0xc3, 0xab};
+    EXPECT_EQ(Rendezvous::key_of("librats"), expected);
+}
+
 TEST(Rendezvous, PeersOfOneKeyMeetThroughTheServerAndOnlyThey) {
     Node server(node_config());
     auto* rendezvous = server.add_subsystem(std::make_unique<Rendezvous>(serving()));

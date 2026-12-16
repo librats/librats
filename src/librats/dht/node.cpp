@@ -4,9 +4,12 @@
 #include "librats/dht/krpc.h"
 #include "librats/dht/log.h"
 
+#include <degitx/core/random.hpp>
+#include <degitx/sys/random.hpp>
+
 #include <algorithm>
 #include <chrono>
-#include <random>
+#include <span>
 #include <sstream>
 #include <utility>
 
@@ -360,9 +363,8 @@ void Node::set_external_ip(const IpAddress& ip) {
         return;
     }
 
-    std::mt19937 gen(std::random_device{}());
     NodeId new_id;
-    if (!generate_node_id_from_ip(ip, new_id, gen)) return;
+    if (!generate_node_id_from_ip(ip, new_id)) return;
     self_ = new_id;
     table_.set_self(new_id);  // re-bucket everything against the new id
     LOG_INFO("dht", "external address is " << ip.to_string() << ", regenerated node id "
@@ -416,8 +418,9 @@ void Node::add_spider_node(const NodeEntry& node) {
         spider_pool_.push_back(node);
         return;
     }
-    static thread_local std::mt19937 gen(std::random_device{}());  // pool full → evict a random slot
-    spider_pool_[std::uniform_int_distribution<std::size_t>(0, spider_pool_.size() - 1)(gen)] = node;
+    // Pool full → evict a random slot.
+    static thread_local degitx::Xoshiro256PlusPlus gen{degitx::sys::secure_random_u64()};
+    spider_pool_[static_cast<std::size_t>(degitx::uniform_below(gen, spider_pool_.size()))] = node;
 }
 
 bool Node::spider_contacted(const IpAddress& ip) const {
@@ -436,7 +439,7 @@ void Node::clear_spider_state() {
 }
 
 void Node::spider_walk(TimePoint now) {
-    static thread_local std::mt19937 gen(std::random_device{}());
+    static thread_local degitx::Xoshiro256PlusPlus gen{degitx::sys::secure_random_u64()};
 
     if (spider_visited_.size() >= kMaxSpiderVisited) spider_visited_.clear();
     if (spider_contacted_ips_.size() >= kMaxSpiderContactedIps) spider_contacted_ips_.clear();
@@ -458,7 +461,7 @@ void Node::spider_walk(TimePoint now) {
         }
     }
 
-    auto pick = [&] { return std::uniform_int_distribution<std::size_t>(0, spider_pool_.size() - 1)(gen); };
+    auto pick = [&] { return static_cast<std::size_t>(degitx::uniform_below(gen, spider_pool_.size())); };
     NodeEntry target = spider_pool_[pick()];
     for (int i = 0; i < 10; ++i) {
         const NodeEntry& cand = spider_pool_[pick()];
@@ -468,7 +471,7 @@ void Node::spider_walk(TimePoint now) {
     spider_contacted_ips_.insert(target.endpoint.ip);
 
     NodeId random_target;
-    { std::uniform_int_distribution<int> b(0, 255); for (auto& x : random_target) x = static_cast<uint8_t>(b(gen)); }
+    degitx::fill_random(gen, std::as_writable_bytes(std::span{random_target}));
 
     // find_node toward a random target, posing as a neighbour of the node we ask.
     KrpcMessage q = KrpcProtocol::create_find_node_query("", neighbor_id(target.id), random_target);

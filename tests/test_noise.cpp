@@ -5,12 +5,12 @@
 
 #include <gtest/gtest.h>
 #include <cstring>
+#include <string>
 #include <vector>
 #include "librats/crypto/noise.h"
 
 extern "C" {
 #include "librats/crypto/chachapoly.h"
-#include "librats/crypto/hkdf.h"
 }
 
 using namespace librats;
@@ -168,71 +168,66 @@ TEST_F(ChaChaPolyTest, TamperedCiphertextFails) {
 }
 
 // =============================================================================
-// HKDF Tests
+// SymmetricState known answers
 // =============================================================================
 
-class HKDFTest : public ::testing::Test {
-protected:
-    void SetUp() override {}
-    void TearDown() override {}
+// The expected values come from the Noise spec's own definitions (revision 34, sections 4.3
+// and 5.2: HASH is SHA-256, HKDF two outputs of HMAC-SHA256) computed independently with
+// Python's hashlib and hmac, so they pin the chaining key and handshake hash a peer running any other implementation
+// derives. A change here breaks the handshake with every deployed node.
+namespace {
+
+std::string hex(const uint8_t* data, size_t len) {
+    static const char digits[] = "0123456789abcdef";
+    std::string out;
+    for (size_t i = 0; i < len; ++i) {
+        out += digits[data[i] >> 4];
+        out += digits[data[i] & 0x0f];
+    }
+    return out;
+}
+
+struct SymmetricAnswers {
+    std::string hash;
+    std::string first;
+    std::string second;
 };
 
-TEST_F(HKDFTest, HMACSHA256) {
-    // Test vector from RFC 4231
-    uint8_t key[20];
-    memset(key, 0x0b, 20);
-    
-    const char* data = "Hi There";
-    uint8_t output[32];
-    
-    rats_hmac_sha256(key, 20, reinterpret_cast<const uint8_t*>(data), strlen(data), output);
-    
-    // Expected output from RFC 4231
-    uint8_t expected[32] = {
-        0xb0, 0x34, 0x4c, 0x61, 0xd8, 0xdb, 0x38, 0x53,
-        0x5c, 0xa8, 0xaf, 0xce, 0xaf, 0x0b, 0xf1, 0x2b,
-        0x88, 0x1d, 0xc2, 0x00, 0xc9, 0x83, 0x3d, 0xa7,
-        0x26, 0xe9, 0x37, 0x6c, 0x2e, 0x32, 0xcf, 0xf7
-    };
-    
-    EXPECT_EQ(memcmp(output, expected, 32), 0);
+SymmetricAnswers run_symmetric(const char* protocol_name) {
+    NoiseSymmetricState state;
+    state.initialize_symmetric(protocol_name);
+    const std::string prologue = "librats prologue";
+    state.mix_hash(reinterpret_cast<const uint8_t*>(prologue.data()), prologue.size());
+    uint8_t ikm[32];
+    for (size_t i = 0; i < sizeof(ikm); ++i) ikm[i] = static_cast<uint8_t>(i);
+    state.mix_key(ikm, sizeof(ikm));
+    const std::string payload = "payload";
+    state.mix_hash(reinterpret_cast<const uint8_t*>(payload.data()), payload.size());
+
+    NoiseCipherState c1;
+    NoiseCipherState c2;
+    state.split(c1, c2);
+    uint8_t k1[NOISE_KEY_SIZE];
+    uint8_t k2[NOISE_KEY_SIZE];
+    c1.derive("label", k1);
+    c2.derive("label", k2);
+    return {hex(state.get_handshake_hash(), NOISE_HASH_SIZE), hex(k1, sizeof(k1)), hex(k2, sizeof(k2))};
 }
 
-TEST_F(HKDFTest, NoiseHKDF2) {
-    uint8_t ck[32];
-    memset(ck, 0x00, 32);
-    
-    uint8_t input[32];
-    for (int i = 0; i < 32; i++) input[i] = static_cast<uint8_t>(i);
-    
-    uint8_t out1[32], out2[32];
-    rats_noise_hkdf_2(ck, input, 32, out1, out2);
-    
-    // Outputs should be different
-    EXPECT_NE(memcmp(out1, out2, 32), 0);
-    
-    // Should be deterministic
-    uint8_t out1_2[32], out2_2[32];
-    rats_noise_hkdf_2(ck, input, 32, out1_2, out2_2);
-    
-    EXPECT_EQ(memcmp(out1, out1_2, 32), 0);
-    EXPECT_EQ(memcmp(out2, out2_2, 32), 0);
+} // namespace
+
+TEST(NoiseKnownAnswerTest, SymmetricStateMatchesTheSpecWithAPaddedName) {
+    const SymmetricAnswers a = run_symmetric("Noise_XX_25519_ChaChaPoly_SHA256");  // 32 bytes
+    EXPECT_EQ(a.hash, "a00b61332bac53ccac00f72e07175b0d40812300d7ff3526eb4027c03a1e7240");
+    EXPECT_EQ(a.first, "0c37776f1e6977af3ff042440cb802f9dc4eee38d992fa8cf002c5a8719c9e50");
+    EXPECT_EQ(a.second, "b1f53e1948120084275aa59821c2afa45fb599c36465d3ad01b32186b9a57d4e");
 }
 
-TEST_F(HKDFTest, NoiseHKDF3) {
-    uint8_t ck[32];
-    memset(ck, 0x00, 32);
-    
-    uint8_t input[32];
-    for (int i = 0; i < 32; i++) input[i] = static_cast<uint8_t>(i + 100);
-    
-    uint8_t out1[32], out2[32], out3[32];
-    rats_noise_hkdf_3(ck, input, 32, out1, out2, out3);
-    
-    // All outputs should be different
-    EXPECT_NE(memcmp(out1, out2, 32), 0);
-    EXPECT_NE(memcmp(out2, out3, 32), 0);
-    EXPECT_NE(memcmp(out1, out3, 32), 0);
+TEST(NoiseKnownAnswerTest, SymmetricStateMatchesTheSpecWithAHashedName) {
+    const SymmetricAnswers a = run_symmetric("Noise_XX_25519_ChaChaPoly_SHA256 with a longer name");
+    EXPECT_EQ(a.hash, "cd97ef14e403d2365d009d74be00bf68a8cec6bca9e936569e3de8eb58f28a7d");
+    EXPECT_EQ(a.first, "060578bef304ec5e10b5cf1bc1f033c47315e542e8ae70c0d87ee24ab850140d");
+    EXPECT_EQ(a.second, "693085f9e91506c60548a311b9bc980ac59e8ea7303b52c617d5de9d2c7b80e3");
 }
 
 // =============================================================================
