@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <format>
 #include <vector>
 
 namespace librats {
@@ -99,13 +100,14 @@ void FileTransfer::attach(NodeContext& ctx) {
     });
 }
 
-void FileTransfer::start() {
-    if (running_.exchange(true)) return;
+Status FileTransfer::start() {
+    if (running_.exchange(true)) return {};
     const uint32_t n = std::max<uint32_t>(1, config_.worker_threads);
     for (uint32_t i = 0; i < n; ++i) workers_.emplace_back(&FileTransfer::worker_loop, this);
     const uint32_t d = std::max<uint32_t>(1, config_.disk_threads);
     for (uint32_t i = 0; i < d; ++i) disk_workers_.emplace_back(&FileTransfer::disk_worker_loop, this);
     maintenance_thread_ = std::thread(&FileTransfer::maintenance_loop, this);
+    return {};
 }
 
 void FileTransfer::stop() {
@@ -118,7 +120,7 @@ void FileTransfer::stop() {
     // Wake any worker blocked on a transfer's window/wait so run_send returns.
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        for (auto& [id, t] : outgoing_) { std::lock_guard<std::mutex> lk(t->mtx); t->status = Status::Cancelled; t->cv.notify_all(); }
+        for (auto& [id, t] : outgoing_) { std::lock_guard<std::mutex> lk(t->mtx); t->status = State::Cancelled; t->cv.notify_all(); }
     }
     for (auto& w : workers_) if (w.joinable()) w.join();
     workers_.clear();
@@ -182,10 +184,11 @@ void FileTransfer::send_complete(const PeerId& peer, uint64_t id, bool ok) {
 
 // ── Sender: build + offer ───────────────────────────────────────────────────
 
-uint64_t FileTransfer::send_file(const PeerId& to, const std::string& path) {
-    if (!is_file(path.c_str())) { LOG_WARN("filexfer", "send_file: not a file: " << path); return 0; }
+Result<uint64_t> FileTransfer::send_file(const PeerId& to, const std::string& path) {
+    if (!is_file(path.c_str()))
+        return Error{Errc::not_found, std::format("'{}' is not a file", path)};
     const int64_t size = get_file_size(path.c_str());
-    if (size < 0) { LOG_WARN("filexfer", "send_file: cannot stat " << path); return 0; }
+    if (size < 0) return Error{Errc::io_error, std::format("cannot read the size of '{}'", path)};
 
     auto t = std::make_shared<Outgoing>();
     t->peer = to;
@@ -198,8 +201,9 @@ uint64_t FileTransfer::send_file(const PeerId& to, const std::string& path) {
     return start_send(std::move(t));
 }
 
-uint64_t FileTransfer::send_directory(const PeerId& to, const std::string& dir_path) {
-    if (!is_directory(dir_path.c_str())) { LOG_WARN("filexfer", "send_directory: not a directory: " << dir_path); return 0; }
+Result<uint64_t> FileTransfer::send_directory(const PeerId& to, const std::string& dir_path) {
+    if (!is_directory(dir_path.c_str()))
+        return Error{Errc::not_found, std::format("'{}' is not a directory", dir_path)};
 
     auto t = std::make_shared<Outgoing>();
     t->name = get_filename_from_path(dir_path.c_str());
@@ -215,7 +219,7 @@ uint64_t FileTransfer::start_send(std::shared_ptr<Outgoing> t) {
     const uint64_t id = next_id_.fetch_add(1);
     t->id = id;
     t->last_activity = std::chrono::steady_clock::now();
-    t->status = Status::Pending;
+    t->status = State::Pending;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         outgoing_.emplace(id, t);
@@ -298,7 +302,7 @@ void FileTransfer::run_send(const std::shared_ptr<Outgoing>& t) {
         bool        seed_hash = false;
         {
             std::unique_lock<std::mutex> lk(t->mtx);
-            if (t->status != Status::Active) return;       // paused / cancelled / done
+            if (t->status != State::Active) return;       // paused / cancelled / done
             if (t->cur_file >= t->files.size()) break;     // all data streamed
             file_index = t->cur_file;
             offset     = t->cur_offset;
@@ -331,7 +335,7 @@ void FileTransfer::run_send(const std::shared_ptr<Outgoing>& t) {
             while (ok && left > 0) {
                 {
                     std::lock_guard<std::mutex> lk(t->mtx);
-                    if (t->status != Status::Active) return;
+                    if (t->status != State::Active) return;
                     // Hashing a multi-gigabyte prefix outlasts the idle timeout, and
                     // the maintenance thread cannot tell that work from silence.
                     t->last_activity = std::chrono::steady_clock::now();
@@ -420,7 +424,7 @@ void FileTransfer::run_send(const std::shared_ptr<Outgoing>& t) {
 
         // Backpressure: stay within `window_bytes` of the receiver's last ack.
         std::unique_lock<std::mutex> lk(t->mtx);
-        while (running_.load() && t->status == Status::Active &&
+        while (running_.load() && t->status == State::Active &&
                t->bytes_done - t->acked >= config_.window_bytes) {
             t->cv.wait_for(lk, std::chrono::milliseconds(200));
         }
@@ -435,9 +439,9 @@ void FileTransfer::finish_outgoing(const std::shared_ptr<Outgoing>& t, bool succ
         std::lock_guard<std::mutex> lk(t->mtx);
         if (t->finished) return;
         t->finished = true;
-        cancelled = (t->status == Status::Cancelled);
+        cancelled = (t->status == State::Cancelled);
         if (!cancelled)
-            t->status = success ? Status::Completed : Status::Failed;
+            t->status = success ? State::Completed : State::Failed;
         t->cv.notify_all();
     }
     {
@@ -454,37 +458,46 @@ void FileTransfer::finish_outgoing(const std::shared_ptr<Outgoing>& t, bool succ
 
 // ── Receiver ──────────────────────────────────────────────────────────────────
 
-void FileTransfer::accept(const PeerId& from, uint64_t id, const std::string& dest_path) {
-    accept_impl(from, id, dest_path, std::string());
+namespace {
+Error no_transfer(uint64_t id) {
+    return Error{Errc::not_found, std::format("no transfer {} with that peer", id)};
+}
+} // namespace
+
+Status FileTransfer::accept(const PeerId& from, uint64_t id, const std::string& dest_path) {
+    return accept_impl(from, id, dest_path, std::string());
 }
 
-bool FileTransfer::accept_resume(const PeerId& from, uint64_t id, const std::string& dest_path,
-                                 const std::string& partial_path) {
-    if (partial_path.empty()) return false;
+Status FileTransfer::accept_resume(const PeerId& from, uint64_t id, const std::string& dest_path,
+                                   const std::string& partial_path) {
+    if (partial_path.empty()) return Error{Errc::invalid_argument, "no partial file to resume from"};
     // The partial cannot be the destination itself: finalizing clears whatever sits
     // at the destination before moving the verified bytes into place, which with
     // one path for both would delete the very file that just passed the hash.
-    if (partial_path == dest_path) return false;
+    if (partial_path == dest_path)
+        return Error{Errc::invalid_argument, "the partial file must not be the destination"};
     auto t = find_incoming(from, id);
-    if (!t) return false;
+    if (!t) return no_transfer(id);
     {
         std::lock_guard<std::mutex> lk(t->mtx);
         // Single file only: the offset on the wire names one position in the
         // stream, and only a one-file transfer has an unambiguous one.
-        if (t->is_directory || t->files.size() != 1) return false;
+        if (t->is_directory || t->files.size() != 1)
+            return Error{Errc::unsupported, "only a single-file transfer can be resumed"};
     }
     return accept_impl(from, id, dest_path, partial_path);
 }
 
-bool FileTransfer::accept_impl(const PeerId& from, uint64_t id, const std::string& dest_path,
-                               const std::string& partial_path) {
+Status FileTransfer::accept_impl(const PeerId& from, uint64_t id, const std::string& dest_path,
+                                 const std::string& partial_path) {
     auto t = find_incoming(from, id);
-    if (!t) return false;
+    if (!t) return no_transfer(id);
     bool empty_transfer = false;
     uint64_t resume_from = 0;
     {
         std::lock_guard<std::mutex> lk(t->mtx);
-        if (t->status != Status::Pending) return false;
+        if (t->status != State::Pending)
+            return Error{Errc::invalid_state, std::format("transfer {} was answered already", id)};
         t->dest_root = dest_path;
         for (size_t i = 0; i < t->files.size(); ++i) {
             IncomingFile& f = t->files[i];
@@ -518,7 +531,7 @@ bool FileTransfer::accept_impl(const PeerId& from, uint64_t id, const std::strin
                 t->last_ack   = resume_from;
             }
         }
-        t->status = Status::Active;
+        t->status = State::Active;
         t->last_activity = std::chrono::steady_clock::now();
         empty_transfer = t->files.empty();
     }
@@ -545,18 +558,20 @@ bool FileTransfer::accept_impl(const PeerId& from, uint64_t id, const std::strin
         send_complete(from, id, true);
         finish_incoming(t, true, "");
     }
-    return true;
+    return {};
 }
 
-void FileTransfer::reject(const PeerId& from, uint64_t id) {
+Status FileTransfer::reject(const PeerId& from, uint64_t id) {
     auto t = find_incoming(from, id);
+    if (!t) return no_transfer(id);
     {
         std::lock_guard<std::mutex> lock(mutex_);
         auto pit = incoming_.find(from);
         if (pit != incoming_.end()) pit->second.erase(id);
     }
     Bytes m; m.push_back(OP_RESPONSE); put_u64(m, id); m.push_back(0); send_to(from, m);
-    if (t && complete_handler_) complete_handler_(from, id, false, "");
+    if (complete_handler_) complete_handler_(from, id, false, "");
+    return {};
 }
 
 // ── Receive-side disk writer (off the reactor thread) ─────────────────────────
@@ -797,9 +812,9 @@ void FileTransfer::finish_incoming(const std::shared_ptr<Incoming>& t, bool succ
         std::lock_guard<std::mutex> lk(t->mtx);
         if (t->finished) return;
         t->finished = true;
-        cancelled = (t->status == Status::Cancelled);
+        cancelled = (t->status == State::Cancelled);
         if (!cancelled)
-            t->status = success ? Status::Completed : Status::Failed;
+            t->status = success ? State::Completed : State::Failed;
         dest = t->dest_root;
         // Partial temp files are reclaimed by ~Incoming, once the disk writer has
         // released its handle — deleting here could race an in-flight write.
@@ -872,7 +887,7 @@ void FileTransfer::on_message(const Peer& peer, ByteView payload) {
             if (!accepted) { finish_outgoing(t, false); return; }
             {
                 std::lock_guard<std::mutex> lk(t->mtx);
-                if (t->status == Status::Pending) t->status = Status::Active;
+                if (t->status == State::Pending) t->status = State::Active;
                 // Only from a standing start, and only for a single file: a second
                 // RESPONSE arriving mid-transfer must not rewind the stream, and the
                 // offset names a position that only a one-file transfer has.
@@ -926,11 +941,11 @@ void FileTransfer::on_message(const Peer& peer, ByteView payload) {
             const uint64_t id = r.u64();
             if (!r.ok) return;
             if (auto t = find_outgoing(from, id)) {
-                { std::lock_guard<std::mutex> lk(t->mtx); t->status = Status::Cancelled; t->cv.notify_all(); }
+                { std::lock_guard<std::mutex> lk(t->mtx); t->status = State::Cancelled; t->cv.notify_all(); }
                 finish_outgoing(t, false);
             }
             if (auto t = find_incoming(from, id)) {
-                { std::lock_guard<std::mutex> lk(t->mtx); t->status = Status::Cancelled; }
+                { std::lock_guard<std::mutex> lk(t->mtx); t->status = State::Cancelled; }
                 finish_incoming(t, false, "cancelled by peer");
             }
             return;
@@ -938,8 +953,8 @@ void FileTransfer::on_message(const Peer& peer, ByteView payload) {
         case OP_PAUSE: {
             const uint64_t id = r.u64();
             if (!r.ok) return;
-            if (auto t = find_outgoing(from, id)) { std::lock_guard<std::mutex> lk(t->mtx); if (t->status == Status::Active) t->status = Status::Paused; t->cv.notify_all(); }
-            if (auto t = find_incoming(from, id)) { std::lock_guard<std::mutex> lk(t->mtx); if (t->status == Status::Active) t->status = Status::Paused; }
+            if (auto t = find_outgoing(from, id)) { std::lock_guard<std::mutex> lk(t->mtx); if (t->status == State::Active) t->status = State::Paused; t->cv.notify_all(); }
+            if (auto t = find_incoming(from, id)) { std::lock_guard<std::mutex> lk(t->mtx); if (t->status == State::Active) t->status = State::Paused; }
             return;
         }
         case OP_RESUME: {
@@ -947,10 +962,10 @@ void FileTransfer::on_message(const Peer& peer, ByteView payload) {
             if (!r.ok) return;
             if (auto t = find_outgoing(from, id)) {
                 bool requeue = false;
-                { std::lock_guard<std::mutex> lk(t->mtx); if (t->status == Status::Paused) { t->status = Status::Active; t->last_activity = std::chrono::steady_clock::now(); requeue = true; } t->cv.notify_all(); }
+                { std::lock_guard<std::mutex> lk(t->mtx); if (t->status == State::Paused) { t->status = State::Active; t->last_activity = std::chrono::steady_clock::now(); requeue = true; } t->cv.notify_all(); }
                 if (requeue) queue_send(id);
             }
-            if (auto t = find_incoming(from, id)) { std::lock_guard<std::mutex> lk(t->mtx); if (t->status == Status::Paused) { t->status = Status::Active; t->last_activity = std::chrono::steady_clock::now(); } }
+            if (auto t = find_incoming(from, id)) { std::lock_guard<std::mutex> lk(t->mtx); if (t->status == State::Paused) { t->status = State::Active; t->last_activity = std::chrono::steady_clock::now(); } }
             return;
         }
         default: return;
@@ -986,7 +1001,7 @@ void FileTransfer::handle_offer(const PeerId& from, uint64_t id, bool is_dir, ui
     { std::lock_guard<std::mutex> lock(mutex_); incoming_[from].emplace(id, t); }
 
     if (offer_handler_) offer_handler_(offer);
-    else                reject(from, id);  // no handler → auto-reject
+    else                static_cast<void>(reject(from, id));  // no handler → auto-reject (it was just filed)
 }
 
 // Reactor thread: validate ordering + copy the chunk into the transfer's write
@@ -1002,7 +1017,7 @@ void FileTransfer::handle_chunk(const PeerId& from, uint64_t id, uint32_t fidx, 
     {
         std::lock_guard<std::mutex> lk(t->mtx);
         if (t->finished) return;
-        if (t->status != Status::Active && t->status != Status::Paused) return;
+        if (t->status != State::Active && t->status != State::Paused) return;
         if (fidx >= t->files.size() || fidx != t->recv_file) {
             fail = "out-of-order file index";
         } else {
@@ -1078,46 +1093,59 @@ void FileTransfer::handle_file_end(const PeerId& from, uint64_t id, uint32_t fid
 
 // ── Control API (works from either side) ──────────────────────────────────────
 
-bool FileTransfer::cancel(const PeerId& peer, uint64_t id) {
+Status FileTransfer::cancel(const PeerId& peer, uint64_t id) {
     bool acted = false;
+    bool found = false;
     if (auto t = find_outgoing(peer, id)) {
-        { std::lock_guard<std::mutex> lk(t->mtx); if (!t->finished) { t->status = Status::Cancelled; t->cv.notify_all(); acted = true; } }
+        found = true;
+        { std::lock_guard<std::mutex> lk(t->mtx); if (!t->finished) { t->status = State::Cancelled; t->cv.notify_all(); acted = true; } }
         if (acted) { send_simple(t->peer, OP_CANCEL, id); finish_outgoing(t, false); }
     }
     if (auto t = find_incoming(peer, id)) {
+        found = true;
         bool a = false;
-        { std::lock_guard<std::mutex> lk(t->mtx); if (!t->finished) { t->status = Status::Cancelled; a = true; } }
+        { std::lock_guard<std::mutex> lk(t->mtx); if (!t->finished) { t->status = State::Cancelled; a = true; } }
         if (a) { send_simple(peer, OP_CANCEL, id); finish_incoming(t, false, "cancelled"); acted = true; }
     }
-    return acted;
+    if (acted) return {};
+    if (!found) return no_transfer(id);
+    return Error{Errc::invalid_state, std::format("transfer {} has finished", id)};
 }
 
-bool FileTransfer::pause(const PeerId& peer, uint64_t id) {
+Status FileTransfer::pause(const PeerId& peer, uint64_t id) {
+    bool found = false;
     if (auto t = find_outgoing(peer, id)) {
+        found = true;
         bool ok = false;
-        { std::lock_guard<std::mutex> lk(t->mtx); if (t->status == Status::Active) { t->status = Status::Paused; ok = true; t->cv.notify_all(); } }
-        if (ok) { send_simple(t->peer, OP_PAUSE, id); return true; }
+        { std::lock_guard<std::mutex> lk(t->mtx); if (t->status == State::Active) { t->status = State::Paused; ok = true; t->cv.notify_all(); } }
+        if (ok) { send_simple(t->peer, OP_PAUSE, id); return {}; }
     }
     if (auto t = find_incoming(peer, id)) {
+        found = true;
         bool ok = false;
-        { std::lock_guard<std::mutex> lk(t->mtx); if (t->status == Status::Active) { t->status = Status::Paused; ok = true; } }
-        if (ok) { send_simple(peer, OP_PAUSE, id); return true; }
+        { std::lock_guard<std::mutex> lk(t->mtx); if (t->status == State::Active) { t->status = State::Paused; ok = true; } }
+        if (ok) { send_simple(peer, OP_PAUSE, id); return {}; }
     }
-    return false;
+    if (!found) return no_transfer(id);
+    return Error{Errc::invalid_state, std::format("transfer {} is not running", id)};
 }
 
-bool FileTransfer::resume(const PeerId& peer, uint64_t id) {
+Status FileTransfer::resume(const PeerId& peer, uint64_t id) {
+    bool found = false;
     if (auto t = find_outgoing(peer, id)) {
+        found = true;
         bool ok = false;
-        { std::lock_guard<std::mutex> lk(t->mtx); if (t->status == Status::Paused) { t->status = Status::Active; t->last_activity = std::chrono::steady_clock::now(); ok = true; t->cv.notify_all(); } }
-        if (ok) { send_simple(t->peer, OP_RESUME, id); queue_send(id); return true; }
+        { std::lock_guard<std::mutex> lk(t->mtx); if (t->status == State::Paused) { t->status = State::Active; t->last_activity = std::chrono::steady_clock::now(); ok = true; t->cv.notify_all(); } }
+        if (ok) { send_simple(t->peer, OP_RESUME, id); queue_send(id); return {}; }
     }
     if (auto t = find_incoming(peer, id)) {
+        found = true;
         bool ok = false;
-        { std::lock_guard<std::mutex> lk(t->mtx); if (t->status == Status::Paused) { t->status = Status::Active; t->last_activity = std::chrono::steady_clock::now(); ok = true; } }
-        if (ok) { send_simple(peer, OP_RESUME, id); return true; }
+        { std::lock_guard<std::mutex> lk(t->mtx); if (t->status == State::Paused) { t->status = State::Active; t->last_activity = std::chrono::steady_clock::now(); ok = true; } }
+        if (ok) { send_simple(peer, OP_RESUME, id); return {}; }
     }
-    return false;
+    if (!found) return no_transfer(id);
+    return Error{Errc::invalid_state, std::format("transfer {} is not paused", id)};
 }
 
 // ── Progress callbacks ────────────────────────────────────────────────────────
@@ -1179,8 +1207,8 @@ void FileTransfer::maintenance_loop() {
             for (auto& [peer, m] : incoming_) for (auto& [id, t] : m) in.push_back(t);
         }
 
-        auto expired = [&](Status status, std::chrono::steady_clock::time_point since) {
-            const uint32_t limit = (status == Status::Pending) ? offer_timeout : idle_timeout;
+        auto expired = [&](State status, std::chrono::steady_clock::time_point since) {
+            const uint32_t limit = (status == State::Pending) ? offer_timeout : idle_timeout;
             return limit > 0
                 && std::chrono::duration_cast<std::chrono::seconds>(now - since).count() > limit;
         };
@@ -1188,23 +1216,23 @@ void FileTransfer::maintenance_loop() {
         for (auto& t : out) {
             bool stale = false;
             { std::lock_guard<std::mutex> lk(t->mtx);
-              if (!t->finished && t->status != Status::Paused && expired(t->status, t->last_activity))
+              if (!t->finished && t->status != State::Paused && expired(t->status, t->last_activity))
                   stale = true; }
             if (stale) { LOG_WARN("filexfer", "outgoing transfer " << t->id << " timed out"); send_complete(t->peer, t->id, false); finish_outgoing(t, false); }
         }
         for (auto& t : in) {
             bool stale = false;
             { std::lock_guard<std::mutex> lk(t->mtx);
-              if (!t->finished && t->status != Status::Paused && expired(t->status, t->last_activity))
+              if (!t->finished && t->status != State::Paused && expired(t->status, t->last_activity))
                   stale = true; }
             // A Pending incoming transfer is an offer our own app never answered.
             // It used to be exempt from every deadline and so leaked for the life
             // of the process; reclaiming it is a reject, not a network failure.
             bool pending = false;
-            { std::lock_guard<std::mutex> lk(t->mtx); pending = (t->status == Status::Pending); }
+            { std::lock_guard<std::mutex> lk(t->mtx); pending = (t->status == State::Pending); }
             if (stale && pending) {
                 LOG_WARN("filexfer", "incoming offer " << t->id << " was never answered; rejecting");
-                reject(t->peer, t->id);
+                static_cast<void>(reject(t->peer, t->id));  // gone already is as good
             } else if (stale) {
                 LOG_WARN("filexfer", "incoming transfer " << t->id << " timed out"); send_complete(t->peer, t->id, false); finish_incoming(t, false, "timed out");
             }

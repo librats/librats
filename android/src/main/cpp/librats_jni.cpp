@@ -500,6 +500,11 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
 
 // ---- construction and lifecycle ----
 
+JNIEXPORT jstring JNICALL
+Java_com_librats_RatsNode_nativeLastErrorMessage(JNIEnv* env, jclass) {
+    return to_jstring(env, rats_last_error_message());
+}
+
 JNIEXPORT jlong JNICALL
 Java_com_librats_RatsNode_nativeCreate(JNIEnv* env, jclass, jobject config) {
     rats_config_t cfg{};   // zero is the default in every field

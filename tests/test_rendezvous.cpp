@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include "test_status.h"
 #include "test_paths.h"
 #include "udp_forwarder.h"
 
@@ -165,22 +166,22 @@ private:
 class PunchRecorder final : public Subsystem, public HolePunchService, public Recorder {
 public:
     void attach(NodeContext& ctx) override { ctx.services.provide<HolePunchService>(this); }
-    void start() override {}
+    Status start() override { return {}; }
     void stop() override {}
-    bool punch(const PeerId& target) override {
+    Status punch(const PeerId& target) override {
         note(target);
-        return true;
+        return {};
     }
 };
 
 class RelayRecorder final : public Subsystem, public RelayService, public Recorder {
 public:
     void attach(NodeContext& ctx) override { ctx.services.provide<RelayService>(this); }
-    void start() override {}
+    Status start() override { return {}; }
     void stop() override {}
-    bool connect_via_relay(const PeerId& target) override {
+    Status connect_via_relay(const PeerId& target) override {
         note(target);
-        return true;
+        return {};
     }
 };
 
@@ -242,7 +243,7 @@ PeerId some_id(uint8_t first) {
 TEST(Rendezvous, PeersOfOneKeyMeetThroughTheServerAndOnlyThey) {
     Node server(node_config());
     auto* rendezvous = server.add_subsystem(std::make_unique<Rendezvous>(serving()));
-    ASSERT_TRUE(server.start());
+    ASSERT_OK(server.start());
     const uint16_t port = server.listen_port();
 
     Node a(node_config()), b(node_config()), c(node_config());
@@ -270,7 +271,7 @@ TEST(Rendezvous, PeersOfOneKeyMeetThroughTheServerAndOnlyThey) {
 TEST(Rendezvous, KeysGivenAsANodeRunsAreRegisteredAtOnce) {
     Node server(node_config());
     auto* rendezvous = server.add_subsystem(std::make_unique<Rendezvous>(serving()));
-    ASSERT_TRUE(server.start());
+    ASSERT_OK(server.start());
     const uint16_t port = server.listen_port();
 
     Node a(node_config()), b(node_config()), c(node_config());
@@ -305,7 +306,7 @@ TEST(Rendezvous, KeysGivenAsANodeRunsAreRegisteredAtOnce) {
 TEST(Rendezvous, AServerOfTheConfigIsKnownAsItConnects) {
     Node server(node_config());
     server.add_subsystem(std::make_unique<Rendezvous>(serving()));
-    ASSERT_TRUE(server.start());
+    ASSERT_OK(server.start());
 
     Node a(node_config());
     auto* rendezvous =
@@ -314,7 +315,7 @@ TEST(Rendezvous, AServerOfTheConfigIsKnownAsItConnects) {
     a.on_peer_connected([&](const Peer& peer) { known = rendezvous->is_server(peer.id()); });
     std::atomic<int> found{0};
     rendezvous->on_server_found([&](const PeerId&) { ++found; });
-    ASSERT_TRUE(a.start());
+    ASSERT_OK(a.start());
     ASSERT_TRUE(wait_for([&] { return known.load() != -1; }));
     EXPECT_EQ(known.load(), 1);
     std::this_thread::sleep_for(200ms);
@@ -328,7 +329,7 @@ TEST(Rendezvous, AServerOfTheConfigIsKnownAsItConnects) {
 TEST(Rendezvous, ANodeRegistersWithAServerItLearnsOfByItsHello) {
     Node server(node_config());
     server.add_subsystem(std::make_unique<Rendezvous>(serving()));
-    ASSERT_TRUE(server.start());
+    ASSERT_OK(server.start());
 
     Node a(node_config()), b(node_config());
     auto* rendezvous = a.add_subsystem(std::make_unique<Rendezvous>(meeting("room", 0)));
@@ -356,10 +357,10 @@ TEST(Rendezvous, ANodeRegistersWithAServerItLearnsOfByItsHello) {
 TEST(Rendezvous, ARegistrationEndsWithItsConnection) {
     Node server(node_config());
     auto* rendezvous = server.add_subsystem(std::make_unique<Rendezvous>(serving()));
-    ASSERT_TRUE(server.start());
+    ASSERT_OK(server.start());
     Node a(node_config());
     a.add_subsystem(std::make_unique<Rendezvous>(meeting("room", server.listen_port())));
-    ASSERT_TRUE(a.start());
+    ASSERT_OK(a.start());
     ASSERT_TRUE(wait_for([&] { return rendezvous->registrations() == 1; }));
 
     a.stop();
@@ -374,7 +375,7 @@ TEST(Rendezvous, AServerKeepsSoManyPeersUnderAKey) {
     config.max_peers_per_key = 2;
     Node server(node_config());
     auto* rendezvous = server.add_subsystem(std::make_unique<Rendezvous>(config));
-    ASSERT_TRUE(server.start());
+    ASSERT_OK(server.start());
     const uint16_t port = server.listen_port();
 
     Node a(node_config()), b(node_config()), c(node_config());
@@ -383,7 +384,7 @@ TEST(Rendezvous, AServerKeepsSoManyPeersUnderAKey) {
     ASSERT_TRUE(a.start() && b.start());
     ASSERT_TRUE(wait_for([&] { return rendezvous->registrations() == 2 && connected(a, b); }));
     c.add_subsystem(std::make_unique<Rendezvous>(meeting("room", port)));
-    ASSERT_TRUE(c.start());
+    ASSERT_OK(c.start());
 
     EXPECT_TRUE(wait_for([&] { return connected(c, a) && connected(c, b); }))
         << "the one past the cap was not answered";
@@ -464,9 +465,9 @@ TEST(Rendezvous, WithoutARelayAPeerNotReachedIsPunched) {
 TEST(Rendezvous, IgnoresMalformedMessages) {
     Node server(node_config());
     auto* rendezvous = server.add_subsystem(std::make_unique<Rendezvous>(serving()));
-    ASSERT_TRUE(server.start());
+    ASSERT_OK(server.start());
     Node a(node_config());
-    ASSERT_TRUE(a.start());
+    ASSERT_OK(a.start());
     a.connect("127.0.0.1", server.listen_port());
     ASSERT_TRUE(wait_for([&] { return a.peer_count() == 1; }));
 
@@ -486,18 +487,18 @@ TEST(Rendezvous, IgnoresMalformedMessages) {
 TEST(Rendezvous, AServerLostIsDialedAgain) {
     auto server = std::make_unique<Node>(node_config());
     server->add_subsystem(std::make_unique<Rendezvous>(serving()));
-    ASSERT_TRUE(server->start());
+    ASSERT_OK(server->start());
     const uint16_t port = server->listen_port();
 
     Node a(node_config());
     auto* rendezvous = a.add_subsystem(std::make_unique<Rendezvous>(meeting("room", port)));
-    ASSERT_TRUE(a.start());
+    ASSERT_OK(a.start());
     ASSERT_TRUE(wait_for([&] { return rendezvous->is_server(server->local_id()); }));
 
     server->stop();
     server = std::make_unique<Node>(node_config(port));
     auto* again = server->add_subsystem(std::make_unique<Rendezvous>(serving()));
-    ASSERT_TRUE(server->start());
+    ASSERT_OK(server->start());
     EXPECT_TRUE(wait_for([&] { return rendezvous->is_server(server->local_id()); }));
     EXPECT_TRUE(wait_for([&] { return again->registrations() == 1; }));
     a.stop();
@@ -512,7 +513,7 @@ TEST(Rendezvous, AServerLostIsDialedAgain) {
 TEST(Rendezvous, AServerTellsThoseAPeerMeetsWhereItMovedAndItWhereTheyAre) {
     Node server(node_config());
     server.add_subsystem(std::make_unique<Rendezvous>(serving()));
-    ASSERT_TRUE(server.start());
+    ASSERT_OK(server.start());
     // Both register by hand, and keep what they are told.
     Node a(node_config()), b(node_config());
     Heard heard_a(a), heard_b(b);
@@ -553,7 +554,7 @@ TEST(Rendezvous, AServerTellsThoseAPeerMeetsWhereItMovedAndItWhereTheyAre) {
 TEST(Rendezvous, APeerThatMovedIsDialedThoughConnected) {
     Unreached test([](Node&) {});
     Node b(node_config());
-    ASSERT_TRUE(b.start());
+    ASSERT_OK(b.start());
     ASSERT_TRUE(test.start());
     test.hello();
     test.a.connect("127.0.0.1", b.listen_port());
@@ -673,7 +674,7 @@ TEST(Rendezvous, AServerTellsAPeerOfTheOtherServersAndOfOneThatCame) {
     config.refresh = 200ms;
     auto* rendezvous = a.add_subsystem(std::make_unique<Rendezvous>(config));
     ToldOfServers told(*rendezvous);
-    ASSERT_TRUE(a.start());
+    ASSERT_OK(a.start());
     ASSERT_TRUE(wait_for([&] { return told.times() == 1; }));
     EXPECT_EQ(told.last().first, first.local_id());
     EXPECT_EQ(told.last().second, std::vector<uint16_t>{second.listen_port()});
@@ -721,7 +722,7 @@ TEST(Rendezvous, ServersAreHeardOfFromAServerAlone) {
 
     // Told by hand, as a server it said Hello: heard.
     Node hand_made(node_config());
-    ASSERT_TRUE(hand_made.start());
+    ASSERT_OK(hand_made.start());
     hand_made.connect("127.0.0.1", a.listen_port());
     ASSERT_TRUE(wait_for([&] { return hand_made.peer_count() == 1; }));
     const Bytes hi = hello();
@@ -830,7 +831,7 @@ TEST(Rendezvous, NodesMeetAtTheServersTheyChoseOfThoseTheyKnow) {
     for (int i = 0; i < 3; ++i) {
         servers.push_back(std::make_unique<Node>(node_config()));
         serving_at.push_back(servers.back()->add_subsystem(std::make_unique<Rendezvous>(serving())));
-        ASSERT_TRUE(servers.back()->start());
+        ASSERT_OK(servers.back()->start());
         at.emplace_back("127.0.0.1", servers.back()->listen_port());
     }
     const auto knowing = [&](std::vector<HostEndpoint> candidates) {
@@ -897,23 +898,23 @@ private:
 TEST(Rendezvous, AWatcherIsToldAsAKeyIsRegisteredAndAsItsPeersGo) {
     Node server(node_config());
     auto* rendezvous = server.add_subsystem(std::make_unique<Rendezvous>(serving()));
-    ASSERT_TRUE(server.start());
+    ASSERT_OK(server.start());
     const uint16_t port = server.listen_port();
 
     Node w(node_config());
     auto* at_w = w.add_subsystem(std::make_unique<Rendezvous>(watching({"ann"}, port)));
     Watched told(*at_w);
-    ASSERT_TRUE(w.start());
+    ASSERT_OK(w.start());
     ASSERT_TRUE(wait_for([&] { return rendezvous->watches() == 1; }));
     EXPECT_EQ(at_w->registered("ann"), 0u);
 
     Node a(node_config()), b(node_config());
     a.add_subsystem(std::make_unique<Rendezvous>(meeting("ann", port)));
     b.add_subsystem(std::make_unique<Rendezvous>(meeting("ann", port)));
-    ASSERT_TRUE(a.start());
+    ASSERT_OK(a.start());
     EXPECT_TRUE(wait_for([&] { return at_w->registered("ann") == 1; }));
     EXPECT_EQ(told.last("ann"), std::optional<size_t>(1));
-    ASSERT_TRUE(b.start());
+    ASSERT_OK(b.start());
     EXPECT_TRUE(wait_for([&] { return at_w->registered("ann") == 2; }));
 
     b.stop();
@@ -933,7 +934,7 @@ TEST(Rendezvous, AWatcherIsToldAsAKeyIsRegisteredAndAsItsPeersGo) {
 TEST(Rendezvous, AKeyLeftOutIsTakenBack) {
     Node server(node_config());
     auto* rendezvous = server.add_subsystem(std::make_unique<Rendezvous>(serving()));
-    ASSERT_TRUE(server.start());
+    ASSERT_OK(server.start());
     const uint16_t port = server.listen_port();
 
     Node w(node_config()), a(node_config()), c(node_config());
@@ -950,7 +951,7 @@ TEST(Rendezvous, AKeyLeftOutIsTakenBack) {
     EXPECT_TRUE(wait_for([&] { return at_w->registered("ann") == 0; }));
     EXPECT_TRUE(wait_for([&] { return rendezvous->registrations() == 1; }));
     c.add_subsystem(std::make_unique<Rendezvous>(meeting("ann", port)));
-    ASSERT_TRUE(c.start());
+    ASSERT_OK(c.start());
     EXPECT_TRUE(wait_for([&] { return at_w->registered("ann") == 1; }));
     std::this_thread::sleep_for(300ms);
     EXPECT_FALSE(connected(c, a)) << "introduced under a key taken back";
@@ -966,7 +967,7 @@ TEST(Rendezvous, AKeyLeftOutIsTakenBack) {
 TEST(Rendezvous, WatchedKeysAreReplacedWholeAndTheWatcherIsNotCounted) {
     Node server(node_config());
     auto* rendezvous = server.add_subsystem(std::make_unique<Rendezvous>(serving()));
-    ASSERT_TRUE(server.start());
+    ASSERT_OK(server.start());
     const uint16_t port = server.listen_port();
 
     Node w(node_config()), a(node_config()), b(node_config());
@@ -974,14 +975,14 @@ TEST(Rendezvous, WatchedKeysAreReplacedWholeAndTheWatcherIsNotCounted) {
     config.keys = {"ann"};
     auto* at_w = w.add_subsystem(std::make_unique<Rendezvous>(config));
     Watched told(*at_w);
-    ASSERT_TRUE(w.start());
+    ASSERT_OK(w.start());
     ASSERT_TRUE(wait_for(
         [&] { return rendezvous->watches() == 2 && rendezvous->registrations() == 1; }));
     std::this_thread::sleep_for(200ms);
     EXPECT_EQ(at_w->registered("ann"), 0u) << "counted itself";
 
     a.add_subsystem(std::make_unique<Rendezvous>(meeting("ann", port)));
-    ASSERT_TRUE(a.start());
+    ASSERT_OK(a.start());
     EXPECT_TRUE(wait_for([&] { return at_w->registered("ann") == 1; }));
 
     at_w->set_watched({"bob"});
@@ -990,7 +991,7 @@ TEST(Rendezvous, WatchedKeysAreReplacedWholeAndTheWatcherIsNotCounted) {
     const int times = told.times();
     a.stop();
     b.add_subsystem(std::make_unique<Rendezvous>(meeting("bob", port)));
-    ASSERT_TRUE(b.start());
+    ASSERT_OK(b.start());
     EXPECT_TRUE(wait_for([&] { return at_w->registered("bob") == 1; }));
     std::this_thread::sleep_for(200ms);
     EXPECT_EQ(told.times(), times + 1) << "told of a key no longer watched";
@@ -1007,7 +1008,7 @@ TEST(Rendezvous, WatchedKeysAreReplacedWholeAndTheWatcherIsNotCounted) {
 TEST(Rendezvous, AServerLostCountsNoLonger) {
     Node server(node_config());
     server.add_subsystem(std::make_unique<Rendezvous>(serving()));
-    ASSERT_TRUE(server.start());
+    ASSERT_OK(server.start());
     const uint16_t port = server.listen_port();
 
     Node w(node_config()), a(node_config());
@@ -1031,15 +1032,15 @@ TEST(Rendezvous, AServerKeepsSoManyWatches) {
     config.max_watchers_per_key = 1;
     Node server(node_config());
     auto* rendezvous = server.add_subsystem(std::make_unique<Rendezvous>(config));
-    ASSERT_TRUE(server.start());
+    ASSERT_OK(server.start());
     const uint16_t port = server.listen_port();
 
     Node w(node_config()), v(node_config());
     w.add_subsystem(std::make_unique<Rendezvous>(watching({"ann", "bob", "cat"}, port)));
-    ASSERT_TRUE(w.start());
+    ASSERT_OK(w.start());
     ASSERT_TRUE(wait_for([&] { return rendezvous->watches() == 2; }));
     v.add_subsystem(std::make_unique<Rendezvous>(watching({"ann", "dan"}, port)));
-    ASSERT_TRUE(v.start());
+    ASSERT_OK(v.start());
     EXPECT_TRUE(wait_for([&] { return rendezvous->watches() == 3; })) << "dan alone of the second";
     std::this_thread::sleep_for(200ms);
     EXPECT_EQ(rendezvous->watches(), 3u);
@@ -1053,9 +1054,9 @@ TEST(Rendezvous, AServerKeepsSoManyWatches) {
 TEST(Rendezvous, IgnoresMalformedWatches) {
     Node server(node_config());
     auto* rendezvous = server.add_subsystem(std::make_unique<Rendezvous>(serving()));
-    ASSERT_TRUE(server.start());
+    ASSERT_OK(server.start());
     Node a(node_config());
-    ASSERT_TRUE(a.start());
+    ASSERT_OK(a.start());
     a.connect("127.0.0.1", server.listen_port());
     ASSERT_TRUE(wait_for([&] { return a.peer_count() == 1; }));
     const PeerId to = server.local_id();
@@ -1082,14 +1083,14 @@ TEST(Rendezvous, AWatchPastTheBudgetIsToldAgain) {
     config.watch_budget = 1;
     Node server(node_config());
     auto* rendezvous = server.add_subsystem(std::make_unique<Rendezvous>(config));
-    ASSERT_TRUE(server.start());
+    ASSERT_OK(server.start());
     const uint16_t port = server.listen_port();
 
     Node w(node_config());
     Rendezvous::Config watcher = watching({"ann"}, port);
     watcher.refresh = 1500ms;  // past the server's window of a second
     auto* at_w = w.add_subsystem(std::make_unique<Rendezvous>(watcher));
-    ASSERT_TRUE(w.start());
+    ASSERT_OK(w.start());
     ASSERT_TRUE(wait_for([&] { return rendezvous->watches() == 1; }));
     at_w->set_watched({"ann", "bob"});  // in the same window: dropped
     std::this_thread::sleep_for(200ms);

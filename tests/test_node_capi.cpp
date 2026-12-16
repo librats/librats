@@ -127,6 +127,8 @@ TEST(NodeCApiTest, AnImpossibleConfigIsRefused) {
     rats_config_t cfg{};
     cfg.transports = 0x4;   // no such transport
     EXPECT_EQ(rats_create(&cfg), nullptr);
+    EXPECT_NE(std::string(rats_last_error_message()).find("transports"), std::string::npos)
+        << "the message names the field: " << rats_last_error_message();
 
     cfg = rats_config_t{};
     cfg.preferred_transport = RATS_TRANSPORT_RELAY;   // a relay is never dialed
@@ -672,8 +674,10 @@ TEST(NodeCApiTest, FileTransferNegativePaths) {
     EXPECT_EQ(rats_cancel_file(node, self, 999999u), RATS_ERR_NOT_FOUND);
     EXPECT_EQ(rats_pause_file(node, self, 999999u), RATS_ERR_NOT_FOUND);
     EXPECT_EQ(rats_resume_file(node, self, 999999u), RATS_ERR_NOT_FOUND);
-    EXPECT_EQ(rats_accept_file(node, self, 999999u, "dest.bin"), RATS_OK);   // nothing to accept: no-op
-    EXPECT_EQ(rats_reject_file(node, self, 999999u), RATS_OK);
+    EXPECT_EQ(rats_accept_file(node, self, 999999u, "dest.bin"), RATS_ERR_NOT_FOUND);
+    EXPECT_NE(std::string(rats_last_error_message()).find("999999"), std::string::npos)
+        << rats_last_error_message();
+    EXPECT_EQ(rats_reject_file(node, self, 999999u), RATS_ERR_NOT_FOUND);
 
     rats_destroy(node);
 }
@@ -828,7 +832,10 @@ public:
     explicit RecordingSubsystem(Lifecycle& life) : life_(life) {}
     ~RecordingSubsystem() override { ++life_.destroyed; }
     void attach(librats::NodeContext&) override { ++life_.attached; }
-    void start() override { ++life_.started; }
+    librats::Status start() override {
+        ++life_.started;
+        return {};
+    }
     void stop() override { ++life_.stopped; }
 
 private:
@@ -876,6 +883,34 @@ TEST(NodeCApiTest, BitTorrentIsUnavailableWithoutTheFeature) {
 #endif
 
 // ─── process-wide ───────────────────────────────────────────────────────────
+
+// rats_last_error_message() says what failed and why: the OS's reason for a bind,
+// the C layer's own for a bad argument. A call that succeeds leaves it alone, and
+// each thread has its own.
+TEST(NodeCApiTest, LastErrorMessageSaysWhatFailed) {
+    rats_config_t cfg{};
+    cfg.bind_address = "192.0.2.1";   // TEST-NET-1: never an address of this host
+    rats_t node = rats_create(&cfg);
+    ASSERT_NE(node, nullptr);
+    EXPECT_EQ(rats_start(node), RATS_ERR_BIND);
+    const std::string bind_error = rats_last_error_message();
+    EXPECT_NE(bind_error.find("192.0.2.1"), std::string::npos) << bind_error;
+
+    rats_t other = make_server();   // succeeds: the message stays
+    ASSERT_NE(other, nullptr);
+    EXPECT_EQ(rats_last_error_message(), bind_error);
+
+    std::string elsewhere = "unset";
+    std::thread([&] { elsewhere = rats_last_error_message(); }).join();
+    EXPECT_EQ(elsewhere, "") << "another thread has its own";
+
+    EXPECT_EQ(rats_send(other, "not-hex", "chat", "x", 1, 0), RATS_ERR_INVALID_ARG);
+    EXPECT_STRNE(rats_last_error_message(), "");
+    EXPECT_NE(rats_last_error_message(), bind_error);
+
+    rats_destroy(other);
+    rats_destroy(node);
+}
 
 TEST(NodeCApiTest, NamesAndVersion) {
     EXPECT_STREQ(rats_error_str(RATS_ERR_DECLINED), "RATS_ERR_DECLINED");

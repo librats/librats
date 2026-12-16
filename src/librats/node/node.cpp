@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <format>
 #include <memory>
 #include <utility>
 
@@ -157,7 +158,7 @@ Node::~Node() {
 
 MessageJson* Node::json() noexcept { return subsystem<MessageJson>(); }
 
-bool Node::open_listeners() {
+Status Node::open_listeners() {
     // Attempts at finding a port that is free for BOTH transports. A clash
     // between the two is unlikely (TCP and UDP have separate port spaces) but it
     // is not impossible, and silently landing on mismatched ports would make
@@ -171,23 +172,21 @@ bool Node::open_listeners() {
     const bool listen_tcp = config_.enable_listen && config_.enable_tcp;
     const bool listen_udp = config_.enable_listen && config_.enable_udp;
 
-    if (config_.enable_listen && !listen_tcp && !listen_udp) {
-        LOG_ERROR("node", "enable_listen is set but neither transport is enabled");
-        return false;
-    }
+    if (config_.enable_listen && !listen_tcp && !listen_udp)
+        return Error{Errc::invalid_argument, "enable_listen is set but neither TCP nor UDP is enabled"};
 
     if (!config_.enable_listen) {
         // Dial-only. TCP needs no socket up front, but the datagram transport
         // still wants its one shared socket — that single socket is what gives
         // every peer one NAT mapping instead of one each. It just does not need a
         // predictable port, since nobody dials us.
-        if (!config_.enable_udp) return true;
+        if (!config_.enable_udp) return {};
         udp_socket_ = create_udp_socket(0, config_.bind_address, family);
         if (!is_valid_socket(udp_socket_))
             LOG_WARN("node", "Could not open a UDP socket; dials will fall back to TCP");
         else
             reactors_->listen_udp(udp_socket_, family, config_.congestion_control, udp_limits_for(config_, identity_));
-        return true;
+        return {};
     }
 
     for (int attempt = 0; attempt < kBindAttempts; ++attempt) {
@@ -242,6 +241,8 @@ bool Node::open_listeners() {
         if (listen_tcp) {
             tcp = create_tcp_server(port, 128, config_.bind_address, family);
             if (!is_valid_socket(tcp)) {
+                // Read before close_socket() below can overwrite it.
+                Error error = last_socket_error();
                 // A port that is taken, or that Windows keeps reserved, is the
                 // bind failure another port can answer. Every other one — no
                 // permission for a privileged port, a bind address that is not on
@@ -255,9 +256,8 @@ bool Node::open_listeners() {
                     LOG_WARN("node", "TCP port " << port << " is unavailable, trying another");
                     continue;
                 }
-                LOG_ERROR("node", "Failed to listen on "
-                          << config_.bind_address << ":" << port);
-                return false;
+                return std::move(error).with_context("listening on TCP {}:{}",
+                                                     config_.bind_address, port);
             }
             if (port == 0) port = static_cast<uint16_t>(get_bound_port(tcp));
         }
@@ -289,9 +289,8 @@ bool Node::open_listeners() {
                     LOG_WARN("node", "UDP port " << port << " is unavailable, trying another");
                     continue;
                 }
-                LOG_ERROR("node", "Failed to listen on UDP "
-                          << config_.bind_address << ":" << port);
-                return false;
+                return last_socket_error().with_context("listening on UDP {}:{}",
+                                                        config_.bind_address, port);
             }
         }
 
@@ -311,25 +310,26 @@ bool Node::open_listeners() {
             reactors_->listen_udp(udp, family, config_.congestion_control, udp_limits_for(config_, identity_));
             transports_ |= PeerTransportUdp;
         }
-        return true;
+        return {};
     }
 
     // Reached only by running the port range off its end; the last attempt does
     // not retry, it settles for the transport it has.
-    LOG_ERROR("node", "No free port found from " << config_.listen_port
-              << " upward for " << config_.bind_address);
-    return false;
+    return Error{Errc::address_in_use,
+                 std::format("no free port from {} upward on {}", config_.listen_port,
+                             config_.bind_address.empty() ? "any address" : config_.bind_address)};
 }
 
-bool Node::start() {
-    if (running_.exchange(true)) return false;
+Status Node::start() {
+    if (running_.exchange(true)) return Error{Errc::invalid_state, "the node is already running"};
     init_socket_library();
 
     dialer_->start();  // a node may be restarted; clear any state from the last run
 
-    if (!open_listeners()) {
+    if (Status listening = open_listeners(); !listening) {
         running_.store(false);
-        return false;
+        LOG_ERROR("node", "Node failed to start: " << listening.error().message());
+        return listening;
     }
     if (reactors_->has_udp()) {
         reactors_->pick(TransportKind::Udp).on_foreign_datagram(
@@ -357,7 +357,20 @@ bool Node::start() {
 
     reactors_->start();
 
-    for (auto& s : subsystems_) s->start();
+    // A subsystem the application asked for that cannot run fails the start: a
+    // node without the discovery or transfer it was configured with is not the
+    // node that was asked for. What did come up goes down again, in the order
+    // stop() takes it, and the failing subsystem itself has left nothing running.
+    for (size_t i = 0; i < subsystems_.size(); ++i) {
+        Status started = subsystems_[i]->start();
+        if (started) continue;
+        for (size_t j = i; j-- > 0;) subsystems_[j]->stop();
+        running_.store(false);
+        dialer_->stop();
+        close_network();
+        LOG_ERROR("node", "Node failed to start: " << started.error().message());
+        return started;
+    }
 
     start_network_monitor();
 
@@ -367,7 +380,7 @@ bool Node::start() {
              << ((transports_ & PeerTransportUdp) ? "udp" : "")
              << ", " << reactors_->size() << " reactor(s), "
              << subsystems_.size() << " subsystem(s))");
-    return true;
+    return {};
 }
 
 void Node::stop() {
@@ -378,7 +391,12 @@ void Node::stop() {
     // earlier one (e.g. Bittorrent borrowing DhtDiscovery's DhtClient) tears down
     // before the dependency it borrowed is itself stopped and destroyed.
     for (auto it = subsystems_.rbegin(); it != subsystems_.rend(); ++it) (*it)->stop();
-    reactors_->stop();                      // then join reactors; close connections
+    close_network();
+    LOG_INFO("node", "Node " << identity_.id.short_hex() << " stopped");
+}
+
+void Node::close_network() {
+    reactors_->stop();                      // join reactors; close connections
     {
         std::lock_guard lock(standby_mutex_);
         standbys_.clear();
@@ -396,7 +414,6 @@ void Node::stop() {
         udp_socket_ = RATS_INVALID_SOCKET;
     }
     transports_ = 0;
-    LOG_INFO("node", "Node " << identity_.id.short_hex() << " stopped");
 }
 
 // ── Host network-change watch ────────────────────────────────────────────────
@@ -472,13 +489,16 @@ void Node::connect(const std::string& host, uint16_t port) {
     dialer_->dial(host, port);
 }
 
-bool Node::dial_direct(const Address& addr, TransportKind kind, const DialProfile& profile) {
-    if (!addr.is_valid()) return false;
-    if (kind == TransportKind::Udp && !reactors_->has_udp()) return false;
-    if (kind == TransportKind::Tcp && !config_.enable_tcp)   return false;
+Status Node::dial_direct(const Address& addr, TransportKind kind, const DialProfile& profile) {
+    if (!addr.is_valid()) return Error{Errc::invalid_argument, "not a dialable address"};
+    if (kind == TransportKind::Udp && !reactors_->has_udp())
+        return Error{Errc::unsupported, "this node has no datagram socket"};
+    if (kind == TransportKind::Tcp && !config_.enable_tcp)
+        return Error{Errc::unsupported, "TCP is disabled on this node"};
     // A relayed circuit is not dialed: it is negotiated with a third node and then
     // adopted (see node/circuit_service.h). There is no address to aim at here.
-    if (kind == TransportKind::Relay) return false;
+    if (kind == TransportKind::Relay)
+        return Error{Errc::invalid_argument, "a relayed connection is not dialed"};
 
     // Straight to the reactor, deliberately around the Dialer: this dial is not a
     // race and must not become one (see node/dial_service.h). The Dialer is left
@@ -486,26 +506,28 @@ bool Node::dial_direct(const Address& addr, TransportKind kind, const DialProfil
     // (reactor, conn) and simply does not match, so the connection's later
     // established/closed reports are no-ops there rather than corrections.
     const ConnId id = reactors_->pick(kind).connect(addr.ip.to_string(), addr.port, kind, profile);
-    return id != kInvalidConnId;
+    if (id == kInvalidConnId) return Error{Errc::unsupported, "this node has no datagram socket"};
+    return {};
 }
 
 // ── CircuitService: a relayed byte stream becomes a peer connection ─────────
 
-std::optional<PeerRoute> Node::adopt_circuit(const PeerId& carrier, std::unique_ptr<Link> link,
-                                             ConnRole role, bool connected) {
-    if (!link) return std::nullopt;
+Result<PeerRoute> Node::adopt_circuit(const PeerId& carrier, std::unique_ptr<Link> link,
+                                      ConnRole role, bool connected) {
+    if (!link) return Error{Errc::invalid_argument, "no link to adopt"};
 
     // The carrier has to still be a peer: it is the only thing this circuit's bytes
     // can travel through, and a connection whose carrier is already gone would
     // simply sit there until the establish deadline reaped it.
     const auto carrier_route = peers_.route(carrier);
-    if (!carrier_route) return std::nullopt;
+    if (!carrier_route) return Error{Errc::not_connected, "the carrier is no longer a peer"};
 
     // Inbound circuits go through the same admission gate as an accepted socket.
     // A relayed connection is cheaper for whoever opens it than a direct one — no
     // NAT to get through, someone else's bandwidth — so if anything it deserves the
     // gate more, not less.
-    if (role == ConnRole::Inbound && !admit_inbound()) return std::nullopt;
+    if (role == ConnRole::Inbound && !admit_inbound())
+        return Error{Errc::limit_exceeded, "this node is at its peer limit"};
 
     Reactor& reactor = reactors_->by_index(carrier_route->reactor);
     // Same reactor as the carrier, which is the whole point: every byte of this
@@ -533,36 +555,38 @@ std::optional<PeerRoute> Node::datagram_route(const PeerId& id) const {
     return peers_.route(id);
 }
 
-std::optional<PeerRoute> Node::dial_relayed(const PeerId& carrier, uint64_t cid,
-                                            ForwardedCircuit circuit) {
+Result<PeerRoute> Node::dial_relayed(const PeerId& carrier, uint64_t cid,
+                                     ForwardedCircuit circuit) {
     const auto route = datagram_route(carrier);
-    if (!route) return std::nullopt;
+    if (!route) return Error{Errc::not_connected, "the carrier is not a datagram peer"};
     Reactor& reactor = reactors_->by_index(route->reactor);
     const ConnId id = reactor.reserve_conn_id();
     reactor.connect_relayed(id, route->conn, cid, std::move(circuit));
     return PeerRoute{route->reactor, id};
 }
 
-std::optional<PeerRoute> Node::expect_relayed(const PeerId& carrier, uint64_t cid,
-                                              ForwardedCircuit circuit) {
+Result<PeerRoute> Node::expect_relayed(const PeerId& carrier, uint64_t cid,
+                                       ForwardedCircuit circuit) {
     const auto route = datagram_route(carrier);
+    if (!route) return Error{Errc::not_connected, "the carrier is not a datagram peer"};
     // The same gate adopt_circuit applies, for the same reason.
-    if (!route || !admit_inbound()) return std::nullopt;
+    if (!admit_inbound()) return Error{Errc::limit_exceeded, "this node is at its peer limit"};
     Reactor& reactor = reactors_->by_index(route->reactor);
     const ConnId id = reactor.reserve_conn_id();
     reactor.expect_relayed(id, route->conn, cid, std::move(circuit));
     return PeerRoute{route->reactor, id};
 }
 
-bool Node::forward_datagrams(const PeerId& dialer, const PeerId& responder, uint64_t cid,
-                             std::shared_ptr<std::atomic<uint64_t>> bytes, uint64_t rate,
-                             uint64_t burst) {
+Status Node::forward_datagrams(const PeerId& dialer, const PeerId& responder, uint64_t cid,
+                               std::shared_ptr<std::atomic<uint64_t>> bytes, uint64_t rate,
+                               uint64_t burst) {
     const auto from = datagram_route(dialer);
     const auto to   = datagram_route(responder);
-    if (!from || !to || from->reactor != to->reactor) return false;
+    if (!from || !to || from->reactor != to->reactor)
+        return Error{Errc::unsupported, "the two ends are not datagram peers on one socket"};
     reactors_->by_index(from->reactor).forward_datagrams(from->conn, to->conn, cid, std::move(bytes),
                                                          rate, burst);
-    return true;
+    return {};
 }
 
 void Node::stop_forwarding(uint64_t cid) {

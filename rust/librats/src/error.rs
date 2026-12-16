@@ -78,3 +78,16 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+/// What the last failing librats call on this thread failed at, and why — e.g.
+/// `"listening on TCP 0.0.0.0:8080: address in use (posix 98)"`. An [`Error`]
+/// says which kind of failure it was; this says what exactly, for people and
+/// logs. Read it right after the call returns `Err`, on the same thread: the
+/// next failure on the thread replaces it. Empty before any failure.
+pub fn last_error_message() -> String {
+    // SAFETY: never NULL; points at this thread's buffer, valid until the next
+    // failing call on this thread — and it is copied out before returning.
+    unsafe { std::ffi::CStr::from_ptr(sys::rats_last_error_message()) }
+        .to_string_lossy()
+        .into_owned()
+}

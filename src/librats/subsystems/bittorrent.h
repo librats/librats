@@ -59,7 +59,7 @@ public:
 
     // — Subsystem —
     void attach(NodeContext& ctx) override;
-    void start() override;
+    Status start() override;
     void stop() override;
 
     /// The underlying client — drive torrents through it (add_magnet,

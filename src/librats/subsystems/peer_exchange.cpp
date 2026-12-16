@@ -57,7 +57,7 @@ void PeerExchange::attach(NodeContext& ctx) {
     network_->on_dial_failed([this](const Address& addr) { on_dial_failed(addr); });
 }
 
-void PeerExchange::start() {
+Status PeerExchange::start() {
     // Resolved here rather than in attach(): HolePunch may be attached after us, and
     // every attach() runs before any start(). Stored before running_ goes true, so a
     // dial failure arriving on a reactor thread never sees a half-initialised state.
@@ -65,6 +65,7 @@ void PeerExchange::start() {
                      ? services_->get<HolePunchService>()
                      : nullptr);
     running_.store(true);
+    return {};
 }
 
 void PeerExchange::stop() {
@@ -235,7 +236,8 @@ void PeerExchange::on_dial_failed(const Address& address) {
 
     LOG_DEBUG("pex", "Peer " << target.short_hex() << " would not dial at "
               << address.to_string() << "; asking for a hole punch");
-    punch->punch(target);
+    if (Status punching = punch->punch(target); !punching)
+        LOG_DEBUG("pex", "No punch to " << target.short_hex() << ": " << punching.error().message());
 }
 
 void PeerExchange::remember_dial(const Address& addr, const PeerId& id) {

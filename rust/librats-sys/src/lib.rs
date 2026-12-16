@@ -262,6 +262,7 @@ pub type rats_file_complete_cb = Option<
 
 extern "C" {
     pub fn rats_error_str(err: rats_error_t) -> *const c_char;
+    pub fn rats_last_error_message() -> *const c_char;
     pub fn rats_close_reason_str(reason: rats_close_reason_t) -> *const c_char;
 
     // Configuration and lifecycle

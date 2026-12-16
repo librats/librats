@@ -19,7 +19,17 @@ public class RatsException extends RuntimeException {
 
     /** A failed native call: "{@code operation} failed: {@code <description>}". */
     public RatsException(ErrorCode errorCode, String operation) {
-        super(operation + " failed: " + errorCode.message());
+        this(errorCode, operation, null);
+    }
+
+    /**
+     * A failed native call with the library's account of it, e.g.
+     * "start failed: listening on TCP 0.0.0.0:8080: address in use (posix 98)";
+     * the code's description where there is none.
+     */
+    public RatsException(ErrorCode errorCode, String operation, String detail) {
+        super(operation + " failed: "
+                + (detail == null || detail.isEmpty() ? errorCode.message() : detail));
         this.errorCode = errorCode;
     }
 

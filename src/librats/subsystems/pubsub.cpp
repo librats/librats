@@ -112,13 +112,14 @@ void PubSub::attach(NodeContext& ctx) {
     network_->on_peer_disconnected([this](const PeerId& id, CloseReason) { on_peer_gone(id); });
 }
 
-void PubSub::start() {
-    if (running_.exchange(true)) return;
+Status PubSub::start() {
+    if (running_.exchange(true)) return {};
     {
         std::lock_guard<std::mutex> lock(mcache_mutex_);
         if (history_.empty()) history_.push_front({});  // current gossip window
     }
     heartbeat_thread_ = std::thread(&PubSub::heartbeat_loop, this);
+    return {};
 }
 
 void PubSub::stop() {

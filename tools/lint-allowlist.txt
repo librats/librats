@@ -4,9 +4,11 @@
 # reformats it and clears its clang-tidy findings (COMMON_MIGRATION.md, step 0.6b); new files
 # are added when they are created.
 
+src/librats/core/result.h
 src/librats/peer
 src/librats/security
 src/librats/wire
 tests/test_frame.cpp
 tests/test_handshake.cpp
 tests/test_peer_table.cpp
+tests/test_status.h

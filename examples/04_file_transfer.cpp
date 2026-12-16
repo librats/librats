@@ -54,7 +54,8 @@ int main(int argc, char** argv) {
     files->on_offer([&](const FileTransfer::Offer& offer) {
         std::cout << "[offer] " << offer.name << " (" << offer.size << " bytes) from "
                   << offer.from.short_hex() << " — accepting\n";
-        files->accept(offer.from, offer.id, dest_dir + "/" + offer.name);
+        if (Status accepted = files->accept(offer.from, offer.id, dest_dir + "/" + offer.name); !accepted)
+            std::cout << "[offer] not accepted: " << accepted.error().message() << "\n";
     });
     files->on_progress([](const FileTransfer::Progress& p) {
         std::cout << "\r[progress] " << static_cast<int>(p.percent()) << "%   " << std::flush;
@@ -69,14 +70,14 @@ int main(int argc, char** argv) {
     node.on_peer_connected([&](const Peer& peer) {
         std::cout << "[+] connected: " << peer.id().short_hex() << "\n";
         if (is_sender) {
-            const uint64_t id = files->send_file(peer.id(), send_path);
-            std::cout << (id ? "sending, transfer id " + std::to_string(id)
-                             : std::string("send failed (unreadable file?)")) << "\n";
+            const Result<uint64_t> id = files->send_file(peer.id(), send_path);
+            if (id) std::cout << "sending, transfer id " << *id << "\n";
+            else    std::cout << "send failed: " << id.error().message() << "\n";
         }
     });
 
-    if (!node.start()) {
-        std::cerr << "failed to start node\n";
+    if (Status started = node.start(); !started) {
+        std::cerr << "failed to start node: " << started.error().message() << "\n";
         return 1;
     }
     std::cout << "node " << node.local_id().short_hex() << " on port " << node.listen_port()

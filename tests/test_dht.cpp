@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include "test_status.h"
 #include <gmock/gmock.h>
 #include "librats/dht/dht.h"
 #include "librats/dht/persistence.h"
@@ -72,11 +73,11 @@ TEST_F(DhtTest, DhtClientStartStopTest) {
     DhtClient client(0);
 
     // Test start
-    EXPECT_TRUE(client.start());
+    EXPECT_OK(client.start());
     EXPECT_TRUE(client.is_running());
 
     // Test double start (should return true)
-    EXPECT_TRUE(client.start());
+    EXPECT_OK(client.start());
     EXPECT_TRUE(client.is_running());
 
     // Test stop
@@ -92,11 +93,11 @@ TEST_F(DhtTest, DhtClientStartStopTest) {
 TEST_F(DhtTest, DhtClientPortBindingTest) {
     // Test binding to specific port
     DhtClient client1(0);  // Auto-assign port
-    EXPECT_TRUE(client1.start());
+    EXPECT_OK(client1.start());
 
     // Test that we can create multiple clients with different ports
     DhtClient client2(0);  // Auto-assign different port
-    EXPECT_TRUE(client2.start());
+    EXPECT_OK(client2.start());
 
     client1.stop();
     client2.stop();
@@ -120,7 +121,7 @@ TEST_F(DhtTest, BootstrapNodesTest) {
 // Test peer discovery (basic functionality)
 TEST_F(DhtTest, PeerDiscoveryBasicTest) {
     DhtClient client(0);
-    EXPECT_TRUE(client.start());
+    EXPECT_OK(client.start());
 
     InfoHash test_hash = create_test_info_hash(0xAA);
 
@@ -139,7 +140,7 @@ TEST_F(DhtTest, PeerDiscoveryBasicTest) {
 // Test peer announcement
 TEST_F(DhtTest, PeerAnnouncementTest) {
     DhtClient client(0);
-    EXPECT_TRUE(client.start());
+    EXPECT_OK(client.start());
 
     InfoHash test_hash = create_test_info_hash(0xBB);
 
@@ -153,7 +154,7 @@ TEST_F(DhtTest, PeerAnnouncementTest) {
 // Test routing table is initially empty
 TEST_F(DhtTest, RoutingTableTest) {
     DhtClient client(0);
-    EXPECT_TRUE(client.start());
+    EXPECT_OK(client.start());
 
     // Initial routing table should be empty
     EXPECT_EQ(client.get_routing_table_size(), 0);
@@ -166,8 +167,8 @@ TEST_F(DhtTest, MultipleClientsTest) {
     DhtClient client1(0);
     DhtClient client2(0);
 
-    EXPECT_TRUE(client1.start());
-    EXPECT_TRUE(client2.start());
+    EXPECT_OK(client1.start());
+    EXPECT_OK(client2.start());
 
     // Both should be running
     EXPECT_TRUE(client1.is_running());
@@ -211,7 +212,7 @@ TEST_F(DhtTest, ErrorHandlingTest) {
     // Test very high port number
     DhtClient client2(70000);
     // This might succeed or fail depending on system, but shouldn't crash
-    bool started = client2.start();
+    const bool started = client2.start().has_value();
     if (started) {
         client2.stop();
     }
@@ -233,7 +234,7 @@ TEST_F(DhtTest, PeerEqualityTest) {
 // Test performance with many node IDs
 TEST_F(DhtTest, PerformanceTest) {
     DhtClient client(0);
-    EXPECT_TRUE(client.start());
+    EXPECT_OK(client.start());
 
     // Test creating many node IDs
     std::vector<NodeId> ids;
@@ -255,7 +256,7 @@ TEST_F(DhtTest, PerformanceTest) {
 // Test concurrent operations
 TEST_F(DhtTest, ConcurrentOperationsTest) {
     DhtClient client(0);
-    EXPECT_TRUE(client.start());
+    EXPECT_OK(client.start());
 
     std::vector<std::thread> threads;
 
@@ -288,7 +289,7 @@ TEST_F(DhtTest, MemoryManagementTest) {
     // Test that clients can be created and destroyed
     for (int i = 0; i < 3; ++i) {
         DhtClient client(0);
-        EXPECT_TRUE(client.start());
+        EXPECT_OK(client.start());
 
         // Do some operations - just test the API, don't wait for timeouts
         InfoHash hash = create_test_info_hash(static_cast<uint8_t>(i));
@@ -302,7 +303,7 @@ TEST_F(DhtTest, MemoryManagementTest) {
 // A throwing user callback must not take the client down (the facade isolates it)
 TEST_F(DhtTest, EdgeCasesTest) {
     DhtClient client(0);
-    EXPECT_TRUE(client.start());
+    EXPECT_OK(client.start());
 
     InfoHash hash = create_test_info_hash(0x00);
 
@@ -332,7 +333,7 @@ TEST_F(DhtTest, StateConsistencyTest) {
     EXPECT_EQ(client.get_routing_table_size(), 0);
 
     // Test state after start
-    EXPECT_TRUE(client.start());
+    EXPECT_OK(client.start());
     EXPECT_TRUE(client.is_running());
 
     // Test state after stop
@@ -340,7 +341,7 @@ TEST_F(DhtTest, StateConsistencyTest) {
     EXPECT_FALSE(client.is_running());
 
     // Test that we can restart
-    EXPECT_TRUE(client.start());
+    EXPECT_OK(client.start());
     EXPECT_TRUE(client.is_running());
 
     client.stop();
@@ -358,7 +359,7 @@ TEST_F(DhtTest, RoutingTablePersistenceTest) {
     // Phase 1: Create client, start it, and save routing table
     {
         DhtClient client1(6882, "", test_data_dir);
-        EXPECT_TRUE(client1.start());
+        EXPECT_OK(client1.start());
 
         // Attempt to bootstrap (this will add some nodes to routing table)
         auto bootstrap_nodes = DhtClient::get_default_bootstrap_nodes();
@@ -385,7 +386,7 @@ TEST_F(DhtTest, RoutingTablePersistenceTest) {
         EXPECT_EQ(client2.get_routing_table_size(), 0);
 
         // Start should load the saved routing table
-        EXPECT_TRUE(client2.start());
+        EXPECT_OK(client2.start());
 
         // Give it a moment to load
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -444,7 +445,7 @@ TEST_F(DhtTest, SeedDirectoryGivesContactsButNotTheNodeId) {
 
     DhtClient client(0, "127.0.0.1", "", AddressFamily::IPv4);
     client.set_seed_directory(seed_dir);
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(client.start());
     EXPECT_EQ(client.get_routing_table_size(), 3u);
     EXPECT_NE(client.get_node_id(), theirs) << "its id its own";
     client.stop();
@@ -460,7 +461,7 @@ TEST_F(DhtTest, DataDirectoryConfigurationTest) {
     client1.set_data_directory("./test_dir");
 
     // Should be able to start and stop without issues
-    EXPECT_TRUE(client1.start());
+    EXPECT_OK(client1.start());
     EXPECT_TRUE(client1.is_running());
 
     // Save routing table (should use the configured directory)
@@ -470,7 +471,7 @@ TEST_F(DhtTest, DataDirectoryConfigurationTest) {
 
     // Test with empty data directory (should default to current directory)
     DhtClient client2(0, "", "");
-    EXPECT_TRUE(client2.start());
+    EXPECT_OK(client2.start());
     client2.stop();
 }
 
@@ -594,7 +595,7 @@ TEST_F(DhtTest, RoutingTableFamilyIsolation) {
 TEST_F(DhtTest, DualStackSamePortCoexistence) {
     const int port = 6890;
     DhtClient v4(port, "", "", AddressFamily::IPv4);
-    ASSERT_TRUE(v4.start());
+    ASSERT_OK(v4.start());
     EXPECT_TRUE(v4.is_running());
 
     DhtClient v6(port, "", "", AddressFamily::IPv6);

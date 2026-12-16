@@ -125,6 +125,10 @@ knowing:
 - A string with an interior NUL is `Error::InvalidArgument`, because it cannot
   cross the C ABI.
 
+An `Error` says which kind of failure it was. `librats::last_error_message()`,
+read right after the call on the same thread, says what exactly failed and why,
+e.g. `listening on TCP 0.0.0.0:8080: address in use (posix 98)`.
+
 **Backpressure.** `send` returns `Ok` once the message is queued. When sending
 in bulk, check `is_writable(peer)` after each send. `false` means stop until
 `on_peer_writable`. A sender that ignores it gets the peer dropped with

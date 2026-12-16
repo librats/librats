@@ -68,7 +68,7 @@ public:
 
     // Subsystem — no background thread; purely event-driven.
     void attach(NodeContext& ctx) override;
-    void start() override {}
+    Status start() override { return {}; }
     void stop() override {}
 
 private:

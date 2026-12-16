@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include "test_status.h"
 #include "test_paths.h"
 
 #include "librats/node/identify.h"
@@ -164,8 +165,8 @@ TEST(IdentifyE2E, InboundPeerBecomesDialable) {
     Node server(listening_config());
     Node client(listening_config());  // client also listens, so it has a dialable port
 
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
 
     client.connect("127.0.0.1", server.listen_port());
     ASSERT_TRUE(wait_for([&] { return client.peer_count() == 1 && server.peer_count() == 1; }));
@@ -191,8 +192,8 @@ TEST(IdentifyE2E, LearnsOwnObservedAddress) {
     Node server(listening_config());
     Node client(listening_config());
 
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
 
     client.connect("127.0.0.1", server.listen_port());
     ASSERT_TRUE(wait_for([&] { return client.peer_count() == 1 && server.peer_count() == 1; }));
@@ -219,8 +220,8 @@ TEST(IdentifyE2E, DatagramPeersReportTheObservedPortToo) {
 
     Node server(cfg);
     Node client(cfg);
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
 
     client.connect("127.0.0.1", server.listen_port());
     ASSERT_TRUE(wait_for([&] { return client.peer_count() == 1 && server.peer_count() == 1; }));
@@ -252,8 +253,8 @@ TEST(IdentifyE2E, TcpPeersReportNoObservedPort) {
 
     Node server(cfg);
     Node client(cfg);
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
 
     client.connect("127.0.0.1", server.listen_port());
     ASSERT_TRUE(wait_for([&] { return client.peer_count() == 1 && server.peer_count() == 1; }));

@@ -59,7 +59,7 @@ librats::Node node(config);
 node.add_subsystem(std::make_unique<librats::PubSub>());            // pub/sub
 node.add_subsystem(std::make_unique<librats::DhtDiscovery>(dht));   // discovery
 
-node.start();   // attach BEFORE this line
+if (!node.start()) return 1;   // attach BEFORE this line; the Status says what failed
 ```
 
 Why build it this way? Because it keeps `Node` from becoming a god-class that
@@ -125,8 +125,7 @@ client.on("chat", [](const Peer&, ByteView msg) {
     /* got the echo */
 });
 
-server.start();
-client.start();
+if (!server.start() || !client.start()) return 1;
 
 client.connect("127.0.0.1", server.listen_port());   // non-blocking dial
 // ... once connected ...
@@ -530,7 +529,8 @@ is present, so callers degrade gracefully when a module is disabled:
 ```cpp
 class Subsystem {
     virtual void attach(NodeContext& ctx) = 0;  // wire up: subscribe / provide / on(type,…)
-    virtual void start() = 0;                    // spin up threads, announce, etc.
+    virtual Status start() = 0;                  // spin up threads, announce, etc.;
+                                                 // an error fails Node::start()
     virtual void stop()  = 0;                    // tear down (called in reverse order)
 };
 ```
@@ -655,7 +655,9 @@ Everything non-C++ except React Native is built on one C ABI:
   `rats_enable_bittorrent`. This mirrors C++'s `add_subsystem`.
 - **Error model:** fallible calls return a `rats_error_t` (`RATS_OK == 0`;
   non-zero is an error — e.g. `RATS_ERR_NOT_ENABLED`, `RATS_ERR_ALREADY_STARTED`,
-  `RATS_ERR_NO_SUCH_PEER`). Pure getters return their value directly.
+  `RATS_ERR_NO_SUCH_PEER`), mapped from the C++ API's `Status` / `Result`;
+  `rats_last_error_message()` says what the last failing call on the thread
+  failed at, and why. Pure getters return their value directly.
 - **Threading is the same as C++:** callbacks fire on a reactor thread — don't
   block in them — and node callbacks must be registered before `rats_start()`.
 

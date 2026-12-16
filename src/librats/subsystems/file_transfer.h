@@ -95,7 +95,7 @@ public:
         std::string temp_directory       = ".";              ///< holds in-progress downloads
     };
 
-    enum class Status   { Pending, Active, Paused, Completed, Failed, Cancelled };
+    enum class State    { Pending, Active, Paused, Completed, Failed, Cancelled };
     enum class Direction { Sending, Receiving };
 
     /// One file inside a transfer (a single-file transfer has exactly one).
@@ -119,7 +119,7 @@ public:
         uint64_t   id = 0;
         PeerId     peer;
         Direction  direction = Direction::Sending;
-        Status     status = Status::Pending;
+        State     status = State::Pending;
         uint64_t   bytes_transferred = 0;
         uint64_t   total_bytes = 0;
         uint32_t   files_completed = 0;
@@ -132,7 +132,7 @@ public:
 
         /// Completion in [0, 100].
         double percent() const {
-            if (total_bytes == 0) return status == Status::Completed ? 100.0 : 0.0;
+            if (total_bytes == 0) return status == State::Completed ? 100.0 : 0.0;
             return static_cast<double>(bytes_transferred) / static_cast<double>(total_bytes) * 100.0;
         }
     };
@@ -160,15 +160,20 @@ public:
     void on_progress(ProgressHandler handler) { progress_handler_ = std::move(handler); }
     void on_complete(CompleteHandler handler) { complete_handler_ = std::move(handler); }
 
-    /// Offer a single file. Returns the transfer id (0 if the file is unusable).
-    uint64_t send_file(const PeerId& to, const std::string& path);
-    /// Offer a directory tree. Returns the transfer id (0 if the dir is unusable).
-    uint64_t send_directory(const PeerId& to, const std::string& dir_path);
+    /// Offer a single file. @return the transfer id; Errc::not_found when `path`
+    /// is not a file, io_error when its size cannot be read.
+    [[nodiscard]] Result<uint64_t> send_file(const PeerId& to, const std::string& path);
+    /// Offer a directory tree. @return the transfer id; Errc::not_found when
+    /// `dir_path` is not a directory.
+    [[nodiscard]] Result<uint64_t> send_directory(const PeerId& to, const std::string& dir_path);
 
     /// Accept an offered transfer. For a single file, dest_path is the file path;
     /// for a directory, it is the destination directory. (from, id) names the offer.
-    void accept(const PeerId& from, uint64_t id, const std::string& dest_path);
-    void reject(const PeerId& from, uint64_t id);
+    /// Errc::not_found when it names none, invalid_state when it was answered
+    /// already.
+    Status accept(const PeerId& from, uint64_t id, const std::string& dest_path);
+    /// Decline an offer: Errc::not_found when (from, id) names none.
+    Status reject(const PeerId& from, uint64_t id);
 
     /// Accept a single-file offer, continuing an earlier attempt at the same file.
     ///
@@ -189,16 +194,19 @@ public:
     /// `partial_path` must differ from `dest_path`: the partial is a scratch file
     /// the verified bytes are moved out of, not the destination written in place.
     ///
-    /// Returns false without accepting anything when (from, id) names no offer, the
-    /// offer is a directory, it is not a single-file transfer, or `partial_path`
-    /// equals `dest_path`.
-    bool accept_resume(const PeerId& from, uint64_t id, const std::string& dest_path,
-                       const std::string& partial_path);
+    /// Accepts nothing when (from, id) names no offer (Errc::not_found), the offer
+    /// is not a single file (unsupported), `partial_path` is empty or equals
+    /// `dest_path` (invalid_argument), or the offer was answered already
+    /// (invalid_state).
+    Status accept_resume(const PeerId& from, uint64_t id, const std::string& dest_path,
+                         const std::string& partial_path);
 
     /// Control a live transfer (works from either side); (peer, id) names it.
-    bool cancel(const PeerId& peer, uint64_t id);
-    bool pause(const PeerId& peer, uint64_t id);
-    bool resume(const PeerId& peer, uint64_t id);
+    /// Errc::not_found when it names none, invalid_state when the transfer is not
+    /// in a state the call applies to (finished; not running; not paused).
+    Status cancel(const PeerId& peer, uint64_t id);
+    Status pause(const PeerId& peer, uint64_t id);
+    Status resume(const PeerId& peer, uint64_t id);
 
     Stats stats() const;
 
@@ -208,7 +216,7 @@ public:
     static bool is_safe_relative_path(const std::string& p);
 
     void attach(NodeContext& ctx) override;
-    void start() override;
+    Status start() override;
     void stop() override;
 
 private:
@@ -270,7 +278,7 @@ private:
         uint64_t                 bytes_done = 0;
         uint64_t                 acked = 0;
         uint32_t                 files_done = 0;
-        Status                   status = Status::Pending;
+        State                   status = State::Pending;
         bool                     worker_active = false;
         /// Queued again while a worker held it: that worker runs it once more.
         bool                     rerun = false;
@@ -317,7 +325,7 @@ private:
         uint64_t                   bytes_done = 0;  ///< writer: total bytes on disk (drives acks/progress)
         uint64_t                   last_ack = 0;
         uint32_t                   files_done = 0;
-        Status                     status = Status::Pending;
+        State                     status = State::Pending;
         bool                       finished = false;
         std::chrono::steady_clock::time_point last_activity{};
         RateTracker                rate;
@@ -365,7 +373,7 @@ private:
 
     // Shared by accept() and accept_resume(): `partial_path` empty means the
     // ordinary internal temp, non-empty an app-owned partial to continue from.
-    bool accept_impl(const PeerId& from, uint64_t id, const std::string& dest_path,
+    Status accept_impl(const PeerId& from, uint64_t id, const std::string& dest_path,
                      const std::string& partial_path);
 
     // ── lifecycle helpers ─────────────────────────────────────────────────────

@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include "test_status.h"
 #include "test_paths.h"
 
 #include "librats/node/node.h"
@@ -46,13 +47,13 @@ bool has_dialable_address(Node& node, const PeerId& id) {
 class RecordingPunch final : public Subsystem, public HolePunchService {
 public:
     void attach(NodeContext& ctx) override { ctx.services.provide<HolePunchService>(this); }
-    void start() override {}
+    Status start() override { return {}; }
     void stop() override {}
 
-    bool punch(const PeerId& target) override {
+    Status punch(const PeerId& target) override {
         std::lock_guard<std::mutex> lock(mutex_);
         targets_.push_back(target);
-        return true;
+        return {};
     }
 
     std::vector<PeerId> targets() const {
@@ -78,9 +79,9 @@ TEST(PexE2E, DiscoversPeerThroughCommonNode) {
     a.add_subsystem(std::make_unique<PeerExchange>());
     b.add_subsystem(std::make_unique<PeerExchange>());
 
-    ASSERT_TRUE(hub.start());
-    ASSERT_TRUE(a.start());
-    ASSERT_TRUE(b.start());
+    ASSERT_OK(hub.start());
+    ASSERT_OK(a.start());
+    ASSERT_OK(b.start());
 
     // Bring B in first and wait until the hub actually has B's dialable address
     // (via identify) — only then can a PEX response carry it.
@@ -121,9 +122,9 @@ TEST(PexE2E, IntroducesAPeerThatAsksToTheOthers) {
     b.add_subsystem(std::make_unique<PeerExchange>(silent));
     a.add_subsystem(std::make_unique<PeerExchange>());
 
-    ASSERT_TRUE(hub.start());
-    ASSERT_TRUE(b.start());
-    ASSERT_TRUE(a.start());
+    ASSERT_OK(hub.start());
+    ASSERT_OK(b.start());
+    ASSERT_OK(a.start());
 
     b.connect("127.0.0.1", hub.listen_port());
     ASSERT_TRUE(wait_for([&] { return hub.peer_count() == 1; }));
@@ -152,8 +153,8 @@ TEST(PexE2E, PunchesPeerThatWillNotDial) {
     server.add_subsystem(std::make_unique<PeerExchange>());
     auto* punch = server.add_subsystem(std::make_unique<RecordingPunch>());
 
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
 
     client.connect("127.0.0.1", server.listen_port());
     ASSERT_TRUE(wait_for([&] { return server.peer_count() == 1; }));
@@ -183,8 +184,8 @@ TEST(PexE2E, IgnoresMalformedFrame) {
     server.add_subsystem(std::make_unique<PeerExchange>());
     client.add_subsystem(std::make_unique<PeerExchange>());
 
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
 
     client.connect("127.0.0.1", server.listen_port());
     ASSERT_TRUE(wait_for([&] { return client.peer_count() == 1 && server.peer_count() == 1; }));

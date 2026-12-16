@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include "test_status.h"
 #include "test_paths.h"
 
 #include "librats/node/node.h"
@@ -53,8 +54,8 @@ TEST(SubsystemTest, PingServiceMeasuresRtt) {
     server.add_subsystem(std::move(server_ping));
     client.add_subsystem(std::move(client_ping));
 
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
 
     client.connect("127.0.0.1", server.listen_port());
     ASSERT_TRUE(wait_for([&] { return client.peer_count() == 1 && server.peer_count() == 1; }));
@@ -76,7 +77,7 @@ TEST(SubsystemTest, PingServiceMeasuresRtt) {
 TEST(SubsystemTest, PingServiceIdleStartStop) {
     Node node(dialing_config());
     node.add_subsystem(std::make_unique<PingService>(20ms));
-    ASSERT_TRUE(node.start());
+    ASSERT_OK(node.start());
     std::this_thread::sleep_for(80ms);  // let the ping loop spin a few times
     node.stop();
     SUCCEED();
@@ -93,7 +94,7 @@ TEST(SubsystemTest, PortMappingIdleStartStop) {
     PortMappingService* raw = mapper.get();
     node.add_subsystem(std::move(mapper));
 
-    ASSERT_TRUE(node.start());
+    ASSERT_OK(node.start());
     ASSERT_NE(node.listen_port(), 0);
     std::this_thread::sleep_for(150ms);  // let the backends attempt discovery
 
@@ -125,7 +126,7 @@ TEST(SubsystemTest, PortMappingSkipsDisabledTransport) {
     PortMappingService* raw = mapper.get();
     node.add_subsystem(std::move(mapper));
 
-    ASSERT_TRUE(node.start());
+    ASSERT_OK(node.start());
     EXPECT_EQ(node.transports(), PeerTransportTcp);
     std::this_thread::sleep_for(150ms);
 
@@ -139,7 +140,7 @@ TEST(SubsystemTest, PortMappingDisabledIsNoOp) {
     cfg.enabled = false;
     Node node(listening_config());
     node.add_subsystem(std::make_unique<PortMappingService>(cfg));
-    ASSERT_TRUE(node.start());
+    ASSERT_OK(node.start());
     std::this_thread::sleep_for(20ms);
     node.stop();
     SUCCEED();

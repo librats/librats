@@ -17,6 +17,7 @@
 #include "librats/peer/peer_id.h"
 #include "librats/peer/peer_info.h"
 #include "librats/core/address.h"
+#include "librats/core/result.h"
 #include "librats/core/types.h"  // CloseReason
 
 #include <cstdint>
@@ -173,11 +174,19 @@ struct NodeContext;  // node/node_context.h — bundles network + events + servi
 ///
 /// attach() is called once, at the first start() after the subsystem was added;
 /// start() and stop() then pair up for every run of a node that is restarted.
+///
+/// start() reports a subsystem that cannot run (its socket cannot be bound, its
+/// directory cannot be created, …) as an error, which fails Node::start(): the
+/// application asked for it, so a node without it is not the node it asked for.
+/// A failed start() leaves nothing of the subsystem running, and stop() is not
+/// called for it. Put the subsystem's name in the error's context ("DHT: …"), so
+/// the message says which one failed. Something it can run without — one of two
+/// address families, an optional helper — is no failure; log it and go on.
 class RATS_API Subsystem {
 public:
     virtual ~Subsystem() = default;
     virtual void attach(NodeContext& ctx) = 0;
-    virtual void start() = 0;
+    [[nodiscard]] virtual Status start() = 0;
     virtual void stop() = 0;
 };
 

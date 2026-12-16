@@ -24,8 +24,8 @@ void Bittorrent::attach(NodeContext& ctx) {
     services_ = &ctx.services;
 }
 
-void Bittorrent::start() {
-    if (client_) return;  // already running
+Status Bittorrent::start() {
+    if (client_) return {};  // already running
     client_ = std::make_unique<bittorrent::Client>(config_.client);
 
     // Borrow the node's DHT swarm if a DhtDiscovery published one and it is up.
@@ -44,6 +44,7 @@ void Bittorrent::start() {
                                      : "running BitTorrent without a DHT"));
 
     client_->start();
+    return {};
 }
 
 void Bittorrent::stop() {

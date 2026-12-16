@@ -124,17 +124,16 @@ DhtClient::DhtClient(int port, const std::string& bind_address,
 
 DhtClient::~DhtClient() { stop(); }
 
-bool DhtClient::start() {
+Status DhtClient::start() {
     std::unique_lock<std::shared_mutex> lock(impl_->lifetime);
-    if (impl_->running.load()) return true;
+    if (impl_->running.load()) return {};
 
     const int requested_port = impl_->port;
     impl_->transport = std::make_unique<dht::UdpTransport>(impl_->port, impl_->bind_address, impl_->family);
     if (!impl_->transport->is_open()) {
-        LOG_ERROR("dht", "failed to open " << (impl_->ipv6 ? "IPv6" : "IPv4")
-                         << " UDP socket on port " << requested_port);
         impl_->transport.reset();
-        return false;
+        return last_socket_error().with_context("opening the {} UDP socket on port {}",
+                                                impl_->ipv6 ? "IPv6" : "IPv4", requested_port);
     }
     impl_->port = impl_->transport->port();  // record the actual bound port
     if (requested_port > 0 && impl_->port != requested_port)
@@ -190,7 +189,7 @@ bool DhtClient::start() {
     impl_->running.store(true);
     LOG_INFO("dht", "started, node " << dht::short_hex(impl_->self) << ", "
                     << (impl_->ipv6 ? "IPv6" : "IPv4") << " on port " << impl_->port);
-    return true;
+    return {};
 }
 
 void DhtClient::stop() {

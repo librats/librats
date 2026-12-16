@@ -178,7 +178,7 @@ public:
     ~HolePunch() override;
 
     void attach(NodeContext& ctx) override;
-    void start() override;
+    Status start() override;
     void stop() override;
 
     /// Try to reach `target` by punching. Non-blocking: the rendezvous runs in the
@@ -187,7 +187,7 @@ public:
     /// is already running, when it is still in cooldown, or when this node has
     /// nothing punchable to advertise (see nat_status.h).
     /// @return whether a session was actually started.
-    bool punch(const PeerId& target) override;
+    Status punch(const PeerId& target) override;
 
     /// Sessions currently in flight (diagnostics and tests).
     size_t active_sessions() const;

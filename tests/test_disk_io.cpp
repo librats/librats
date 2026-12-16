@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include "test_status.h"
 #include "librats/bittorrent/disk_io.h"
 #include "librats/util/fs.h"
 #include "librats/crypto/sha1.h"
@@ -53,11 +54,11 @@ TEST_F(DiskIOTest, ThreadStartStop) {
     
     EXPECT_FALSE(disk_io.is_running());
     
-    EXPECT_TRUE(disk_io.start());
+    EXPECT_OK(disk_io.start());
     EXPECT_TRUE(disk_io.is_running());
     
     // Starting again should be fine
-    EXPECT_TRUE(disk_io.start());
+    EXPECT_OK(disk_io.start());
     EXPECT_TRUE(disk_io.is_running());
     
     disk_io.stop();
@@ -538,7 +539,7 @@ TEST_F(DiskIOTest, ThreadPoolConfiguration) {
     DiskIOThreadPool pool(config);
     EXPECT_FALSE(pool.is_running());
     
-    EXPECT_TRUE(pool.start());
+    EXPECT_OK(pool.start());
     EXPECT_TRUE(pool.is_running());
     
     EXPECT_EQ(pool.get_num_write_threads(), 2);

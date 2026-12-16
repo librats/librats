@@ -34,6 +34,7 @@
  */
 
 #include "librats/core/address.h"
+#include "librats/core/result.h"
 #include "librats/core/types.h"
 
 namespace librats {
@@ -44,11 +45,12 @@ public:
 
     /// Start exactly one dial to `addr` over `kind`, bypassing the transport race.
     /// Non-blocking; the outcome surfaces through the node's ordinary peer-connected
-    /// event. Returns false when the node cannot carry that transport at all (no
-    /// datagram socket, or an address family the one socket cannot reach), in which
-    /// case nothing was started and no failure event will follow.
-    virtual bool dial_direct(const Address& addr, TransportKind kind,
-                             const DialProfile& profile) = 0;
+    /// event. Fails when the node cannot carry that transport at all
+    /// (Errc::unsupported: no datagram socket, TCP disabled, or an address family
+    /// the one socket cannot reach) or `addr` cannot be dialed (invalid_argument);
+    /// nothing was started then, and no failure event will follow.
+    virtual Status dial_direct(const Address& addr, TransportKind kind,
+                               const DialProfile& profile) = 0;
 };
 
 } // namespace librats

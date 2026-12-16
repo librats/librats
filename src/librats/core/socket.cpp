@@ -101,6 +101,14 @@ bool last_error_was_port_unavailable() {
 #endif
 }
 
+Error last_socket_error() {
+#ifdef _WIN32
+    return Error::from_win32(static_cast<uint32_t>(get_last_socket_error()));
+#else
+    return Error::from_errno(get_last_socket_error());
+#endif
+}
+
 void suppress_sigpipe(socket_t socket) {
 #ifdef SO_NOSIGPIPE
     int on = 1;

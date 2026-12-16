@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include "test_status.h"
 #include "test_paths.h"
 
 #include "librats/core/socket.h"
@@ -112,7 +113,7 @@ TEST(ReflexiveProbe, ANodeAsksFromItsSharedSocket) {
         config.bind_address = bind;
         config.protocol = librats_test::test_protocol();
         Node node(config);
-        ASSERT_TRUE(node.start());
+        ASSERT_OK(node.start());
         auto* reflexive = node.services().get<ReflexiveAddressService>();
         ASSERT_NE(reflexive, nullptr);
         const std::optional<Address> seen = reflexive->udp_endpoint(at, 3s);

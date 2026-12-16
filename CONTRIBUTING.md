@@ -199,14 +199,20 @@ void connect(const std::string& host, uint16_t port);
 
 #### Error Handling
 
-- Use return values for expected error conditions
-- Use exceptions only for exceptional circumstances
-- Always log errors with meaningful context
+- A call that can fail returns `Status`, or `Result<T>` when it has a value to give
+  (`librats/core/result.h`: degitx common's error model). librats throws nothing.
+- The error carries a category to branch on (`Errc`) and says what failed: the OS
+  error where there is one, and what was being done.
+- Not everything is an error: backpressure stays a `bool`, a lookup that finds
+  nothing an `std::optional`.
+- Return the error rather than logging it; whoever decides what to do about it logs.
 
 ```cpp
-if (!socket_valid) {
-    LOG_ERROR("socket", "Failed to create socket: " << error_message);
-    return false;
+Status open_store(const std::string& path) {
+    FILE* file = fopen(path.c_str(), "rb");
+    if (!file) return Error::from_errno(errno).with_context("opening '{}'", path);
+    ...
+    return {};
 }
 ```
 

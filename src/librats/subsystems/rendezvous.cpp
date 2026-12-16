@@ -184,8 +184,8 @@ void Rendezvous::attach(NodeContext& ctx) {
         network_->on_peer_path([this](const Peer& peer, const PathStats& path) { on_path(peer.id(), path); });
 }
 
-void Rendezvous::start() {
-    if (running_.exchange(true)) return;
+Status Rendezvous::start() {
+    if (running_.exchange(true)) return {};
     {
         std::lock_guard<std::mutex> lock(mutex_);
         refresh_at_ = Clock::now() + config_.refresh;
@@ -196,6 +196,7 @@ void Rendezvous::start() {
         keys = !keys_.empty();
     }
     if (!server_dials_.empty() || keys) worker_ = std::thread([this] { loop(); });
+    return {};
 }
 
 void Rendezvous::stop() {
@@ -880,7 +881,7 @@ void Rendezvous::on_peers(const PeerId& server, ByteView body, bool moved) {
         bool dialed = false;
         if (dial_)
             for (const Address& at : peer.endpoints)
-                dialed |= dial_->dial_direct(at, TransportKind::Udp, DialProfile::punch());
+                dialed |= dial_->dial_direct(at, TransportKind::Udp, DialProfile::punch()).has_value();
         if (!dialed) network_->connect(peer.endpoints.front());
         std::lock_guard<std::mutex> lock(mutex_);
         if (moved) {
@@ -1030,7 +1031,8 @@ void Rendezvous::hand_on_unreached(Clock::time_point now) {
         // will. A relay is up in a round trip, and punches on over its circuit
         // for a direct link to take its place unseen; a punch first took three
         // rounds of six seconds to give up.
-        if (relay ? relay->connect_via_relay(peer) : punch && punch->punch(peer)) ++handed_on_;
+        if (relay ? relay->connect_via_relay(peer).has_value() : punch && punch->punch(peer).has_value())
+            ++handed_on_;
     }
 }
 

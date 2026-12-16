@@ -132,7 +132,18 @@ describe('librats Node.js bindings', { timeout: 30_000 }, function () {
 
     it('refuses a config no node can run with', function () {
       assert.throws(() => new RatsNode({ transports: ['udp'], preferredTransport: 'tcp' }),
-                    (err) => err.code === 'INVALID_CONFIG');
+                    (err) => err.code === 'INVALID_CONFIG' && /preferred_transport/.test(err.message));
+    });
+
+    it('says why start() failed', function () {
+      // TEST-NET-1: never an address of this host, and no other port fixes that.
+      const node = new RatsNode({ bindAddress: '192.0.2.1' });
+      try {
+        assert.throws(() => node.start(),
+                      (err) => err.code === 'BIND' && err.message.includes('192.0.2.1'));
+      } finally {
+        node.destroy();
+      }
     });
   });
 

@@ -13,8 +13,9 @@
  * rats_create(NULL) is a node with all defaults.
  *
  * Errors: a fallible call returns `rats_error_t`, RATS_OK (0) on success;
- * rats_error_str() names a code. Sending is asynchronous: RATS_OK from
- * rats_send()/rats_publish() means the message was queued, not that it arrived.
+ * rats_error_str() names a code, rats_last_error_message() says what failed and
+ * why. Sending is asynchronous: RATS_OK from rats_send()/rats_publish() means the
+ * message was queued, not that it arrived.
  *
  * Subsystems are opt-in. Discovery, NAT traversal, pub/sub, JSON messaging, file
  * transfer, ping and reconnection each need their rats_enable_*() BEFORE
@@ -76,6 +77,15 @@ typedef enum RATS_ENUM_BASE {
 
 /** Static name of an error code, e.g. "RATS_ERR_NO_SUCH_PEER" (never NULL). */
 RATS_API const char* rats_error_str(rats_error_t err);
+
+/** What the last failing call on this thread failed at, and why — e.g.
+ *  "listening on TCP 0.0.0.0:8080: address in use (win32 10048)", or the reason
+ *  a punch was declined. For people and logs: branch on the rats_error_t, never
+ *  on this text. Set by every call that returns an error (and by rats_create()
+ *  returning NULL); a call that succeeds leaves it as it was, as errno does. ""
+ *  before any failure. Never NULL; valid until the next failing call on this
+ *  thread. */
+RATS_API const char* rats_last_error_message(void);
 
 /* ─── Enumerations ────────────────────────────────────────────────────────── */
 
@@ -212,8 +222,9 @@ typedef struct {
 
 /** Create a node. `config` may be NULL for all defaults. Returns NULL when the
  *  config is invalid: no transport, an out-of-range enum, or TCP preferred while
- *  turned off. With a data_dir the identity is loaded from it, or created and
- *  saved there. No socket is opened until rats_start(). */
+ *  turned off (rats_last_error_message() says which). With a data_dir the
+ *  identity is loaded from it, or created and saved there. No socket is opened
+ *  until rats_start(). */
 RATS_API rats_t rats_create(const rats_config_t* config);
 
 /** Stop the node if running and free it. The handle is invalid afterwards.
@@ -221,7 +232,9 @@ RATS_API rats_t rats_create(const rats_config_t* config);
 RATS_API void rats_destroy(rats_t node);
 
 /** Open the sockets, start the I/O threads and every enabled subsystem.
- *  RATS_ERR_ALREADY_STARTED, or RATS_ERR_BIND if the listen port is taken. */
+ *  RATS_ERR_ALREADY_STARTED; RATS_ERR_BIND when a socket cannot be opened — the
+ *  listen port, or a subsystem's (DHT, mDNS): an enabled subsystem that cannot
+ *  run fails the start, and nothing is left running. */
 RATS_API rats_error_t rats_start(rats_t node);
 
 /** Close every connection and stop. Idempotent. Refused (nothing done) from
@@ -407,8 +420,10 @@ RATS_API rats_error_t rats_enable_port_mapping(rats_t node, int upnp, int natpmp
 RATS_API rats_error_t rats_enable_hole_punch(rats_t node, int serve_rendezvous);
 
 /** Start punching to a peer. Success arrives as rats_on_peer_connected.
- *  RATS_ERR_DECLINED: already connected, already punching, or no external
- *  endpoint of our own known yet (that takes at least one UDP peer). */
+ *  RATS_ERR_DECLINED: already connected, already punching or cooling down, our
+ *  NAT is symmetric, no external endpoint of our own known yet (that takes at
+ *  least one UDP peer), or no peer can carry the rendezvous.
+ *  RATS_ERR_INVALID_ARG for this node's own id. */
 RATS_API rats_error_t rats_punch_peer(rats_t node, const char* peer_id);
 
 /** Relaying: reach a peer nothing else can, through a node both ends are
@@ -422,7 +437,8 @@ RATS_API rats_error_t rats_enable_relay(rats_t node, int serve);
 
 /** Start a relayed connection to a peer. Success arrives as
  *  rats_on_peer_connected. RATS_ERR_DECLINED: already connected, already
- *  trying or cooling down, or no connected peer could carry it. */
+ *  trying or cooling down, or no connected peer could carry it.
+ *  RATS_ERR_INVALID_ARG for this node's own id. */
 RATS_API rats_error_t rats_connect_via_relay(rats_t node, const char* peer_id);
 
 /* ─── Pub/sub (GossipSub) ─────────────────────────────────────────────────── */
@@ -503,13 +519,15 @@ RATS_API rats_error_t rats_send_directory(rats_t node, const char* peer_id, cons
                                           uint64_t* transfer_id);
 
 /** Answer an offer. dest_path is the file to write for a file, the directory to
- *  fill for a directory. */
+ *  fill for a directory. RATS_ERR_NOT_FOUND if there is no such offer,
+ *  RATS_ERR_DECLINED if it was answered already. */
 RATS_API rats_error_t rats_accept_file(rats_t node, const char* peer_id, uint64_t transfer_id,
                                        const char* dest_path);
 RATS_API rats_error_t rats_reject_file(rats_t node, const char* peer_id, uint64_t transfer_id);
 
 /** Control a running transfer from either side. RATS_ERR_NOT_FOUND if there is
- *  no such transfer. */
+ *  no such transfer, RATS_ERR_DECLINED if it is not in a state the call applies
+ *  to (finished; not running; not paused). */
 RATS_API rats_error_t rats_cancel_file(rats_t node, const char* peer_id, uint64_t transfer_id);
 RATS_API rats_error_t rats_pause_file(rats_t node, const char* peer_id, uint64_t transfer_id);
 RATS_API rats_error_t rats_resume_file(rats_t node, const char* peer_id, uint64_t transfer_id);

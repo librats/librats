@@ -198,8 +198,7 @@ class RatsNode:
         handle = self._lib.rats_create(byref(cfg))
         if not handle:
             raise RatsInvalidArgError(
-                "rats_create refused the config: no transport, a contradictory "
-                "transport choice, an out-of-range value, or an unreadable data_dir")
+                f"rats_create refused the config: {last_error_message()}")
         self._handle = handle
         self._finalizer = weakref.finalize(self, self._lib.rats_destroy, handle)
 
@@ -771,3 +770,11 @@ def abi() -> int:
 def error_str(code: int) -> str:
     """Name of a ``rats_error_t`` code, e.g. ``"RATS_ERR_DECLINED"``."""
     return _s(get_librats().lib.rats_error_str(int(code)))
+
+
+def last_error_message() -> str:
+    """What the last failing librats call on this thread failed at, and why.
+
+    Every :class:`RatsError` raised for a failed call already carries it; this is
+    for code that calls the C functions itself."""
+    return _s(get_librats().lib.rats_last_error_message())

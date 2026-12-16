@@ -26,9 +26,10 @@ void PingService::attach(NodeContext& ctx) {
                          [this](const Peer& peer, ByteView payload) { handle(peer, payload); });
 }
 
-void PingService::start() {
-    if (running_.exchange(true)) return;
+Status PingService::start() {
+    if (running_.exchange(true)) return {};
     thread_ = std::thread(&PingService::run, this);
+    return {};
 }
 
 void PingService::stop() {

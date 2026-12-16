@@ -31,13 +31,15 @@ void throw_code(Napi::Env env, const std::string& code, const std::string& detai
     err.ThrowAsJavaScriptException();
 }
 
-// Throw for anything but RATS_OK. Returns true when it threw.
+// Throw for anything but RATS_OK, with the library's account of what failed
+// (read at once: it is the calling thread's, and the next failure replaces it).
+// Returns true when it threw.
 bool throw_on_error(Napi::Env env, rats_error_t err) {
     if (err == RATS_OK) return false;
     std::string name = rats_error_str(err);
     const std::string prefix = "RATS_ERR_";
     if (name.compare(0, prefix.size(), prefix) == 0) name.erase(0, prefix.size());
-    throw_code(env, name);
+    throw_code(env, name, rats_last_error_message());
     return true;
 }
 
@@ -551,8 +553,7 @@ RatsNode::RatsNode(const Napi::CallbackInfo& info) : Napi::ObjectWrap<RatsNode>(
     }
     node_ = rats_create(&c);
     if (!node_) {
-        throw_code(env, "INVALID_CONFIG",
-                   "no transport left to run, or a preferredTransport that is turned off");
+        throw_code(env, "INVALID_CONFIG", rats_last_error_message());
         return;
     }
     arm_cleanup(env);

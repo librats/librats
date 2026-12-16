@@ -1,5 +1,6 @@
 #pragma once
 
+#include "librats/core/result.h"
 #include "librats/core/socket.h"
 #include "librats/core/wakeup_pipe.h"
 #include <string>
@@ -122,7 +123,9 @@ public:
     ~MdnsClient();
     
     // Core functionality
-    bool start();
+    /// Open the multicast socket on UDP 5353 and join the group. Running already
+    /// is success. @return the socket error, with what was being done.
+    [[nodiscard]] Status start();
     void stop();
     void shutdown_immediate();
     bool is_running() const;
@@ -195,8 +198,8 @@ private:
     mutable std::mt19937 rng_;
     
     // Socket operations
-    bool create_multicast_socket();
-    bool join_multicast_group();
+    Status create_multicast_socket();
+    Status join_multicast_group();
     bool leave_multicast_group();
     void close_multicast_socket();
     

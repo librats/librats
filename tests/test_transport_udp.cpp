@@ -4,6 +4,7 @@
 // test_udp_connection.cpp's.
 
 #include <gtest/gtest.h>
+#include "test_status.h"
 #include "test_paths.h"
 
 #include "librats/core/socket.h"
@@ -821,7 +822,7 @@ TEST(TransportUdpTest, APeerBehindANatThatRebindsStaysConnectedAndLearnsItsNewEn
     Node server(base_config());
     std::atomic<int> heard{0};
     server.on("after", [&](Peer, ByteView) { ++heard; });
-    ASSERT_TRUE(server.start());
+    ASSERT_OK(server.start());
     UserspaceNat nat(Address{"127.0.0.1", server.listen_port()});
     std::mutex nat_mutex;
     std::atomic<bool> running{true};
@@ -840,7 +841,7 @@ TEST(TransportUdpTest, APeerBehindANatThatRebindsStaysConnectedAndLearnsItsNewEn
     Node client(client_cfg);
     std::atomic<int> lost{0};
     client.on_peer_disconnected([&](const PeerId&, CloseReason) { ++lost; });
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(client.start());
     client.connect("127.0.0.1", nat.inside_addr.port);
     ASSERT_TRUE(wait_for([&] { return client.peer_count() == 1 && server.peer_count() == 1; }));
     const auto endpoints = [&] { return client.nat_status().external_udp_endpoints(); };
@@ -894,8 +895,8 @@ TEST(TransportUdpTest, AnApplicationThatHeedsBackpressureKeepsItsPeer) {
     client_cfg.send_queue_limit = 256 * 1024;
 
     Node server(server_cfg), client(client_cfg);
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
 
     std::atomic<size_t> got{0};
     server.on("bulk", [&](Peer, ByteView payload) { got += payload.size(); });
@@ -972,8 +973,8 @@ TEST(TransportUdpTest, PathSamplesReachTheApplication) {
             std::lock_guard<std::mutex> lock(mu);
             samples.push_back(st);
         });
-        ASSERT_TRUE(server.start());
-        ASSERT_TRUE(client.start());
+        ASSERT_OK(server.start());
+        ASSERT_OK(client.start());
 
         client.connect("127.0.0.1", server.listen_port());
         ASSERT_TRUE(wait_for([&] { return client.peer_count() == 1; }));
@@ -1032,8 +1033,8 @@ TEST(TransportUdpTest, OneLargeMessageIsNotASlowConsumer) {
     constexpr size_t kMessage = 1024 * 1024;
 
     Node server(server_cfg), client(client_cfg);
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
 
     std::atomic<size_t> got{0};
     server.on("bulk", [&](Peer, ByteView payload) { got += payload.size(); });
@@ -1082,8 +1083,8 @@ TEST(TransportUdpTest, IgnoringBackpressureDropsThePeerAndSaysWhy) {
     client_cfg.send_queue_limit = 256 * 1024;
 
     Node server(server_cfg), client(client_cfg);
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
     server.on("bulk", [](Peer, ByteView) {});
 
     std::atomic<int>         lost{0};
@@ -1123,8 +1124,8 @@ TEST(TransportUdpTest, AMessagePastTheBlockCeilingIsRefusedNotFatal) {
     client_cfg.enable_listen = false;
 
     Node server(server_cfg), client(client_cfg);
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
 
     std::atomic<size_t> got{0};
     server.on("bulk", [&](Peer, ByteView payload) { got += payload.size(); });
@@ -1173,8 +1174,8 @@ TEST(TransportUdpTest, PeerHandleReportsBackpressure) {
     client_cfg.send_queue_limit = 256 * 1024;   // ⇒ 64 KiB before "no room"
 
     Node server(server_cfg), client(client_cfg);
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
     std::atomic<size_t> got{0};
     server.on("bulk", [&](Peer, ByteView payload) { got += payload.size(); });
 
@@ -1229,8 +1230,8 @@ TEST(TransportUdpTest, PeerWritableWeighsBytesTheReactorHasNotTakenUpYet) {
     client_cfg.send_queue_limit = 1024 * 1024;
 
     Node server(server_cfg), client(client_cfg);
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
 
     std::atomic<size_t> got{0};
     server.on("bulk", [&](Peer, ByteView payload) { got += payload.size(); });
@@ -1289,8 +1290,8 @@ TEST(TransportUdpTest, TwoNodesConnectOverUdp) {
     client_cfg.enable_tcp    = false;
 
     Node server(server_cfg), client(client_cfg);
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
     EXPECT_EQ(server.transports(), PeerTransportUdp);
 
     std::mutex               mutex;
@@ -1341,8 +1342,8 @@ TEST(TransportUdpTest, CarriesABulkTransfer) {
         ++frames;
     });
 
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
 
     client.connect("127.0.0.1", server.listen_port());
     ASSERT_TRUE(wait_for([&] { return client.peer_count() == 1; }));
@@ -1374,8 +1375,8 @@ TEST(TransportUdpTest, ASendCeilingHoldsWhatGoesToThePeer) {
     Node server(server_cfg), client(client_cfg);
     std::atomic<size_t> total{0};
     server.on("bulk", [&](Peer, ByteView payload) { total += payload.size(); });
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
 
     client.set_send_ceiling(server.local_id(), 2'000'000);
     client.connect("127.0.0.1", server.listen_port());
@@ -1422,7 +1423,7 @@ TEST(TransportUdpTest, ADialOutsideTheMuxFamilyGoesStraightToTcp) {
     client_cfg.preferred_transport   = TransportKind::Udp;
     client_cfg.transport_fallback_ms = 5000;     // long enough that waiting it out would show
     Node client(client_cfg);
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(client.start());
 
     const auto started = std::chrono::steady_clock::now();
     client.connect("::1", server.listen_port());
@@ -1452,8 +1453,8 @@ TEST(TransportUdpTest, FallsBackToTcpWhenTheServerHasNoUdp) {
     client_cfg.transport_fallback_ms = 300;     // keep the test brisk
 
     Node server(server_cfg), client(client_cfg);
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
     EXPECT_EQ(server.transports(), PeerTransportTcp);
 
     client.connect("127.0.0.1", server.listen_port());
@@ -1482,8 +1483,8 @@ TEST(TransportUdpTest, PrefersUdpWhenBothAreAvailable) {
     client_cfg.transport_fallback_ms = 300;
 
     Node client(client_cfg);
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
     // Fatal on purpose: without a UDP listener every assertion below fails as a
     // consequence, and the run should name the cause rather than the fallout.
     ASSERT_EQ(server.transports(), PeerTransportTcp | PeerTransportUdp);
@@ -1516,8 +1517,8 @@ TEST(TransportUdpTest, RacingAttemptsLeaveExactlyOnePeer) {
     client_cfg.transport_fallback_ms = 1;   // race both from the very start
 
     Node client(client_cfg);
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
 
     client.connect("127.0.0.1", server.listen_port());
     ASSERT_TRUE(wait_for([&] { return client.peer_count() == 1 && server.peer_count() == 1; }));
@@ -1548,7 +1549,7 @@ TEST(TransportUdpTest, RacingAttemptsAcrossReactorsLeaveExactlyOnePeer) {
     client_cfg.reactor_threads       = 2;
 
     Node client(client_cfg);
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(client.start());
 
     // The round-robin starts at reactor 0, which is the mux's reactor too, so a
     // pool's *first* dial puts both attempts on one thread and only the next one
@@ -1557,7 +1558,7 @@ TEST(TransportUdpTest, RacingAttemptsAcrossReactorsLeaveExactlyOnePeer) {
     std::vector<std::unique_ptr<Node>> servers;
     for (size_t i = 0; i < 2; ++i) {
         servers.push_back(std::make_unique<Node>(base_config()));
-        ASSERT_TRUE(servers.back()->start());
+        ASSERT_OK(servers.back()->start());
         client.connect("127.0.0.1", servers.back()->listen_port());
         ASSERT_TRUE(wait_for([&] { return client.peer_count() == i + 1; }))
             << "dial " << i << " never produced a peer";
@@ -1580,7 +1581,7 @@ TEST(TransportUdpTest, RacingAttemptsAcrossReactorsLeaveExactlyOnePeer) {
 // either way — and identify tells the peer which of them are actually open.
 TEST(TransportUdpTest, BothTransportsShareOnePort) {
     Node server(base_config());
-    ASSERT_TRUE(server.start());
+    ASSERT_OK(server.start());
 
     const uint16_t port = server.listen_port();
     ASSERT_NE(port, 0);
@@ -1589,7 +1590,7 @@ TEST(TransportUdpTest, BothTransportsShareOnePort) {
     NodeConfig client_cfg = base_config();
     client_cfg.enable_listen = false;
     Node client(client_cfg);
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(client.start());
 
     client.connect("127.0.0.1", port);
     ASSERT_TRUE(wait_for([&] { return client.peer_count() == 1; }));
@@ -1629,8 +1630,8 @@ TEST_P(NodeLiveTest, ArrivesOnTheChannelsHandlerAndIsCounted) {
     client.on("ack", [&](Peer, ByteView) { ++replies; });
     server.on("ask", [&](Peer peer, ByteView) { peer.send("ack", ByteView(std::string("ok")), {200ms}); });
 
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
     client.connect("127.0.0.1", server.listen_port());
     ASSERT_TRUE(wait_for([&] { return client.peer_count() == 1 && server.peer_count() == 1; }));
     ASSERT_EQ(client.peers().front().transport, GetParam());

@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include "test_status.h"
 #include "test_paths.h"
 
 #include "librats/node/node.h"
@@ -80,9 +81,9 @@ TEST(HolePunchE2E, ConnectsTwoPeersThroughACommonRelay) {
     auto* punch_a = a.add_subsystem(std::make_unique<HolePunch>());
     auto* punch_b = b.add_subsystem(std::make_unique<HolePunch>());
 
-    ASSERT_TRUE(hub.start());
-    ASSERT_TRUE(a.start());
-    ASSERT_TRUE(b.start());
+    ASSERT_OK(hub.start());
+    ASSERT_OK(a.start());
+    ASSERT_OK(b.start());
 
     a.connect("127.0.0.1", hub.listen_port());
     b.connect("127.0.0.1", hub.listen_port());
@@ -127,9 +128,9 @@ TEST(HolePunchE2E, SimultaneousPunchesFromBothEndsStillConnect) {
     auto* punch_a = a.add_subsystem(std::make_unique<HolePunch>());
     auto* punch_b = b.add_subsystem(std::make_unique<HolePunch>());
 
-    ASSERT_TRUE(hub.start());
-    ASSERT_TRUE(a.start());
-    ASSERT_TRUE(b.start());
+    ASSERT_OK(hub.start());
+    ASSERT_OK(a.start());
+    ASSERT_OK(b.start());
 
     a.connect("127.0.0.1", hub.listen_port());
     b.connect("127.0.0.1", hub.listen_port());
@@ -143,7 +144,7 @@ TEST(HolePunchE2E, SimultaneousPunchesFromBothEndsStillConnect) {
     // first, B is already answering A's rendezvous and declines to open a second one
     // for the same peer. That is the same collision settled one message earlier, so
     // the answer here is not the requirement; what comes out of it is.
-    punch_b->punch(a.local_id());
+    static_cast<void>(punch_b->punch(a.local_id()));
 
     ASSERT_TRUE(wait_for([&] {
         return a.peer(b.local_id()).has_value() && b.peer(a.local_id()).has_value();
@@ -174,9 +175,9 @@ TEST(HolePunchE2E, HeadOnRendezvousIsSettledByTheSmallerPeerId) {
     auto* relay   = hub.add_subsystem(std::make_unique<HolePunch>());
     auto* punch_b = b.add_subsystem(std::make_unique<HolePunch>());
 
-    ASSERT_TRUE(hub.start());
-    ASSERT_TRUE(b.start());
-    ASSERT_TRUE(stranger.start());
+    ASSERT_OK(hub.start());
+    ASSERT_OK(b.start());
+    ASSERT_OK(stranger.start());
 
     b.connect("127.0.0.1", hub.listen_port());
     stranger.connect("127.0.0.1", hub.listen_port());
@@ -250,9 +251,9 @@ TEST(HolePunchE2E, InitiatorRetriesARendezvousThatWentUnanswered) {
     auto* relay   = hub.add_subsystem(std::make_unique<HolePunch>());
     auto* punch_a = a.add_subsystem(std::make_unique<HolePunch>(impatient));
 
-    ASSERT_TRUE(hub.start());
-    ASSERT_TRUE(a.start());
-    ASSERT_TRUE(silent.start());
+    ASSERT_OK(hub.start());
+    ASSERT_OK(a.start());
+    ASSERT_OK(silent.start());
 
     a.connect("127.0.0.1", hub.listen_port());
     silent.connect("127.0.0.1", hub.listen_port());
@@ -299,9 +300,9 @@ TEST(HolePunchE2E, ResponderRoundTimingOutDoesNotBlockTheInitiatorsRetry) {
     a.add_subsystem(std::make_unique<HolePunch>());
     auto* punch_b = b.add_subsystem(std::make_unique<HolePunch>(quick));
 
-    ASSERT_TRUE(hub.start());
-    ASSERT_TRUE(a.start());
-    ASSERT_TRUE(b.start());
+    ASSERT_OK(hub.start());
+    ASSERT_OK(a.start());
+    ASSERT_OK(b.start());
 
     a.connect("127.0.0.1", hub.listen_port());
     b.connect("127.0.0.1", hub.listen_port());
@@ -341,9 +342,9 @@ TEST(HolePunchE2E, ResponderRoundTimingOutDoesNotBlockOurOwnPunch) {
     a.add_subsystem(std::make_unique<HolePunch>());
     auto* punch_b = b.add_subsystem(std::make_unique<HolePunch>(quick));
 
-    ASSERT_TRUE(hub.start());
-    ASSERT_TRUE(a.start());
-    ASSERT_TRUE(b.start());
+    ASSERT_OK(hub.start());
+    ASSERT_OK(a.start());
+    ASSERT_OK(b.start());
 
     a.connect("127.0.0.1", hub.listen_port());
     b.connect("127.0.0.1", hub.listen_port());
@@ -372,8 +373,8 @@ TEST(HolePunchE2E, RelayDropsMessagesForPeersItDoesNotHave) {
     auto* relay = hub.add_subsystem(std::make_unique<HolePunch>());
     auto* punch_a = a.add_subsystem(std::make_unique<HolePunch>());
 
-    ASSERT_TRUE(hub.start());
-    ASSERT_TRUE(a.start());
+    ASSERT_OK(hub.start());
+    ASSERT_OK(a.start());
 
     a.connect("127.0.0.1", hub.listen_port());
     ASSERT_TRUE(wait_for([&] { return hub.peer_count() == 1 && knows_own_endpoint(a); }));
@@ -404,9 +405,9 @@ TEST(HolePunchE2E, RelayEnforcesItsPerPeerBudget) {
     a.add_subsystem(std::make_unique<HolePunch>());
     b.add_subsystem(std::make_unique<HolePunch>());
 
-    ASSERT_TRUE(hub.start());
-    ASSERT_TRUE(a.start());
-    ASSERT_TRUE(b.start());
+    ASSERT_OK(hub.start());
+    ASSERT_OK(a.start());
+    ASSERT_OK(b.start());
 
     a.connect("127.0.0.1", hub.listen_port());
     b.connect("127.0.0.1", hub.listen_port());
@@ -432,7 +433,7 @@ TEST(HolePunchE2E, RelayEnforcesItsPerPeerBudget) {
 TEST(HolePunch, RefusesWithoutAnExternalEndpoint) {
     Node lonely(listening_config());
     auto* punch = lonely.add_subsystem(std::make_unique<HolePunch>());
-    ASSERT_TRUE(lonely.start());
+    ASSERT_OK(lonely.start());
 
     EXPECT_FALSE(punch->punch(id_with(0x11)));
     EXPECT_EQ(punch->active_sessions(), 0u);
@@ -449,8 +450,8 @@ TEST(HolePunchE2E, RefusesToPunchAConnectedPeer) {
     hub.add_subsystem(std::make_unique<HolePunch>());
     auto* punch_a = a.add_subsystem(std::make_unique<HolePunch>());
 
-    ASSERT_TRUE(hub.start());
-    ASSERT_TRUE(a.start());
+    ASSERT_OK(hub.start());
+    ASSERT_OK(a.start());
 
     a.connect("127.0.0.1", hub.listen_port());
     ASSERT_TRUE(wait_for([&] { return a.peer_count() == 1 && knows_own_endpoint(a); }));
@@ -472,8 +473,8 @@ TEST(HolePunchE2E, IgnoresMalformedFrames) {
     auto* relay = hub.add_subsystem(std::make_unique<HolePunch>());
     a.add_subsystem(std::make_unique<HolePunch>());
 
-    ASSERT_TRUE(hub.start());
-    ASSERT_TRUE(a.start());
+    ASSERT_OK(hub.start());
+    ASSERT_OK(a.start());
 
     a.connect("127.0.0.1", hub.listen_port());
     ASSERT_TRUE(wait_for([&] { return hub.peer_count() == 1; }));
@@ -512,9 +513,9 @@ TEST(HolePunchE2E, RelayCanBeTurnedOff) {
     a.add_subsystem(std::make_unique<HolePunch>());
     b.add_subsystem(std::make_unique<HolePunch>());
 
-    ASSERT_TRUE(hub.start());
-    ASSERT_TRUE(a.start());
-    ASSERT_TRUE(b.start());
+    ASSERT_OK(hub.start());
+    ASSERT_OK(a.start());
+    ASSERT_OK(b.start());
 
     a.connect("127.0.0.1", hub.listen_port());
     b.connect("127.0.0.1", hub.listen_port());

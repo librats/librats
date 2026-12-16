@@ -48,8 +48,8 @@ int main(int argc, char** argv) {
     bc.use_node_dht         = true;  // reuse the node's DHT rather than a private one
     auto* bt = node.add_subsystem(std::make_unique<Bittorrent>(bc));
 
-    if (!node.start()) {
-        std::cerr << "failed to start node\n";
+    if (Status started = node.start(); !started) {
+        std::cerr << "failed to start node: " << started.error().message() << "\n";
         return 1;
     }
 

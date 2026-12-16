@@ -46,7 +46,10 @@ int main() {
                     j.value("text", "").c_str());
     });
 
-    if (!node.start()) return 1;
+    if (Status started = node.start(); !started) {
+        std::fprintf(stderr, "%s\n", started.error().message().c_str());
+        return 1;
+    }
     node.connect("192.168.1.100", 8080);
     // ... run ...
     node.stop();

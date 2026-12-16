@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include "test_status.h"
 #include "test_paths.h"
 #include "udp_forwarder.h"
 
@@ -307,7 +308,7 @@ TEST(RelayE2E, ANodeThatServesIsAskedFirst) {
     for (int i = 0; i < 4; ++i) {
         others.push_back(std::make_unique<Node>(listening_config()));
         others.back()->add_subsystem(std::make_unique<Relay>(Relay::Config{}));
-        ASSERT_TRUE(others.back()->start());
+        ASSERT_OK(others.back()->start());
     }
     ASSERT_TRUE(trio.start());
     for (auto& other : others) trio.a.connect("127.0.0.1", other->listen_port());
@@ -329,8 +330,8 @@ TEST(RelayE2E, ARelayRefusesATargetItDoesNotHold) {
     hub.add_subsystem(std::make_unique<Relay>(serving()));
 
     Watcher watcher(client);   // no Relay subsystem: the test reads the wire itself
-    ASSERT_TRUE(hub.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(hub.start());
+    ASSERT_OK(client.start());
 
     client.connect("127.0.0.1", hub.listen_port());
     ASSERT_TRUE(wait_for([&] { return hub.peer_count() == 1; }));
@@ -362,8 +363,8 @@ TEST(RelayE2E, ANodeThatDoesNotServeSaysSo) {
     hub.add_subsystem(std::make_unique<Relay>(Relay::Config{}));   // serve = false
 
     Watcher watcher(client);
-    ASSERT_TRUE(hub.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(hub.start());
+    ASSERT_OK(client.start());
 
     client.connect("127.0.0.1", hub.listen_port());
     ASSERT_TRUE(wait_for([&] { return hub.peer_count() == 1; }));
@@ -399,7 +400,7 @@ TEST(RelayE2E, CircuitsAreNotChained) {
 
     Node onward(listening_config());
     Watcher watcher(onward);
-    ASSERT_TRUE(onward.start());
+    ASSERT_OK(onward.start());
     onward.connect("127.0.0.1", trio.a.listen_port());
     ASSERT_TRUE(wait_for([&] { return onward.peer_count() >= 1; }));
 
@@ -430,9 +431,9 @@ TEST(RelayE2E, OnePeerCannotTakeMoreCircuitsThanItsShare) {
     target.add_subsystem(std::make_unique<Relay>(Relay::Config{}));
 
     Watcher watcher(client);
-    ASSERT_TRUE(hub.start());
-    ASSERT_TRUE(client.start());
-    ASSERT_TRUE(target.start());
+    ASSERT_OK(hub.start());
+    ASSERT_OK(client.start());
+    ASSERT_OK(target.start());
 
     client.connect("127.0.0.1", hub.listen_port());
     target.connect("127.0.0.1", hub.listen_port());
@@ -532,10 +533,10 @@ TEST(RelayE2E, ARelayThatDiesMidOpenIsReplacedByAnother) {
     Relay* relay_hub2 = hub2.add_subsystem(std::make_unique<Relay>(serving()));
     Relay* relay_a    = a.add_subsystem(std::make_unique<Relay>(Relay::Config()));
 
-    ASSERT_TRUE(hub1.start());
-    ASSERT_TRUE(hub2.start());
-    ASSERT_TRUE(a.start());
-    ASSERT_TRUE(target.start());
+    ASSERT_OK(hub1.start());
+    ASSERT_OK(hub2.start());
+    ASSERT_OK(a.start());
+    ASSERT_OK(target.start());
 
     a.connect("127.0.0.1", hub1.listen_port());
     a.connect("127.0.0.1", hub2.listen_port());
@@ -579,8 +580,8 @@ TEST(RelayE2E, IgnoresMalformedMessages) {
     hub.add_subsystem(std::make_unique<Relay>(serving()));
 
     Watcher watcher(client);
-    ASSERT_TRUE(hub.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(hub.start());
+    ASSERT_OK(client.start());
     client.connect("127.0.0.1", hub.listen_port());
     ASSERT_TRUE(wait_for([&] { return hub.peer_count() == 1; }));
 
@@ -633,9 +634,9 @@ TEST(RelayE2E, AHolePunchThatCannotWorkFallsBackToARelay) {
     b.add_subsystem(std::make_unique<Relay>(Relay::Config{}));
     b.add_subsystem(std::make_unique<HolePunch>(punch_config));
 
-    ASSERT_TRUE(hub.start());
-    ASSERT_TRUE(a.start());
-    ASSERT_TRUE(b.start());
+    ASSERT_OK(hub.start());
+    ASSERT_OK(a.start());
+    ASSERT_OK(b.start());
     a.connect("127.0.0.1", hub.listen_port());
     b.connect("127.0.0.1", hub.listen_port());
     ASSERT_TRUE(wait_for([&] { return hub.peer_count() == 2; }));
@@ -730,9 +731,9 @@ TEST(RelayE2E, ARelayedPeerIsUpgradedToADirectLink) {
         connected_seen.store(true);
     });
 
-    ASSERT_TRUE(hub.start());
-    ASSERT_TRUE(a.start());
-    ASSERT_TRUE(b.start());
+    ASSERT_OK(hub.start());
+    ASSERT_OK(a.start());
+    ASSERT_OK(b.start());
     a.connect("127.0.0.1", hub.listen_port());
     b.connect("127.0.0.1", hub.listen_port());
     ASSERT_TRUE(wait_for([&] { return hub.peer_count() == 2; }));
@@ -795,9 +796,9 @@ TEST(RelayE2E, GivingUpOnAPunchDoesNotBlockTheUpgradeItEscalatedInto) {
     // path every real escalation takes.
     b.add_subsystem(std::make_unique<Relay>(Relay::Config{}));
 
-    ASSERT_TRUE(hub.start());
-    ASSERT_TRUE(a.start());
-    ASSERT_TRUE(b.start());
+    ASSERT_OK(hub.start());
+    ASSERT_OK(a.start());
+    ASSERT_OK(b.start());
     a.connect("127.0.0.1", hub.listen_port());
     b.connect("127.0.0.1", hub.listen_port());
     ASSERT_TRUE(wait_for([&] { return hub.peer_count() == 2; }));
@@ -896,9 +897,9 @@ TEST(RelayE2E, AnOpenNobodyAnswersIsGivenUp) {
     Relay* relay_hub = hub.add_subsystem(std::make_unique<Relay>(serving()));
     Relay* relay_a   = a.add_subsystem(std::make_unique<Relay>(ends));
 
-    ASSERT_TRUE(hub.start());
-    ASSERT_TRUE(a.start());
-    ASSERT_TRUE(target.start());
+    ASSERT_OK(hub.start());
+    ASSERT_OK(a.start());
+    ASSERT_OK(target.start());
     a.connect("127.0.0.1", hub.listen_port());
     target.connect("127.0.0.1", hub.listen_port());
     ASSERT_TRUE(wait_for([&] { return hub.peer_count() == 2; }));
@@ -939,9 +940,9 @@ TEST(RelayE2E, ATargetThatDoesNotTakeDatagramsGetsAByteStream) {
                    (uint32_t{payload.data()[4]} << 8) | payload.data()[5];
     });
 
-    ASSERT_TRUE(hub.start());
-    ASSERT_TRUE(a.start());
-    ASSERT_TRUE(target.start());
+    ASSERT_OK(hub.start());
+    ASSERT_OK(a.start());
+    ASSERT_OK(target.start());
     a.connect("127.0.0.1", hub.listen_port());
     target.connect("127.0.0.1", hub.listen_port());
     ASSERT_TRUE(wait_for([&] { return hub.peer_count() == 2; }));

@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include "test_status.h"
 #include "librats/storage/storage.h"
 #include "librats/node/node.h"
 #include "librats/util/fs.h"
@@ -202,7 +203,7 @@ protected:
 TEST_F(StorageManagerTest, PutAndGetString) {
     storage_ = std::make_unique<StorageManager>(config_);
 
-    ASSERT_TRUE(storage_->put("key1", std::string("value1")));
+    ASSERT_OK(storage_->put("key1", std::string("value1")));
 
     auto result = storage_->get_string("key1");
     ASSERT_TRUE(result.has_value());
@@ -215,17 +216,17 @@ TEST_F(StorageManagerTest, PutAndGetString) {
 TEST_F(StorageManagerTest, PutAndGetInt64) {
     storage_ = std::make_unique<StorageManager>(config_);
 
-    ASSERT_TRUE(storage_->put("int_key", int64_t(42)));
+    ASSERT_OK(storage_->put("int_key", int64_t(42)));
     auto result = storage_->get_int("int_key");
     ASSERT_TRUE(result.has_value());
     EXPECT_EQ(*result, 42);
 
-    ASSERT_TRUE(storage_->put("neg_key", int64_t(-12345)));
+    ASSERT_OK(storage_->put("neg_key", int64_t(-12345)));
     auto neg_result = storage_->get_int("neg_key");
     ASSERT_TRUE(neg_result.has_value());
     EXPECT_EQ(*neg_result, -12345);
 
-    ASSERT_TRUE(storage_->put("large_key", int64_t(9223372036854775807LL)));
+    ASSERT_OK(storage_->put("large_key", int64_t(9223372036854775807LL)));
     auto large_result = storage_->get_int("large_key");
     ASSERT_TRUE(large_result.has_value());
     EXPECT_EQ(*large_result, 9223372036854775807LL);
@@ -234,12 +235,12 @@ TEST_F(StorageManagerTest, PutAndGetInt64) {
 TEST_F(StorageManagerTest, PutAndGetDouble) {
     storage_ = std::make_unique<StorageManager>(config_);
 
-    ASSERT_TRUE(storage_->put("double_key", 3.14159265359));
+    ASSERT_OK(storage_->put("double_key", 3.14159265359));
     auto result = storage_->get_double("double_key");
     ASSERT_TRUE(result.has_value());
     EXPECT_DOUBLE_EQ(*result, 3.14159265359);
 
-    ASSERT_TRUE(storage_->put("zero", 0.0));
+    ASSERT_OK(storage_->put("zero", 0.0));
     auto zero_result = storage_->get_double("zero");
     ASSERT_TRUE(zero_result.has_value());
     EXPECT_DOUBLE_EQ(*zero_result, 0.0);
@@ -249,7 +250,7 @@ TEST_F(StorageManagerTest, PutAndGetBinary) {
     storage_ = std::make_unique<StorageManager>(config_);
 
     std::vector<uint8_t> binary_data = {0x00, 0x01, 0x02, 0xFF, 0xFE, 0x80};
-    ASSERT_TRUE(storage_->put("binary_key", binary_data));
+    ASSERT_OK(storage_->put("binary_key", binary_data));
 
     auto result = storage_->get_binary("binary_key");
     ASSERT_TRUE(result.has_value());
@@ -266,7 +267,7 @@ TEST_F(StorageManagerTest, PutAndGetJson) {
         {"array", {1, 2, 3, 4, 5}}
     };
 
-    ASSERT_TRUE(storage_->put_json("json_key", json_data));
+    ASSERT_OK(storage_->put_json("json_key", json_data));
 
     auto result = storage_->get_json("json_key");
     ASSERT_TRUE(result.has_value());
@@ -276,7 +277,7 @@ TEST_F(StorageManagerTest, PutAndGetJson) {
 TEST_F(StorageManagerTest, TypeMismatchReturnsNullopt) {
     storage_ = std::make_unique<StorageManager>(config_);
 
-    ASSERT_TRUE(storage_->put("str_key", std::string("hello")));
+    ASSERT_OK(storage_->put("str_key", std::string("hello")));
 
     EXPECT_FALSE(storage_->get_int("str_key").has_value());
     EXPECT_FALSE(storage_->get_double("str_key").has_value());
@@ -289,14 +290,14 @@ TEST_F(StorageManagerTest, TypeMismatchReturnsNullopt) {
 TEST_F(StorageManagerTest, DeleteKey) {
     storage_ = std::make_unique<StorageManager>(config_);
 
-    ASSERT_TRUE(storage_->put("to_delete", std::string("value")));
+    ASSERT_OK(storage_->put("to_delete", std::string("value")));
     EXPECT_TRUE(storage_->has("to_delete"));
 
-    ASSERT_TRUE(storage_->remove("to_delete"));
+    ASSERT_OK(storage_->remove("to_delete"));
     EXPECT_FALSE(storage_->has("to_delete"));
 
-    EXPECT_FALSE(storage_->remove("nonexistent"));
-    EXPECT_FALSE(storage_->remove("to_delete"));
+    EXPECT_EQ(storage_->remove("nonexistent"), Errc::not_found);
+    EXPECT_EQ(storage_->remove("to_delete"), Errc::not_found);
 }
 
 TEST_F(StorageManagerTest, HasKey) {
@@ -304,10 +305,10 @@ TEST_F(StorageManagerTest, HasKey) {
 
     EXPECT_FALSE(storage_->has("key"));
 
-    ASSERT_TRUE(storage_->put("key", std::string("value")));
+    ASSERT_OK(storage_->put("key", std::string("value")));
     EXPECT_TRUE(storage_->has("key"));
 
-    ASSERT_TRUE(storage_->remove("key"));
+    ASSERT_OK(storage_->remove("key"));
     EXPECT_FALSE(storage_->has("key"));
 }
 
@@ -317,9 +318,9 @@ TEST_F(StorageManagerTest, KeysAndSize) {
     EXPECT_EQ(storage_->size(), 0);
     EXPECT_TRUE(storage_->empty());
 
-    ASSERT_TRUE(storage_->put("key1", std::string("v1")));
-    ASSERT_TRUE(storage_->put("key2", std::string("v2")));
-    ASSERT_TRUE(storage_->put("key3", std::string("v3")));
+    ASSERT_OK(storage_->put("key1", std::string("v1")));
+    ASSERT_OK(storage_->put("key2", std::string("v2")));
+    ASSERT_OK(storage_->put("key3", std::string("v3")));
 
     EXPECT_EQ(storage_->size(), 3);
     EXPECT_FALSE(storage_->empty());
@@ -334,10 +335,10 @@ TEST_F(StorageManagerTest, KeysAndSize) {
 TEST_F(StorageManagerTest, KeysWithPrefix) {
     storage_ = std::make_unique<StorageManager>(config_);
 
-    ASSERT_TRUE(storage_->put("user:1", std::string("alice")));
-    ASSERT_TRUE(storage_->put("user:2", std::string("bob")));
-    ASSERT_TRUE(storage_->put("post:1", std::string("hello")));
-    ASSERT_TRUE(storage_->put("post:2", std::string("world")));
+    ASSERT_OK(storage_->put("user:1", std::string("alice")));
+    ASSERT_OK(storage_->put("user:2", std::string("bob")));
+    ASSERT_OK(storage_->put("post:1", std::string("hello")));
+    ASSERT_OK(storage_->put("post:2", std::string("world")));
 
     EXPECT_EQ(storage_->keys_with_prefix("user:").size(), 2);
     EXPECT_EQ(storage_->keys_with_prefix("post:").size(), 2);
@@ -347,8 +348,8 @@ TEST_F(StorageManagerTest, KeysWithPrefix) {
 TEST_F(StorageManagerTest, Clear) {
     storage_ = std::make_unique<StorageManager>(config_);
 
-    ASSERT_TRUE(storage_->put("k1", std::string("v1")));
-    ASSERT_TRUE(storage_->put("k2", std::string("v2")));
+    ASSERT_OK(storage_->put("k1", std::string("v1")));
+    ASSERT_OK(storage_->put("k2", std::string("v2")));
     EXPECT_EQ(storage_->size(), 2);
 
     storage_->clear();
@@ -359,12 +360,12 @@ TEST_F(StorageManagerTest, Clear) {
 TEST_F(StorageManagerTest, UpdateExistingKey) {
     storage_ = std::make_unique<StorageManager>(config_);
 
-    ASSERT_TRUE(storage_->put("key", std::string("original")));
+    ASSERT_OK(storage_->put("key", std::string("original")));
     EXPECT_EQ(*storage_->get_string("key"), "original");
 
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
 
-    ASSERT_TRUE(storage_->put("key", std::string("updated")));
+    ASSERT_OK(storage_->put("key", std::string("updated")));
     EXPECT_EQ(*storage_->get_string("key"), "updated");
 
     EXPECT_EQ(storage_->size(), 1);
@@ -378,13 +379,13 @@ TEST_F(StorageManagerTest, SaveAndLoad) {
     {
         auto storage = std::make_unique<StorageManager>(config_);
 
-        storage->put("str", std::string("hello"));
-        storage->put("int", int64_t(42));
-        storage->put("dbl", 3.14);
-        storage->put("bin", std::vector<uint8_t>{1, 2, 3});
-        storage->put_json("json", librats::Json({{"a", 1}}));
+        ASSERT_OK(storage->put("str", std::string("hello")));
+        ASSERT_OK(storage->put("int", int64_t(42)));
+        ASSERT_OK(storage->put("dbl", 3.14));
+        ASSERT_OK(storage->put("bin", std::vector<uint8_t>{1, 2, 3}));
+        ASSERT_OK(storage->put_json("json", librats::Json({{"a", 1}})));
 
-        ASSERT_TRUE(storage->save());
+        ASSERT_OK(storage->save());
     }
 
     {
@@ -403,11 +404,11 @@ TEST_F(StorageManagerTest, PersistenceWithDeletedKeys) {
     {
         auto storage = std::make_unique<StorageManager>(config_);
 
-        storage->put("keep", std::string("value"));
-        storage->put("delete", std::string("gone"));
-        storage->remove("delete");
+        ASSERT_OK(storage->put("keep", std::string("value")));
+        ASSERT_OK(storage->put("delete", std::string("gone")));
+        ASSERT_OK(storage->remove("delete"));
 
-        ASSERT_TRUE(storage->save());
+        ASSERT_OK(storage->save());
     }
 
     {
@@ -423,10 +424,10 @@ TEST_F(StorageManagerTest, Compaction) {
     storage_ = std::make_unique<StorageManager>(config_);
 
     for (int i = 0; i < 10; i++) {
-        storage_->put("key" + std::to_string(i), std::string("value"));
+        ASSERT_OK(storage_->put("key" + std::to_string(i), std::string("value")));
     }
     for (int i = 0; i < 5; i++) {
-        storage_->remove("key" + std::to_string(i));
+        ASSERT_OK(storage_->remove("key" + std::to_string(i)));
     }
 
     EXPECT_EQ(storage_->size(), 5);
@@ -443,10 +444,10 @@ TEST_F(StorageManagerTest, Compaction) {
 TEST_F(StorageManagerTest, Statistics) {
     storage_ = std::make_unique<StorageManager>(config_);
 
-    storage_->put("k1", std::string("value1"));
-    storage_->put("k2", std::string("value2"));
-    storage_->put("k3", std::string("value3"));
-    storage_->remove("k2");
+    ASSERT_OK(storage_->put("k1", std::string("value1")));
+    ASSERT_OK(storage_->put("k2", std::string("value2")));
+    ASSERT_OK(storage_->put("k3", std::string("value3")));
+    ASSERT_OK(storage_->remove("k2"));
 
     auto stats = storage_->get_statistics();
     EXPECT_EQ(stats.total_entries, 2);
@@ -457,7 +458,7 @@ TEST_F(StorageManagerTest, Statistics) {
 TEST_F(StorageManagerTest, StatisticsJson) {
     storage_ = std::make_unique<StorageManager>(config_);
 
-    storage_->put("key", std::string("value"));
+    ASSERT_OK(storage_->put("key", std::string("value")));
 
     auto json_stats = storage_->get_statistics_json();
     EXPECT_TRUE(json_stats.contains("total_entries"));
@@ -475,7 +476,7 @@ TEST_F(StorageManagerTest, StatisticsJson) {
 TEST_F(StorageManagerTest, EmptyKeyRejected) {
     storage_ = std::make_unique<StorageManager>(config_);
 
-    EXPECT_FALSE(storage_->put("", std::string("value")));
+    EXPECT_EQ(storage_->put("", std::string("value")), Errc::invalid_argument);
     EXPECT_FALSE(storage_->has(""));
 }
 
@@ -483,7 +484,7 @@ TEST_F(StorageManagerTest, LargeValue) {
     storage_ = std::make_unique<StorageManager>(config_);
 
     std::string large_value(1024 * 1024, 'x');
-    ASSERT_TRUE(storage_->put("large", large_value));
+    ASSERT_OK(storage_->put("large", large_value));
 
     auto result = storage_->get_string("large");
     ASSERT_TRUE(result.has_value());
@@ -496,7 +497,7 @@ TEST_F(StorageManagerTest, SpecialCharactersInKey) {
 
     std::string special_key = "key/with:special\nchars\t!@#$%";
 
-    ASSERT_TRUE(storage_->put(special_key, std::string("value")));
+    ASSERT_OK(storage_->put(special_key, std::string("value")));
     EXPECT_TRUE(storage_->has(special_key));
     EXPECT_EQ(*storage_->get_string(special_key), "value");
 }
@@ -505,7 +506,7 @@ TEST_F(StorageManagerTest, BinaryValueWithNullBytes) {
     storage_ = std::make_unique<StorageManager>(config_);
 
     std::vector<uint8_t> binary_with_nulls = {0x00, 0x01, 0x00, 0x02, 0x00, 0x03, 0x00};
-    ASSERT_TRUE(storage_->put("nullbytes", binary_with_nulls));
+    ASSERT_OK(storage_->put("nullbytes", binary_with_nulls));
 
     auto result = storage_->get_binary("nullbytes");
     ASSERT_TRUE(result.has_value());
@@ -527,13 +528,13 @@ TEST_F(StorageManagerTest, ChangeCallback) {
         callback_count++;
     });
 
-    storage_->put("key", std::string("value"));
+    ASSERT_OK(storage_->put("key", std::string("value")));
     EXPECT_EQ(callback_count, 1);
     EXPECT_EQ(last_event.operation, StorageOperation::OP_PUT);
     EXPECT_EQ(last_event.key, "key");
     EXPECT_EQ(last_event.type, StorageValueType::STRING);
 
-    storage_->remove("key");
+    ASSERT_OK(storage_->remove("key"));
     EXPECT_EQ(callback_count, 2);
     EXPECT_EQ(last_event.operation, StorageOperation::OP_DELETE);
     EXPECT_EQ(last_event.key, "key");
@@ -579,22 +580,22 @@ TEST_F(StorageReplicationTest, PutPropagatesToPeer) {
     server.add_subsystem(std::move(server_store));
     client.add_subsystem(std::move(client_store));
 
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
 
     client.connect("127.0.0.1", server.listen_port());
     ASSERT_TRUE(wait_for([&] { return client.peer_count() == 1 && server.peer_count() == 1; }))
         << "peers did not connect";
 
     // Write on the server; the client should receive it via replication.
-    ASSERT_TRUE(srv->put("shared_key", std::string("shared_value")));
+    ASSERT_OK(srv->put("shared_key", std::string("shared_value")));
     EXPECT_TRUE(wait_for([&] {
         auto v = cli->get_string("shared_key");
         return v.has_value() && *v == "shared_value";
     })) << "put did not replicate to peer";
 
     // A delete also propagates.
-    ASSERT_TRUE(srv->remove("shared_key"));
+    ASSERT_OK(srv->remove("shared_key"));
     EXPECT_TRUE(wait_for([&] { return !cli->has("shared_key"); })) << "delete did not replicate";
 
     client.stop();
@@ -614,13 +615,13 @@ TEST_F(StorageReplicationTest, SnapshotSyncOnConnect) {
     server.add_subsystem(std::move(server_store));
     client.add_subsystem(std::move(client_store));
 
-    ASSERT_TRUE(server.start());
+    ASSERT_OK(server.start());
 
     // Pre-populate the server BEFORE the client connects.
-    srv->put("k1", std::string("v1"));
-    srv->put("k2", int64_t(99));
+    ASSERT_OK(srv->put("k1", std::string("v1")));
+    ASSERT_OK(srv->put("k2", int64_t(99)));
 
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(client.start());
     client.connect("127.0.0.1", server.listen_port());
     ASSERT_TRUE(wait_for([&] { return client.peer_count() == 1; })) << "did not connect";
 
@@ -647,7 +648,7 @@ size_t fill(StorageManager& store, size_t count, size_t value_bytes, const char*
     char key[64];
     for (size_t i = 0; i < count; ++i) {
         std::snprintf(key, sizeof(key), "%s%06zu", prefix, i);
-        EXPECT_TRUE(store.put(key, value)) << "put failed at " << i;
+        EXPECT_OK(store.put(key, value)) << "put failed at " << i;
     }
     return count * value_bytes;
 }
@@ -671,7 +672,7 @@ TEST_F(StorageReplicationTest, OversizedDatabaseSyncsWithoutDroppingThePeer) {
     server.add_subsystem(std::move(server_store));
     client.add_subsystem(std::move(client_store));
 
-    ASSERT_TRUE(server.start());
+    ASSERT_OK(server.start());
 
     // 12 MiB: past the 8 MiB high-water mark at which a connection drops its
     // peer, and past the 2 MiB mark at which send() starts answering "no room".
@@ -679,7 +680,7 @@ TEST_F(StorageReplicationTest, OversizedDatabaseSyncsWithoutDroppingThePeer) {
     constexpr size_t kValue   = 64 * 1024;
     fill(*srv, kEntries, kValue);
 
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(client.start());
     client.connect("127.0.0.1", server.listen_port());
     ASSERT_TRUE(wait_for([&] { return client.peer_count() == 1 && server.peer_count() == 1; }))
         << "peers did not connect";
@@ -729,12 +730,12 @@ TEST_F(StorageReplicationTest, SnapshotPacesAgainstATinySendQueue) {
     server.add_subsystem(std::move(server_store));
     client.add_subsystem(std::move(client_store));
 
-    ASSERT_TRUE(server.start());
+    ASSERT_OK(server.start());
 
     constexpr size_t kEntries = 400;
     fill(*srv, kEntries, 4 * 1024);   // 1.6 MiB — 12x the whole send queue
 
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(client.start());
     client.connect("127.0.0.1", server.listen_port());
     ASSERT_TRUE(wait_for([&] { return client.peer_count() == 1; })) << "did not connect";
 
@@ -766,8 +767,8 @@ TEST_F(StorageReplicationTest, SnapshotsCrossingInBothDirectionsConverge) {
     server.add_subsystem(std::move(server_store));
     client.add_subsystem(std::move(client_store));
 
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
 
     // Disjoint key spaces, so the merged size is the sum and neither side can
     // pass by having simply kept its own data.
@@ -810,8 +811,8 @@ TEST_F(StorageReplicationTest, WriteBurstOverflowingTheLinkStillConverges) {
     server.add_subsystem(std::move(server_store));
     client.add_subsystem(std::move(client_store));
 
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
     client.connect("127.0.0.1", server.listen_port());
     ASSERT_TRUE(wait_for([&] { return client.peer_count() == 1; })) << "did not connect";
     ASSERT_TRUE(wait_for([&] { return cli->is_synced(); })) << "initial sync did not finish";
@@ -849,13 +850,13 @@ TEST_F(StorageReplicationTest, RemoteEntryOverOurLimitIsRejected) {
     server.add_subsystem(std::move(server_store));
     client.add_subsystem(std::move(client_store));
 
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
     client.connect("127.0.0.1", server.listen_port());
     ASSERT_TRUE(wait_for([&] { return client.peer_count() == 1; })) << "did not connect";
 
-    ASSERT_TRUE(srv->put("small", std::string(1024, 'x')));
-    ASSERT_TRUE(srv->put("huge",  std::string(256 * 1024, 'x')));
+    ASSERT_OK(srv->put("small", std::string(1024, 'x')));
+    ASSERT_OK(srv->put("huge",  std::string(256 * 1024, 'x')));
 
     // The value within the client's limit lands; the one past it never does.
     ASSERT_TRUE(wait_for([&] { return cli->has("small"); })) << "small value did not replicate";
@@ -875,8 +876,8 @@ TEST_F(StorageManagerTest, ValueOverMaxSizeIsRejected) {
     cfg.max_value_size = 4096;
     storage_ = std::make_unique<StorageManager>(cfg);
 
-    EXPECT_TRUE(storage_->put("ok", std::string(4096, 'x')));
-    EXPECT_FALSE(storage_->put("too_big", std::string(4097, 'x')));
+    EXPECT_OK(storage_->put("ok", std::string(4096, 'x')));
+    EXPECT_EQ(storage_->put("too_big", std::string(4097, 'x')), Errc::limit_exceeded);
     EXPECT_FALSE(storage_->has("too_big"));
 }
 
@@ -993,7 +994,7 @@ TEST_F(StorageManagerTest, KeysWithPrefixScansOnlyTheRange) {
     storage_ = std::make_unique<StorageManager>(config_);
 
     for (const char* k : {"a", "user", "user:1", "user:2", "user;", "usez", "zzz"})
-        ASSERT_TRUE(storage_->put(k, std::string("v")));
+        ASSERT_OK(storage_->put(k, std::string("v")));
 
     auto found = storage_->keys_with_prefix("user:");
     std::sort(found.begin(), found.end());

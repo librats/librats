@@ -50,7 +50,7 @@ public:
     ~PortMappingService() override;
 
     void attach(NodeContext& ctx) override;
-    void start() override;
+    Status start() override;
     void stop() override;
 
     /// Observe mapping results (established / refreshed / failed). Optional;

@@ -21,6 +21,7 @@
  */
 
 #include "librats/util/rats_export.h"
+#include "librats/core/result.h"
 #include "librats/peer/peer_id.h"
 
 namespace librats {
@@ -29,10 +30,15 @@ struct RATS_API HolePunchService {
     virtual ~HolePunchService() = default;
 
     /// Try to reach `target` by punching. Non-blocking; a successful punch surfaces
-    /// as an ordinary peer-connected event. @return whether a rendezvous actually
-    /// started — false is routine (already connected, already punching, in cooldown,
-    /// or nothing punchable to advertise) and needs no handling by the caller.
-    virtual bool punch(const PeerId& target) = 0;
+    /// as an ordinary peer-connected event. @return success when a rendezvous
+    /// started, else why not — routine, needing no handling by the caller:
+    /// Errc::already_exists (connected directly), busy (already punching, or in
+    /// cooldown after a failure), limit_exceeded (too many punches running),
+    /// unsupported (our NAT is symmetric), invalid_state (no external endpoint
+    /// known yet, or not running), not_found (no peer can carry the rendezvous),
+    /// invalid_argument (`target` is this node). Where a relay could do instead,
+    /// it has been asked already (HolePunch::Config::relay_on_failure).
+    virtual Status punch(const PeerId& target) = 0;
 };
 
 } // namespace librats

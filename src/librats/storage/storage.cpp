@@ -4,6 +4,8 @@
 #include "librats/util/fs.h"
 #include "librats/util/logger.h"
 #include <algorithm>
+#include <cerrno>
+#include <format>
 #include <cstring>
 #include <cstdlib>
 #include <cstdio>
@@ -268,7 +270,9 @@ void StorageManager::initialize() {
     // Ensure data directory exists and load any existing data from disk.
     if (config_.persist_to_disk) {
         create_directories(config_.data_directory.c_str());
-        load();
+        // A store that cannot be read starts empty; the next save replaces it.
+        if (Status loaded = load(); !loaded)
+            LOG_STORAGE_ERROR("Starting empty: " << loaded.error().message());
         persistence_thread_ = std::thread(&StorageManager::persistence_thread_loop, this);
     }
 
@@ -301,7 +305,7 @@ void StorageManager::shutdown() {
         needs_save = dirty_;
     }
     if (config_.persist_to_disk && needs_save) {
-        save();
+        if (Status saved = save(); !saved) LOG_STORAGE_ERROR(saved.error().message());
     }
 
     LOG_STORAGE_INFO("StorageManager shut down");
@@ -320,7 +324,8 @@ void StorageManager::persistence_thread_loop() {
 
         if (dirty_) {
             lock.unlock();
-            save();
+            // Still dirty, so the next round tries again.
+            if (Status saved = save(); !saved) LOG_STORAGE_ERROR(saved.error().message());
         }
     }
 }
@@ -348,10 +353,11 @@ void StorageManager::attach(NodeContext& ctx) {
         [this](const Peer& peer) { on_peer_writable(peer.id()); });
 }
 
-void StorageManager::start() {
+Status StorageManager::start() {
     // The persistence thread is already running (started in the constructor).
     // The sync thread only exists once there is a network to pace against.
     if (config_.enable_sync && network_) start_sync_thread();
+    return {};
 }
 
 void StorageManager::stop() {
@@ -393,41 +399,37 @@ const StorageConfig& StorageManager::get_config() const {
 // Put Operations
 //=============================================================================
 
-bool StorageManager::put(const std::string& key, const std::string& value) {
+Status StorageManager::put(const std::string& key, const std::string& value) {
     return put_internal(key, StorageValueType::STRING, serialize_value(value));
 }
 
-bool StorageManager::put(const std::string& key, int64_t value) {
+Status StorageManager::put(const std::string& key, int64_t value) {
     return put_internal(key, StorageValueType::INT64, serialize_value(value));
 }
 
-bool StorageManager::put(const std::string& key, double value) {
+Status StorageManager::put(const std::string& key, double value) {
     return put_internal(key, StorageValueType::DOUBLE, serialize_value(value));
 }
 
-bool StorageManager::put(const std::string& key, const std::vector<uint8_t>& value) {
+Status StorageManager::put(const std::string& key, const std::vector<uint8_t>& value) {
     return put_internal(key, StorageValueType::BINARY, value);
 }
 
-bool StorageManager::put_json(const std::string& key, const librats::Json& value) {
+Status StorageManager::put_json(const std::string& key, const librats::Json& value) {
     std::string json_str = value.dump();
     return put_internal(key, StorageValueType::JSON, serialize_value(json_str));
 }
 
-bool StorageManager::put_internal(const std::string& key, StorageValueType type,
+Status StorageManager::put_internal(const std::string& key, StorageValueType type,
                                   const std::vector<uint8_t>& data,
                                   uint64_t timestamp_ms,
                                   const std::string& origin_peer_id,
                                   bool broadcast) {
-    if (key.empty()) {
-        LOG_STORAGE_ERROR("Cannot put with empty key");
-        return false;
-    }
+    if (key.empty()) return Error{Errc::invalid_argument, "the key is empty"};
 
-    if (data.size() > config_.max_value_size) {
-        LOG_STORAGE_ERROR("Value size " << data.size() << " exceeds maximum " << config_.max_value_size);
-        return false;
-    }
+    if (data.size() > config_.max_value_size)
+        return Error{Errc::limit_exceeded, std::format("the value is {} bytes; the limit is {}",
+                                                       data.size(), config_.max_value_size)};
 
     // Use current time if not provided
     if (timestamp_ms == 0) {
@@ -454,10 +456,8 @@ bool StorageManager::put_internal(const std::string& key, StorageValueType type,
         auto it = entries_.find(key);
         if (it != entries_.end()) {
             // Check LWW - only update if new entry wins
-            if (!new_entry.wins_over(it->second)) {
-                LOG_STORAGE_DEBUG("Rejected put for key '" << key << "' - existing entry is newer");
-                return false;
-            }
+            if (!new_entry.wins_over(it->second))
+                return Error{Errc::already_exists, std::format("'{}' holds a newer value", key)};
 
             event.old_data = it->second.data;
             it->second = new_entry;
@@ -477,7 +477,7 @@ bool StorageManager::put_internal(const std::string& key, StorageValueType type,
     notify_change(event);
 
     LOG_STORAGE_DEBUG("Put key '" << key << "' with type " << storage_value_type_to_string(type));
-    return true;
+    return {};
 }
 
 //=============================================================================
@@ -580,7 +580,7 @@ std::optional<StorageValueType> StorageManager::get_type(const std::string& key)
 // Delete and Query Operations
 //=============================================================================
 
-bool StorageManager::remove(const std::string& key) {
+Status StorageManager::remove(const std::string& key) {
     uint64_t timestamp_ms = get_current_timestamp_ms();
     std::string our_peer_id = get_our_peer_id();
 
@@ -596,13 +596,8 @@ bool StorageManager::remove(const std::string& key) {
         std::lock_guard<std::mutex> lock(storage_mutex_);
 
         auto it = entries_.find(key);
-        if (it == entries_.end()) {
-            return false;
-        }
-
-        if (it->second.deleted) {
-            return false;  // Already deleted
-        }
+        if (it == entries_.end() || it->second.deleted)
+            return Error{Errc::not_found, std::format("no key '{}'", key)};
 
         event.old_data = it->second.data;
 
@@ -626,7 +621,7 @@ bool StorageManager::remove(const std::string& key) {
     notify_change(event);
 
     LOG_STORAGE_DEBUG("Deleted key '" << key << "'");
-    return true;
+    return {};
 }
 
 bool StorageManager::has(const std::string& key) const {
@@ -695,9 +690,8 @@ void StorageManager::clear() {
         }
     }
 
-    for (const auto& key : keys_to_delete) {
-        remove(key);
-    }
+    // A key someone else removed in the meantime is gone either way.
+    for (const auto& key : keys_to_delete) static_cast<void>(remove(key));
 
     LOG_STORAGE_INFO("Cleared all entries");
 }
@@ -706,14 +700,14 @@ void StorageManager::clear() {
 // Persistence Operations
 //=============================================================================
 
-bool StorageManager::save() {
+Status StorageManager::save() {
     if (!config_.persist_to_disk) {
-        return true;
+        return {};
     }
 
     std::lock_guard<std::mutex> lock(storage_mutex_);
 
-    bool result = write_data_file();
+    Status result = write_data_file();
 
     if (result) {
         // dirty_ belongs to persistence_mutex_, not storage_mutex_ — the persistence
@@ -728,9 +722,9 @@ bool StorageManager::save() {
     return result;
 }
 
-bool StorageManager::load() {
+Status StorageManager::load() {
     if (!config_.persist_to_disk) {
-        return true;
+        return {};
     }
 
     std::lock_guard<std::mutex> lock(storage_mutex_);
@@ -738,10 +732,10 @@ bool StorageManager::load() {
     std::string data_path = get_data_file_path();
     if (!file_exists(data_path.c_str())) {
         LOG_STORAGE_DEBUG("No existing data file found at " << data_path);
-        return true;  // Not an error, just no data yet
+        return {};  // Not an error, just no data yet
     }
 
-    bool result = read_data_file();
+    Status result = read_data_file();
 
     if (result) {
         LOG_STORAGE_INFO("Loaded " << entries_.size() << " entries from disk");
@@ -776,17 +770,13 @@ size_t StorageManager::compact() {
 // Synchronization Operations
 //=============================================================================
 
-bool StorageManager::request_sync() {
-    if (!config_.enable_sync || !network_) {
-        return false;
-    }
+Status StorageManager::request_sync() {
+    if (!config_.enable_sync) return Error{Errc::unsupported, "sync is disabled (StorageConfig::enable_sync)"};
+    if (!network_) return Error{Errc::invalid_state, "the store is not attached to a node"};
 
     // Get a connected peer to sync from
     auto peers = network_->connected_peers();
-    if (peers.empty()) {
-        LOG_STORAGE_WARN("No peers available for sync");
-        return false;
-    }
+    if (peers.empty()) return Error{Errc::not_connected, "no connected peer to sync from"};
 
     const PeerId& peer_id = peers[0];
 
@@ -798,7 +788,7 @@ bool StorageManager::request_sync() {
     send_sync_request(peer_id);
 
     LOG_STORAGE_INFO("Requested sync from peer " << peer_id.short_hex());
-    return true;
+    return {};
 }
 
 StorageSyncStatus StorageManager::get_sync_status() const {
@@ -1361,16 +1351,19 @@ std::string StorageManager::get_index_file_path() const {
     return combine_paths(config_.data_directory, config_.database_name + ".idx");
 }
 
-bool StorageManager::write_data_file() {
+Status StorageManager::write_data_file() {
     std::string data_path = get_data_file_path();
     std::string temp_path = data_path + ".tmp";
 
     try {
         FILE* file = fopen(temp_path.c_str(), "wb");
-        if (!file) {
-            LOG_STORAGE_ERROR("Failed to open temp file for writing: " << temp_path);
-            return false;
-        }
+        if (!file) return Error::from_errno(errno).with_context("opening '{}'", temp_path);
+        // Every write is checked: a short one (a full disk) would otherwise be
+        // renamed over the last good file below, and the store lost with it.
+        bool written = true;
+        const auto write_bytes = [&](const void* data, size_t size) {
+            if (written && fwrite(data, 1, size, file) != size) written = false;
+        };
 
         // Write file header
         // Magic: "RATS" (4 bytes)
@@ -1380,7 +1373,7 @@ bool StorageManager::write_data_file() {
         uint32_t version = 1;
         uint32_t entry_count = static_cast<uint32_t>(entries_.size());
 
-        fwrite(magic, 1, 4, file);
+        write_bytes(magic, 4);
 
         uint8_t version_bytes[4] = {
             static_cast<uint8_t>((version >> 24) & 0xFF),
@@ -1388,7 +1381,7 @@ bool StorageManager::write_data_file() {
             static_cast<uint8_t>((version >> 8) & 0xFF),
             static_cast<uint8_t>(version & 0xFF)
         };
-        fwrite(version_bytes, 1, 4, file);
+        write_bytes(version_bytes, 4);
 
         uint8_t count_bytes[4] = {
             static_cast<uint8_t>((entry_count >> 24) & 0xFF),
@@ -1396,17 +1389,26 @@ bool StorageManager::write_data_file() {
             static_cast<uint8_t>((entry_count >> 8) & 0xFF),
             static_cast<uint8_t>(entry_count & 0xFF)
         };
-        fwrite(count_bytes, 1, 4, file);
+        write_bytes(count_bytes, 4);
 
         // Write each entry, reusing one buffer rather than allocating per entry.
         std::vector<uint8_t> serialized;
         for (const auto& pair : entries_) {
             serialized.clear();
             pair.second.serialize_into(serialized);
-            fwrite(serialized.data(), 1, serialized.size(), file);
+            write_bytes(serialized.data(), serialized.size());
         }
 
-        fclose(file);
+        int write_error = written ? 0 : errno;
+        if (fclose(file) != 0 && written) {
+            written = false;
+            write_error = errno;
+        }
+        if (!written) {
+            delete_file(temp_path.c_str());
+            if (write_error == 0) return Error{Errc::io_error, std::format("short write to '{}'", temp_path)};
+            return Error::from_errno(write_error).with_context("writing '{}'", temp_path);
+        }
 
         // On Windows, rename fails if destination exists, so delete it first
         if (file_exists(data_path.c_str())) {
@@ -1415,46 +1417,39 @@ bool StorageManager::write_data_file() {
 
         // Atomically rename temp file to final
         if (!rename_file(temp_path.c_str(), data_path.c_str())) {
-            LOG_STORAGE_ERROR("Failed to rename temp file to final: " << temp_path << " -> " << data_path);
             delete_file(temp_path.c_str());
-            return false;
+            return Error{Errc::io_error,
+                         std::format("could not rename '{}' to '{}'", temp_path, data_path)};
         }
 
-        return true;
+        return {};
 
     } catch (const std::exception& e) {
-        LOG_STORAGE_ERROR("Exception while writing data file: " << e.what());
         delete_file(temp_path.c_str());
-        return false;
+        return Error{Errc::resource_exhausted, std::format("writing '{}': {}", temp_path, e.what())};
     }
 }
 
-bool StorageManager::read_data_file() {
+Status StorageManager::read_data_file() {
     std::string data_path = get_data_file_path();
 
     try {
         size_t file_size;
         void* file_data = read_file_binary(data_path.c_str(), &file_size);
-        if (!file_data) {
-            LOG_STORAGE_ERROR("Failed to read data file: " << data_path);
-            return false;
-        }
+        if (!file_data) return Error{Errc::io_error, std::format("could not read '{}'", data_path)};
 
         std::vector<uint8_t> buffer(static_cast<uint8_t*>(file_data),
                                     static_cast<uint8_t*>(file_data) + file_size);
         free_file_buffer(file_data);
 
         // Read header
-        if (buffer.size() < 12) {
-            LOG_STORAGE_ERROR("Data file too small: " << buffer.size());
-            return false;
-        }
+        if (buffer.size() < 12)
+            return Error{Errc::data_corrupted,
+                         std::format("'{}' is {} bytes, shorter than its header", data_path, buffer.size())};
 
         // Check magic
-        if (buffer[0] != 'R' || buffer[1] != 'A' || buffer[2] != 'T' || buffer[3] != 'S') {
-            LOG_STORAGE_ERROR("Invalid magic in data file");
-            return false;
-        }
+        if (buffer[0] != 'R' || buffer[1] != 'A' || buffer[2] != 'T' || buffer[3] != 'S')
+            return Error{Errc::data_corrupted, std::format("'{}' is not a librats store", data_path)};
 
         // Read version
         uint32_t version = (static_cast<uint32_t>(buffer[4]) << 24) |
@@ -1462,10 +1457,9 @@ bool StorageManager::read_data_file() {
                           (static_cast<uint32_t>(buffer[6]) << 8) |
                           static_cast<uint32_t>(buffer[7]);
 
-        if (version != 1) {
-            LOG_STORAGE_ERROR("Unsupported data file version: " << version);
-            return false;
-        }
+        if (version != 1)
+            return Error{Errc::unsupported,
+                         std::format("'{}' is a version {} store; this build reads version 1", data_path, version)};
 
         // Read entry count
         uint32_t entry_count = (static_cast<uint32_t>(buffer[8]) << 24) |
@@ -1481,10 +1475,9 @@ bool StorageManager::read_data_file() {
             StorageEntry entry;
             size_t bytes_read = 0;
 
-            if (!StorageEntry::deserialize(buffer, offset, entry, bytes_read)) {
-                LOG_STORAGE_ERROR("Failed to deserialize entry " << i << " at offset " << offset);
-                return false;
-            }
+            if (!StorageEntry::deserialize(buffer, offset, entry, bytes_read))
+                return Error{Errc::data_corrupted,
+                             std::format("'{}': entry {} at offset {} is malformed", data_path, i, offset)};
 
             // Verify checksum
             if (!entry.verify_checksum()) {
@@ -1497,11 +1490,10 @@ bool StorageManager::read_data_file() {
             offset += bytes_read;
         }
 
-        return true;
+        return {};
 
     } catch (const std::exception& e) {
-        LOG_STORAGE_ERROR("Exception while reading data file: " << e.what());
-        return false;
+        return Error{Errc::resource_exhausted, std::format("reading '{}': {}", data_path, e.what())};
     }
 }
 

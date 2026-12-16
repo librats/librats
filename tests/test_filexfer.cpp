@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include "test_status.h"
 #include "test_paths.h"
 
 #include "librats/node/node.h"
@@ -102,12 +103,12 @@ TEST(FilexferUnit, IsSafeRelativePath) {
     EXPECT_FALSE(FileTransfer::is_safe_relative_path("a/./b"));
 }
 
-// send_file / send_directory on a path that does not exist returns 0 (no transfer).
-TEST(FilexferTest, SendMissingPathReturnsZero) {
+// send_file / send_directory on a path that does not exist starts no transfer.
+TEST(FilexferTest, SendMissingPathIsNotFound) {
     Pair p = make_pair();
     ASSERT_TRUE(bring_up(p));
-    EXPECT_EQ(p.send->send_file(p.server->local_id(), "no_such_file_12345.bin"), 0u);
-    EXPECT_EQ(p.send->send_directory(p.server->local_id(), "no_such_dir_12345"), 0u);
+    EXPECT_EQ(p.send->send_file(p.server->local_id(), "no_such_file_12345.bin"), Errc::not_found);
+    EXPECT_EQ(p.send->send_directory(p.server->local_id(), "no_such_dir_12345"), Errc::not_found);
 }
 
 // The sender can cancel an offer that the receiver never accepted; it completes
@@ -125,11 +126,12 @@ TEST(FilexferTest, SenderCancelBeforeAccept) {
     p.send->on_complete([&](const librats::PeerId&, uint64_t, bool ok, const std::string&) { sok = ok; sdone = true; });
     ASSERT_TRUE(bring_up(p));
 
-    const uint64_t id = p.send->send_file(p.server->local_id(), src);
-    ASSERT_NE(id, 0u);
+    const auto id_offer = p.send->send_file(p.server->local_id(), src);
+    ASSERT_OK(id_offer);
+    const uint64_t id = *id_offer;
     ASSERT_TRUE(wait_for([&] { return offered.load(); }));
 
-    EXPECT_TRUE(p.send->cancel(p.server->local_id(), id));  // cancel from the sender side
+    EXPECT_OK(p.send->cancel(p.server->local_id(), id));  // cancel from the sender side
     ASSERT_TRUE(wait_for([&] { return sdone.load(); }));
     EXPECT_FALSE(sok.load());
 
@@ -144,12 +146,12 @@ TEST(FilexferTest, SendsEmptyFile) {
 
     Pair p = make_pair();
     std::atomic<bool> rdone{false}, rok{false}, sdone{false}, sok{false};
-    p.recv->on_offer([&](const FileTransfer::Offer& o) { p.recv->accept(o.from, o.id, dst); });
+    p.recv->on_offer([&](const FileTransfer::Offer& o) { EXPECT_OK(p.recv->accept(o.from, o.id, dst)); });
     p.recv->on_complete([&](const librats::PeerId&, uint64_t, bool ok, const std::string&) { rok = ok; rdone = true; });
     p.send->on_complete([&](const librats::PeerId&, uint64_t, bool ok, const std::string&) { sok = ok; sdone = true; });
     ASSERT_TRUE(bring_up(p));
 
-    ASSERT_NE(p.send->send_file(p.server->local_id(), src), 0u);
+    ASSERT_OK(p.send->send_file(p.server->local_id(), src));
     ASSERT_TRUE(wait_for([&] { return rdone.load() && sdone.load(); }));
     EXPECT_TRUE(rok.load());
     EXPECT_TRUE(sok.load());
@@ -178,12 +180,12 @@ TEST(FilexferTest, SendsDirectoryTree) {
     p.recv->on_offer([&](const FileTransfer::Offer& o) {
         EXPECT_TRUE(o.is_directory);
         EXPECT_EQ(o.files.size(), 3u);
-        p.recv->accept(o.from, o.id, "ft_dstdir");
+        EXPECT_OK(p.recv->accept(o.from, o.id, "ft_dstdir"));
     });
     p.recv->on_complete([&](const librats::PeerId&, uint64_t, bool ok, const std::string&) { rok = ok; rdone = true; });
     ASSERT_TRUE(bring_up(p));
 
-    ASSERT_NE(p.send->send_directory(p.server->local_id(), "ft_srcdir"), 0u);
+    ASSERT_OK(p.send->send_directory(p.server->local_id(), "ft_srcdir"));
     ASSERT_TRUE(wait_for([&] { return rdone.load(); }));
     EXPECT_TRUE(rok.load());
     EXPECT_EQ(read_all("ft_dstdir/a.bin"), a);
@@ -204,18 +206,18 @@ TEST(FilexferTest, ReceiverCancelMidTransfer) {
 
     Pair p = make_pair();
     std::atomic<bool> rdone{false}, rok{true}, sdone{false}, sok{true}, cancelled{false};
-    p.recv->on_offer([&](const FileTransfer::Offer& o) { p.recv->accept(o.from, o.id, dst); });
+    p.recv->on_offer([&](const FileTransfer::Offer& o) { EXPECT_OK(p.recv->accept(o.from, o.id, dst)); });
     p.recv->on_progress([&](const FileTransfer::Progress& pr) {
         if (pr.direction == FileTransfer::Direction::Receiving && pr.bytes_transferred > 0 &&
             !cancelled.exchange(true)) {
-            p.recv->cancel(pr.peer, pr.id);
+            static_cast<void>(p.recv->cancel(pr.peer, pr.id));
         }
     });
     p.recv->on_complete([&](const librats::PeerId&, uint64_t, bool ok, const std::string&) { rok = ok; rdone = true; });
     p.send->on_complete([&](const librats::PeerId&, uint64_t, bool ok, const std::string&) { sok = ok; sdone = true; });
     ASSERT_TRUE(bring_up(p));
 
-    ASSERT_NE(p.send->send_file(p.server->local_id(), src), 0u);
+    ASSERT_OK(p.send->send_file(p.server->local_id(), src));
     ASSERT_TRUE(wait_for([&] { return rdone.load() && sdone.load(); }));
     EXPECT_FALSE(rok.load());
     EXPECT_FALSE(sok.load());
@@ -237,25 +239,26 @@ TEST(FilexferTest, PauseAndResume) {
     std::atomic<bool> rdone{false}, rok{false}, sdone{false}, sok{false}, paused{false};
     std::atomic<uint64_t> tid{0};
 
-    p.recv->on_offer([&](const FileTransfer::Offer& o) { p.recv->accept(o.from, o.id, dst); });
+    p.recv->on_offer([&](const FileTransfer::Offer& o) { EXPECT_OK(p.recv->accept(o.from, o.id, dst)); });
     p.recv->on_complete([&](const librats::PeerId&, uint64_t, bool ok, const std::string&) { rok = ok; rdone = true; });
     p.send->on_complete([&](const librats::PeerId&, uint64_t, bool ok, const std::string&) { sok = ok; sdone = true; });
     p.send->on_progress([&](const FileTransfer::Progress& pr) {
         if (pr.direction == FileTransfer::Direction::Sending && pr.bytes_transferred > 0 &&
             !paused.exchange(true)) {
             tid = pr.id;
-            EXPECT_TRUE(p.send->pause(pr.peer, pr.id));
+            EXPECT_OK(p.send->pause(pr.peer, pr.id));
         }
     });
     ASSERT_TRUE(bring_up(p));
 
-    const uint64_t id = p.send->send_file(server_id, src);
-    ASSERT_NE(id, 0u);
+    const auto id_offer = p.send->send_file(server_id, src);
+    ASSERT_OK(id_offer);
+    const uint64_t id = *id_offer;
     ASSERT_TRUE(wait_for([&] { return paused.load(); }));
     std::this_thread::sleep_for(200ms);
     EXPECT_FALSE(sdone.load()) << "transfer completed while paused";
 
-    EXPECT_TRUE(p.send->resume(server_id, id));
+    EXPECT_OK(p.send->resume(server_id, id));
     ASSERT_TRUE(wait_for([&] { return rdone.load() && sdone.load(); }));
     EXPECT_TRUE(rok.load());
     EXPECT_TRUE(sok.load());
@@ -286,7 +289,7 @@ TEST(FilexferTest, ProgressReportsRateAndEta) {
     int64_t max_elapsed_ms = 0, last_elapsed_ms = -1;
     bool    saw_eta = false, bad_percent = false, elapsed_regressed = false;
 
-    p.recv->on_offer([&](const FileTransfer::Offer& o) { p.recv->accept(o.from, o.id, dst); });
+    p.recv->on_offer([&](const FileTransfer::Offer& o) { EXPECT_OK(p.recv->accept(o.from, o.id, dst)); });
     p.recv->on_complete([&](const librats::PeerId&, uint64_t, bool ok, const std::string&) { rok = ok; rdone = true; });
     p.send->on_complete([&](const librats::PeerId&, uint64_t, bool ok, const std::string&) { sok = ok; sdone = true; });
     p.send->on_progress([&](const FileTransfer::Progress& pr) {
@@ -305,15 +308,16 @@ TEST(FilexferTest, ProgressReportsRateAndEta) {
         }
         // Pause once, right after data starts — synchronously here (as in
         // PauseAndResume) so the sender can't race to completion first.
-        if (pr.bytes_transferred > 0 && !paused.exchange(true)) p.send->pause(pr.peer, pr.id);
+        if (pr.bytes_transferred > 0 && !paused.exchange(true)) static_cast<void>(p.send->pause(pr.peer, pr.id));
     });
     ASSERT_TRUE(bring_up(p));
 
-    const uint64_t id = p.send->send_file(server_id, src);
-    ASSERT_NE(id, 0u);
+    const auto id_offer = p.send->send_file(server_id, src);
+    ASSERT_OK(id_offer);
+    const uint64_t id = *id_offer;
     ASSERT_TRUE(wait_for([&] { return paused.load(); }));
     std::this_thread::sleep_for(350ms);                 // span > one 250 ms sample window
-    EXPECT_TRUE(p.send->resume(server_id, id));
+    EXPECT_OK(p.send->resume(server_id, id));
 
     ASSERT_TRUE(wait_for([&] { return rdone.load() && sdone.load(); }));
     EXPECT_TRUE(rok.load());
@@ -344,14 +348,14 @@ TEST(FilexferTest, ConcurrentTransfers) {
 
     Pair p = make_pair();
     std::atomic<int> completed{0}, ok_count{0};
-    p.recv->on_offer([&](const FileTransfer::Offer& o) { p.recv->accept(o.from, o.id, "ftd_" + o.name); });
+    p.recv->on_offer([&](const FileTransfer::Offer& o) { EXPECT_OK(p.recv->accept(o.from, o.id, "ftd_" + o.name)); });
     p.recv->on_complete([&](const librats::PeerId&, uint64_t, bool ok, const std::string&) {
         if (ok) ok_count.fetch_add(1);
         completed.fetch_add(1);
     });
     ASSERT_TRUE(bring_up(p));
 
-    for (auto& s : specs) ASSERT_NE(p.send->send_file(p.server->local_id(), s.first), 0u);
+    for (auto& s : specs) ASSERT_OK(p.send->send_file(p.server->local_id(), s.first));
     ASSERT_TRUE(wait_for([&] { return completed.load() == static_cast<int>(specs.size()); }));
     EXPECT_EQ(ok_count.load(), static_cast<int>(specs.size()));
 
@@ -383,17 +387,16 @@ TEST(FilexferTest, SendsFileWithIntegrity) {
     std::atomic<bool> recv_done{false}, recv_ok{false};
     std::atomic<bool> send_done{false}, send_ok{false};
 
-    recv->on_offer([&](const FileTransfer::Offer& offer) { recv->accept(offer.from, offer.id, dst); });
+    recv->on_offer([&](const FileTransfer::Offer& offer) { EXPECT_OK(recv->accept(offer.from, offer.id, dst)); });
     recv->on_complete([&](const librats::PeerId&, uint64_t, bool ok, const std::string&) { recv_ok = ok; recv_done = true; });
     send->on_complete([&](const librats::PeerId&, uint64_t, bool ok, const std::string&) { send_ok = ok; send_done = true; });
 
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
     client.connect("127.0.0.1", server.listen_port());
     ASSERT_TRUE(wait_for([&] { return client.peer_count() == 1 && server.peer_count() == 1; }));
 
-    const uint64_t id = send->send_file(server.local_id(), src);
-    ASSERT_NE(id, 0u);
+    ASSERT_OK(send->send_file(server.local_id(), src));
 
     ASSERT_TRUE(wait_for([&] { return recv_done.load() && send_done.load(); }))
         << "transfer did not finish";
@@ -425,15 +428,15 @@ TEST(FilexferTest, RejectedOfferFailsCleanly) {
     client.add_subsystem(std::move(client_ft));
 
     std::atomic<bool> send_done{false}, send_ok{true};
-    recv->on_offer([&](const FileTransfer::Offer& offer) { recv->reject(offer.from, offer.id); });
+    recv->on_offer([&](const FileTransfer::Offer& offer) { EXPECT_OK(recv->reject(offer.from, offer.id)); });
     send->on_complete([&](const librats::PeerId&, uint64_t, bool ok, const std::string&) { send_ok = ok; send_done = true; });
 
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
     client.connect("127.0.0.1", server.listen_port());
     ASSERT_TRUE(wait_for([&] { return client.peer_count() == 1; }));
 
-    send->send_file(server.local_id(), src);
+    ASSERT_OK(send->send_file(server.local_id(), src));
     ASSERT_TRUE(wait_for([&] { return send_done.load(); }));
     EXPECT_FALSE(send_ok.load());
 
@@ -457,7 +460,7 @@ TEST(FilexferTest, HostileManifestCountIsRejected) {
     std::atomic<bool> rdone{false}, rok{false};
     p.recv->on_offer([&](const FileTransfer::Offer& o) {
         offers.fetch_add(1);
-        p.recv->accept(o.from, o.id, dst);
+        EXPECT_OK(p.recv->accept(o.from, o.id, dst));
     });
     p.recv->on_complete([&](const librats::PeerId&, uint64_t, bool ok, const std::string&) { rok = ok; rdone = true; });
     ASSERT_TRUE(bring_up(p));
@@ -474,7 +477,7 @@ TEST(FilexferTest, HostileManifestCountIsRejected) {
 
     // The node must survive and keep serving: a real transfer over the same
     // connection still completes, and the hostile offer never reaches the app.
-    ASSERT_NE(p.send->send_file(p.server->local_id(), src), 0u);
+    ASSERT_OK(p.send->send_file(p.server->local_id(), src));
     ASSERT_TRUE(wait_for([&] { return rdone.load(); }));
     EXPECT_TRUE(rok.load());
     EXPECT_EQ(read_all(dst), content);
@@ -516,22 +519,26 @@ TEST(FilexferTest, TempFilesDoNotCollideAcrossSenders) {
 
     std::atomic<int> completed{0}, ok_count{0};
     recv->on_offer([&](const FileTransfer::Offer& o) {
-        recv->accept(o.from, o.id, o.name == src_a ? dst_a : dst_b);
+        EXPECT_OK(recv->accept(o.from, o.id, o.name == src_a ? dst_a : dst_b));
     });
     recv->on_complete([&](const librats::PeerId&, uint64_t, bool ok, const std::string&) {
         if (ok) ok_count.fetch_add(1);
         completed.fetch_add(1);
     });
 
-    ASSERT_TRUE(server->start());
-    ASSERT_TRUE(ca->start());
-    ASSERT_TRUE(cb->start());
+    ASSERT_OK(server->start());
+    ASSERT_OK(ca->start());
+    ASSERT_OK(cb->start());
     ca->connect("127.0.0.1", server->listen_port());
     cb->connect("127.0.0.1", server->listen_port());
     ASSERT_TRUE(wait_for([&] { return server->peer_count() == 2; }));
 
-    const uint64_t id_a = send_a->send_file(server->local_id(), src_a);
-    const uint64_t id_b = send_b->send_file(server->local_id(), src_b);
+    const auto id_a_offer = send_a->send_file(server->local_id(), src_a);
+    ASSERT_OK(id_a_offer);
+    const uint64_t id_a = *id_a_offer;
+    const auto id_b_offer = send_b->send_file(server->local_id(), src_b);
+    ASSERT_OK(id_b_offer);
+    const uint64_t id_b = *id_b_offer;
     ASSERT_NE(id_a, 0u);
     ASSERT_NE(id_b, 0u);
     EXPECT_EQ(id_a, id_b) << "both senders issue id 1 — that collision is the point of this test";
@@ -558,7 +565,7 @@ TEST(FilexferTest, ShaMismatchRejectsAndReclaimsTemp) {
 
     Pair p = make_pair();
     std::atomic<bool> offered{false}, rdone{false}, rok{true};
-    p.recv->on_offer([&](const FileTransfer::Offer& o) { p.recv->accept(o.from, o.id, dst); offered = true; });
+    p.recv->on_offer([&](const FileTransfer::Offer& o) { EXPECT_OK(p.recv->accept(o.from, o.id, dst)); offered = true; });
     p.recv->on_complete([&](const librats::PeerId&, uint64_t, bool ok, const std::string&) { rok = ok; rdone = true; });
     ASSERT_TRUE(bring_up(p));
 
@@ -629,12 +636,12 @@ TEST(FilexferTest, SendsDirectoryWithEmptyFileBetween) {
     p.recv->on_offer([&](const FileTransfer::Offer& o) {
         EXPECT_TRUE(o.is_directory);
         EXPECT_EQ(o.files.size(), 3u);
-        p.recv->accept(o.from, o.id, "ft_mixdst");
+        EXPECT_OK(p.recv->accept(o.from, o.id, "ft_mixdst"));
     });
     p.recv->on_complete([&](const librats::PeerId&, uint64_t, bool ok, const std::string&) { rok = ok; rdone = true; });
     ASSERT_TRUE(bring_up(p));
 
-    ASSERT_NE(p.send->send_directory(p.server->local_id(), "ft_mixsrc"), 0u);
+    ASSERT_OK(p.send->send_directory(p.server->local_id(), "ft_mixsrc"));
     ASSERT_TRUE(wait_for([&] { return rdone.load(); }));
     EXPECT_TRUE(rok.load());
     EXPECT_EQ(read_all("ft_mixdst/a.bin"), a);
@@ -659,17 +666,17 @@ TEST(FilexferTest, CancelReclaimsTempFile) {
     Pair p = make_pair();
     std::atomic<bool> rdone{false}, cancelled{false};
     std::atomic<uint64_t> tid{0};
-    p.recv->on_offer([&](const FileTransfer::Offer& o) { tid = o.id; p.recv->accept(o.from, o.id, dst); });
+    p.recv->on_offer([&](const FileTransfer::Offer& o) { tid = o.id; EXPECT_OK(p.recv->accept(o.from, o.id, dst)); });
     p.recv->on_progress([&](const FileTransfer::Progress& pr) {
         if (pr.direction == FileTransfer::Direction::Receiving && pr.bytes_transferred > 0 &&
             !cancelled.exchange(true)) {
-            p.recv->cancel(pr.peer, pr.id);
+            static_cast<void>(p.recv->cancel(pr.peer, pr.id));
         }
     });
     p.recv->on_complete([&](const librats::PeerId&, uint64_t, bool, const std::string&) { rdone = true; });
     ASSERT_TRUE(bring_up(p));
 
-    ASSERT_NE(p.send->send_file(p.server->local_id(), src), 0u);
+    ASSERT_OK(p.send->send_file(p.server->local_id(), src));
     ASSERT_TRUE(wait_for([&] { return rdone.load(); }));
     ASSERT_TRUE(cancelled.load());
 
@@ -713,20 +720,21 @@ TEST(FilexferTest, ControlOpcodesFromAStrangerDoNotTouchAnotherPeersTransfer) {
     std::atomic<uint64_t> offered{0};
     recv->on_offer([&](const FileTransfer::Offer& o) {
         offered = o.id;
-        recv->accept(o.from, o.id, dst);
+        EXPECT_OK(recv->accept(o.from, o.id, dst));
     });
     recv->on_complete([&](const librats::PeerId&, uint64_t, bool ok, const std::string&) { rok = ok; rdone = true; });
     send->on_complete([&](const librats::PeerId&, uint64_t, bool ok, const std::string&) { sok = ok; sdone = true; });
 
-    ASSERT_TRUE(receiver->start());
-    ASSERT_TRUE(stranger->start());
-    ASSERT_TRUE(sender->start());
+    ASSERT_OK(receiver->start());
+    ASSERT_OK(stranger->start());
+    ASSERT_OK(sender->start());
     sender->connect("127.0.0.1", receiver->listen_port());
     sender->connect("127.0.0.1", stranger->listen_port());
     ASSERT_TRUE(wait_for([&] { return sender->peer_count() == 2; }));
 
-    const uint64_t id = send->send_file(receiver->local_id(), src);
-    ASSERT_NE(id, 0u);
+    const auto id_offer = send->send_file(receiver->local_id(), src);
+    ASSERT_OK(id_offer);
+    const uint64_t id = *id_offer;
     ASSERT_TRUE(wait_for([&] { return offered.load() == id; }));
 
     // The stranger names the sender's live transfer and tries to tear it down.
@@ -777,12 +785,12 @@ TEST(FilexferTest, ResumesFromAPartialFile) {
     Pair p = make_pair();
     std::atomic<bool> rdone{false}, rok{false}, accepted{false};
     p.recv->on_offer([&](const FileTransfer::Offer& o) {
-        accepted = p.recv->accept_resume(o.from, o.id, dst, part);
+        accepted = p.recv->accept_resume(o.from, o.id, dst, part).has_value();
     });
     p.recv->on_complete([&](const librats::PeerId&, uint64_t, bool ok, const std::string&) { rok = ok; rdone = true; });
     ASSERT_TRUE(bring_up(p));
 
-    ASSERT_NE(p.send->send_file(p.server->local_id(), src), 0u);
+    ASSERT_OK(p.send->send_file(p.server->local_id(), src));
     ASSERT_TRUE(wait_for([&] { return rdone.load(); }));
     EXPECT_TRUE(accepted.load());
     EXPECT_TRUE(rok.load());
@@ -808,17 +816,17 @@ TEST(FilexferTest, PartialSurvivesAFailedTransferAndIsContinued) {
         Pair p = make_pair();
         std::atomic<bool> rdone{false}, cancelled{false};
         p.recv->on_offer([&](const FileTransfer::Offer& o) {
-            EXPECT_TRUE(p.recv->accept_resume(o.from, o.id, dst, part));
+            EXPECT_OK(p.recv->accept_resume(o.from, o.id, dst, part));
         });
         p.recv->on_progress([&](const FileTransfer::Progress& pr) {
             if (pr.direction == FileTransfer::Direction::Receiving && pr.bytes_transferred > 0 &&
                 !cancelled.exchange(true)) {
-                p.recv->cancel(pr.peer, pr.id);
+                static_cast<void>(p.recv->cancel(pr.peer, pr.id));
             }
         });
         p.recv->on_complete([&](const librats::PeerId&, uint64_t, bool, const std::string&) { rdone = true; });
         ASSERT_TRUE(bring_up(p));
-        ASSERT_NE(p.send->send_file(p.server->local_id(), src), 0u);
+        ASSERT_OK(p.send->send_file(p.server->local_id(), src));
         ASSERT_TRUE(wait_for([&] { return rdone.load(); }));
         ASSERT_TRUE(cancelled.load());
     }
@@ -835,12 +843,12 @@ TEST(FilexferTest, PartialSurvivesAFailedTransferAndIsContinued) {
         Pair p = make_pair();
         std::atomic<bool> rdone{false}, rok{false};
         p.recv->on_offer([&](const FileTransfer::Offer& o) {
-            EXPECT_TRUE(p.recv->accept_resume(o.from, o.id, dst, part));
+            EXPECT_OK(p.recv->accept_resume(o.from, o.id, dst, part));
         });
         p.recv->on_complete(
             [&](const librats::PeerId&, uint64_t, bool ok, const std::string&) { rok = ok; rdone = true; });
         ASSERT_TRUE(bring_up(p));
-        ASSERT_NE(p.send->send_file(p.server->local_id(), src), 0u);
+        ASSERT_OK(p.send->send_file(p.server->local_id(), src));
         ASSERT_TRUE(wait_for([&] { return rdone.load(); }));
         EXPECT_TRUE(rok.load());
         EXPECT_EQ(read_all(dst), content);
@@ -867,7 +875,7 @@ TEST(FilexferTest, ResumeFallsBackWhenTheSenderStreamsFromZero) {
     Pair p = make_pair();
     std::atomic<bool> offered{false}, rdone{false}, rok{false};
     p.recv->on_offer([&](const FileTransfer::Offer& o) {
-        EXPECT_TRUE(p.recv->accept_resume(o.from, o.id, dst, part));
+        EXPECT_OK(p.recv->accept_resume(o.from, o.id, dst, part));
         offered = true;
     });
     p.recv->on_complete([&](const librats::PeerId&, uint64_t, bool ok, const std::string&) { rok = ok; rdone = true; });
@@ -933,13 +941,13 @@ TEST(FilexferTest, AcceptResumeDeclinesDirectoryOffers) {
     Pair p = make_pair();
     std::atomic<bool> rdone{false}, rok{false}, declined{false};
     p.recv->on_offer([&](const FileTransfer::Offer& o) {
-        declined = !p.recv->accept_resume(o.from, o.id, out, "ft_rdir_dst.part");
-        p.recv->accept(o.from, o.id, out);
+        declined = p.recv->accept_resume(o.from, o.id, out, "ft_rdir_dst.part") == Errc::unsupported;
+        EXPECT_OK(p.recv->accept(o.from, o.id, out));
     });
     p.recv->on_complete([&](const librats::PeerId&, uint64_t, bool ok, const std::string&) { rok = ok; rdone = true; });
     ASSERT_TRUE(bring_up(p));
 
-    ASSERT_NE(p.send->send_directory(p.server->local_id(), dir), 0u);
+    ASSERT_OK(p.send->send_directory(p.server->local_id(), dir));
     ASSERT_TRUE(wait_for([&] { return rdone.load(); }));
     EXPECT_TRUE(declined.load());
     EXPECT_TRUE(rok.load());
@@ -966,12 +974,12 @@ TEST(FilexferTest, APartialThatFailsTheHashIsNotKept) {
     Pair p = make_pair();
     std::atomic<bool> rdone{false}, rok{true};
     p.recv->on_offer([&](const FileTransfer::Offer& o) {
-        EXPECT_TRUE(p.recv->accept_resume(o.from, o.id, dst, part));
+        EXPECT_OK(p.recv->accept_resume(o.from, o.id, dst, part));
     });
     p.recv->on_complete([&](const librats::PeerId&, uint64_t, bool ok, const std::string&) { rok = ok; rdone = true; });
     ASSERT_TRUE(bring_up(p));
 
-    ASSERT_NE(p.send->send_file(p.server->local_id(), src), 0u);
+    ASSERT_OK(p.send->send_file(p.server->local_id(), src));
     ASSERT_TRUE(wait_for([&] { return rdone.load(); }));
     EXPECT_FALSE(rok.load()) << "a partial of another file must fail the transfer";
     EXPECT_FALSE(file_exists(dst.c_str()));
@@ -996,13 +1004,13 @@ TEST(FilexferTest, AcceptResumeDeclinesThePartialAsDestination) {
     Pair p = make_pair();
     std::atomic<bool> rdone{false}, rok{false}, declined{false};
     p.recv->on_offer([&](const FileTransfer::Offer& o) {
-        declined = !p.recv->accept_resume(o.from, o.id, dst, dst);
-        p.recv->accept(o.from, o.id, dst);
+        declined = p.recv->accept_resume(o.from, o.id, dst, dst) == Errc::invalid_argument;
+        EXPECT_OK(p.recv->accept(o.from, o.id, dst));
     });
     p.recv->on_complete([&](const librats::PeerId&, uint64_t, bool ok, const std::string&) { rok = ok; rdone = true; });
     ASSERT_TRUE(bring_up(p));
 
-    ASSERT_NE(p.send->send_file(p.server->local_id(), src), 0u);
+    ASSERT_OK(p.send->send_file(p.server->local_id(), src));
     ASSERT_TRUE(wait_for([&] { return rdone.load(); }));
     EXPECT_TRUE(declined.load()) << "partial == destination must be refused";
     EXPECT_TRUE(rok.load());
@@ -1034,12 +1042,12 @@ TEST(FilexferTest, PauseDuringThePrefixHashStillVerifies) {
     std::atomic<uint64_t> offer_id{0};
     p.recv->on_offer([&](const FileTransfer::Offer& o) {
         offer_id = o.id;
-        accepted = p.recv->accept_resume(o.from, o.id, dst, part);
+        accepted = p.recv->accept_resume(o.from, o.id, dst, part).has_value();
     });
     p.recv->on_complete([&](const librats::PeerId&, uint64_t, bool ok, const std::string&) { rok = ok; rdone = true; });
     ASSERT_TRUE(bring_up(p));
 
-    ASSERT_NE(p.send->send_file(p.server->local_id(), src), 0u);
+    ASSERT_OK(p.send->send_file(p.server->local_id(), src));
     ASSERT_TRUE(wait_for([&] { return accepted.load(); }));
     // Not immediately: a pause the sender sees before it starts is the easy case.
     // Neither return value is checked: a pause that reaches the sender only after it
@@ -1048,9 +1056,9 @@ TEST(FilexferTest, PauseDuringThePrefixHashStillVerifies) {
     // pause that did stop the sender and a resume that failed to restart it would
     // never complete, which the wait below catches.
     std::this_thread::sleep_for(20ms);
-    p.recv->pause(p.client->local_id(), offer_id.load());
+    static_cast<void>(p.recv->pause(p.client->local_id(), offer_id.load()));
     std::this_thread::sleep_for(50ms);
-    p.recv->resume(p.client->local_id(), offer_id.load());
+    static_cast<void>(p.recv->resume(p.client->local_id(), offer_id.load()));
 
     ASSERT_TRUE(wait_for([&] { return rdone.load(); }, 60s));
     EXPECT_TRUE(rok.load()) << "the resumed send must re-hash the prefix it skipped";

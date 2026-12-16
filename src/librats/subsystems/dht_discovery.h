@@ -179,7 +179,7 @@ public:
     ~DhtDiscovery() override;
 
     void attach(NodeContext& ctx) override;
-    void start() override;
+    Status start() override;
     void stop() override;
 
     bool     is_running() const;
@@ -251,7 +251,7 @@ private:
 
     /// Bring up one family's DhtClient (bind only). Returns nullptr if it
     /// could not bind/start, so the caller can run on whatever family did come up.
-    std::unique_ptr<DhtClient> make_client(AddressFamily family);
+    Result<std::unique_ptr<DhtClient>> make_client(AddressFamily family);
     /// Hand each client its seeds. Loop thread: a seed named by its host is
     /// resolved there, and a resolver can take seconds — on the thread that
     /// called start() (an application's UI thread) that was an ANR on Android.

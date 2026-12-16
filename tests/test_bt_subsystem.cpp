@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include "test_status.h"
 
 #include "librats/subsystems/bittorrent.h"
 #include "librats/bittorrent/client.h"
@@ -59,7 +60,7 @@ TEST(BtSubsystem, LifecycleWithoutNode) {
     Bittorrent bt(cfg);
 
     EXPECT_FALSE(bt.is_running());
-    bt.start();
+    ASSERT_OK(bt.start());
     EXPECT_TRUE(bt.is_running());
     ASSERT_NE(bt.client(), nullptr);
     EXPECT_NE(bt.client()->listen_port(), 0);
@@ -87,14 +88,14 @@ TEST(BtSubsystem, MetadataFetchFromPeer) {
     seed_cfg.client.listen_port   = 0;
     seed_cfg.client.download_path = seed_dir;
     Bittorrent seeder(seed_cfg);
-    seeder.start();
+    ASSERT_OK(seeder.start());
 
     // Register the seed torrent on the client's own reactor thread.
     seeder.client()->reactor().post([&] { seeder.client()->add_torrent(info, seed_dir); });
     std::this_thread::sleep_for(std::chrono::milliseconds(200));  // let it register + listen
 
     Bittorrent fetcher(Bittorrent::Config{});
-    fetcher.start();
+    ASSERT_OK(fetcher.start());
 
     std::promise<std::tuple<bool, std::uint32_t, std::int64_t>> done;
     fetcher.get_torrent_metadata_from_peer(

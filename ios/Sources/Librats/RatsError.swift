@@ -28,12 +28,19 @@ public struct RatsError: Error, Equatable, Sendable, CustomStringConvertible {
     public let code: Code
     /// The call that failed, e.g. "send".
     public let operation: String
+    /// The library's account of what failed and why, e.g. "listening on TCP
+    /// 0.0.0.0:8080: address in use (posix 48)"; empty when there is none. For
+    /// people and logs: branch on `code`.
+    public let message: String
 
-    public init(_ code: Code, operation: String) {
+    public init(_ code: Code, operation: String, message: String = "") {
         self.code = code
         self.operation = operation
+        self.message = message
     }
 
+    /// A failed C call. The message is the calling thread's last failure, so this
+    /// runs at once, on the thread that made the call.
     init(_ err: rats_error_t, operation: String) {
         let code: Code
         switch err {
@@ -48,10 +55,12 @@ public struct RatsError: Error, Equatable, Sendable, CustomStringConvertible {
         case RATS_ERR_INTERNAL:        code = .internalError
         default:                       code = .unknown(Int(err.rawValue))
         }
-        self.init(code, operation: operation)
+        self.init(code, operation: operation, message: String(cString: rats_last_error_message()))
     }
 
-    public var description: String { "librats \(operation): \(code)" }
+    public var description: String {
+        message.isEmpty ? "librats \(operation): \(code)" : "librats \(operation): \(code): \(message)"
+    }
 }
 
 /// Throw unless the C call succeeded.

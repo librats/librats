@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include "test_status.h"
 #include "librats/dht/dht.h"
 #include "librats/dht/dht_runner.h"
 #include "librats/dht/node.h"
@@ -57,7 +58,7 @@ TEST(DhtShutdown, PublicCallsRacingStopAreSafe) {
     librats::init_socket_library();
     for (int i = 0; i < kRounds; ++i) {
         DhtClient client(0, "127.0.0.1", "", AddressFamily::IPv4);
-        ASSERT_TRUE(client.start());
+        ASSERT_OK(client.start());
 
         std::atomic<bool> go{false};
         std::thread caller([&] {
@@ -87,7 +88,7 @@ TEST(DhtShutdown, SaveRoutingTableRacingStopKeepsIdentity) {
 
     for (int i = 0; i < kRounds; ++i) {
         DhtClient client(0, "127.0.0.1", dir, AddressFamily::IPv4);
-        ASSERT_TRUE(client.start());
+        ASSERT_OK(client.start());
 
         std::atomic<bool> go{false};
         std::atomic<int>  zero_ids{0};
@@ -127,7 +128,7 @@ TEST(DhtShutdown, LoopThreadCallbackCanCallBackIntoTheFacadeDuringStop) {
     // Heap-allocated so a regression can be leaked rather than hung on: if the callback
     // is stuck, stop() never returns and ~DhtClient would block on it too.
     auto client = std::make_unique<DhtClient>(0, "127.0.0.1", "", AddressFamily::IPv4);
-    ASSERT_TRUE(client->start());
+    ASSERT_OK(client->start());
 
     std::atomic<bool> entered{false}, finished{false};
     // No bootstrap contacts, so the lookup completes immediately and the callback fires

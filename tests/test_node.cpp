@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include "test_status.h"
 #include "test_paths.h"
 
 #include "librats/node/node.h"
@@ -75,8 +76,8 @@ TEST(NodeTest, ConnectAndEchoMessage) {
         got = str(msg);
     });
 
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
 
     client.connect("127.0.0.1", server.listen_port());
     // The peer table is populated just before on_peer_connected fires, so waiting
@@ -112,8 +113,8 @@ TEST(NodeTest, ReplyViaPeerHandle) {
     std::atomic<bool> ponged{false};
     client.on("pong", [&](const Peer&, ByteView msg) { if (str(msg) == "ok") ponged = true; });
 
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
     client.connect("127.0.0.1", server.listen_port());
     ASSERT_TRUE(wait_for([&] { return client.peer_count() == 1; }));
 
@@ -134,9 +135,9 @@ TEST(NodeTest, BroadcastToAllPeers) {
     a.on("news", [&](const Peer&, ByteView m) { if (str(m) == "extra") got_a++; });
     b.on("news", [&](const Peer&, ByteView m) { if (str(m) == "extra") got_b++; });
 
-    ASSERT_TRUE(hub.start());
-    ASSERT_TRUE(a.start());
-    ASSERT_TRUE(b.start());
+    ASSERT_OK(hub.start());
+    ASSERT_OK(a.start());
+    ASSERT_OK(b.start());
 
     a.connect("127.0.0.1", hub.listen_port());
     b.connect("127.0.0.1", hub.listen_port());
@@ -160,9 +161,9 @@ TEST(NodeTest, MaxPeersRejectsInbound) {
     Node a(client_config());
     Node b(client_config());
 
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(a.start());
-    ASSERT_TRUE(b.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(a.start());
+    ASSERT_OK(b.start());
 
     a.connect("127.0.0.1", server.listen_port());
     ASSERT_TRUE(wait_for([&] { return server.peer_count() == 1; }));
@@ -188,9 +189,9 @@ TEST(NodeTest, MaxPeersRuntimeRaise) {
     Node a(client_config());
     Node b(client_config());
 
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(a.start());
-    ASSERT_TRUE(b.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(a.start());
+    ASSERT_OK(b.start());
 
     a.connect("127.0.0.1", server.listen_port());
     ASSERT_TRUE(wait_for([&] { return server.peer_count() == 1; }));
@@ -216,8 +217,8 @@ TEST(NodeTest, ProtocolMismatchPreventsConnection) {
     Node server(sc);
     Node client(cc);
 
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
     client.connect("127.0.0.1", server.listen_port());
 
     std::this_thread::sleep_for(700ms);  // ample time for a handshake to fail
@@ -235,8 +236,8 @@ TEST(NodeTest, MatchingCustomProtocolConnects) {
     Node server(sc);
     Node client(cc);
 
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
     client.connect("127.0.0.1", server.listen_port());
     ASSERT_TRUE(wait_for([&] { return server.peer_count() == 1 && client.peer_count() == 1; }));
 
@@ -252,8 +253,8 @@ TEST(NodeTest, DisconnectNotifiesPeer) {
     std::atomic<int> server_disconnects{0};
     server.on_peer_disconnected([&](PeerId, CloseReason) { server_disconnects++; });
 
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
     client.connect("127.0.0.1", server.listen_port());
     ASSERT_TRUE(wait_for([&] { return server.peer_count() == 1; }));
 
@@ -275,7 +276,7 @@ TEST(NodeTest, StopReleasesListenPort) {
     {
         NodeConfig c = server_config();       // ephemeral
         Node first(c);
-        ASSERT_TRUE(first.start());
+        ASSERT_OK(first.start());
         port = first.listen_port();
         ASSERT_GT(port, 0);
         first.stop();                         // must free the port here
@@ -284,7 +285,7 @@ TEST(NodeTest, StopReleasesListenPort) {
     NodeConfig c = server_config();
     c.listen_port = port;                     // reuse the exact port
     Node second(c);
-    EXPECT_TRUE(second.start());              // fails if stop() leaked the port
+    EXPECT_OK(second.start());              // fails if stop() leaked the port
     EXPECT_EQ(second.listen_port(), port);
     second.stop();
 }
@@ -295,14 +296,14 @@ TEST(NodeTest, StopReleasesListenPort) {
 // an un-bindable address still fails start().
 TEST(NodeTest, TakenPortWalksToNextFreePort) {
     Node squatter(server_config());           // ephemeral
-    ASSERT_TRUE(squatter.start());
+    ASSERT_OK(squatter.start());
     const uint16_t taken = squatter.listen_port();
     ASSERT_GT(taken, 0);
 
     NodeConfig c = server_config();
     c.listen_port = taken;                    // occupied by the node above
     Node node(c);
-    ASSERT_TRUE(node.start()) << "a taken port should not fail start()";
+    ASSERT_OK(node.start()) << "a taken port should not fail start()";
     EXPECT_NE(node.listen_port(), taken);
     EXPECT_GT(node.listen_port(), taken);
     EXPECT_LE(node.listen_port(), taken + 4); // kBindAttempts - 1 steps up
@@ -330,8 +331,8 @@ TEST_P(NodeLargePayloadTest, RoundTripsIntact) {
         std::lock_guard<std::mutex> l(mu); got = str(msg);
     });
 
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
     client.connect("127.0.0.1", server.listen_port());
     ASSERT_TRUE(wait_for([&] { return client.peer_count() == 1 && server.peer_count() == 1; }));
 
@@ -365,8 +366,8 @@ TEST(NodeTest, TinyPayloadsRoundTrip) {
         std::lock_guard<std::mutex> l(mu); sizes.push_back(msg.size());
     });
 
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
     client.connect("127.0.0.1", server.listen_port());
     ASSERT_TRUE(wait_for([&] { return client.peer_count() == 1 && server.peer_count() == 1; }));
 
@@ -390,8 +391,8 @@ TEST(NodeTest, DuplicateDialsDedupToOnePeer) {
     Node server(server_config());
     Node client(client_config());
 
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
 
     const uint16_t port = server.listen_port();
     for (int i = 0; i < 6; ++i) client.connect("127.0.0.1", port);  // fire before any handshake settles
@@ -423,8 +424,8 @@ TEST(NodeTest, SimultaneousCrossConnectConvergesOnOneLinkAtBothEnds) {
 
     for (int round = 0; round < 5; ++round) {
         Node a(cfg), b(cfg);
-        ASSERT_TRUE(a.start()) << "round " << round;
-        ASSERT_TRUE(b.start()) << "round " << round;
+        ASSERT_OK(a.start()) << "round " << round;
+        ASSERT_OK(b.start()) << "round " << round;
 
         const uint16_t port_a = a.listen_port(), port_b = b.listen_port();
         a.connect("127.0.0.1", port_b);
@@ -471,8 +472,8 @@ TEST(NodeTest, WhatWasSaidOnALinkThatLostTheRaceIsSaidAgain) {
             node->on_peer_connected(greet);
             node->on_peer_rerouted(greet);
         }
-        ASSERT_TRUE(a.start()) << "round " << round;
-        ASSERT_TRUE(b.start()) << "round " << round;
+        ASSERT_OK(a.start()) << "round " << round;
+        ASSERT_OK(b.start()) << "round " << round;
         a.connect("127.0.0.1", b.listen_port());
         b.connect("127.0.0.1", a.listen_port());
 
@@ -493,8 +494,8 @@ TEST(NodeTest, BroadcastSkipsALinkHeldAsStandby) {
     std::atomic<int> got_a{0}, got_b{0};
     a.on("all", [&](const Peer&, ByteView) { ++got_a; });
     b.on("all", [&](const Peer&, ByteView) { ++got_b; });
-    ASSERT_TRUE(a.start());
-    ASSERT_TRUE(b.start());
+    ASSERT_OK(a.start());
+    ASSERT_OK(b.start());
 
     // Both ends keep the link the smaller id dialed, so the second link — dialed
     // the other way — is the one turned down and held at both ends.
@@ -525,8 +526,8 @@ TEST(NodeTest, RestartCycles) {
     Node client(client_config());
 
     for (int cycle = 0; cycle < 3; ++cycle) {
-        ASSERT_TRUE(server.start()) << "server start failed on cycle " << cycle;
-        ASSERT_TRUE(client.start()) << "client start failed on cycle " << cycle;
+        ASSERT_OK(server.start()) << "server start failed on cycle " << cycle;
+        ASSERT_OK(client.start()) << "client start failed on cycle " << cycle;
 
         client.connect("127.0.0.1", server.listen_port());
         ASSERT_TRUE(wait_for([&] { return client.peer_count() == 1 && server.peer_count() == 1; }))
@@ -548,7 +549,10 @@ TEST(NodeTest, RestartAttachesEachSubsystemOnce) {
             ++attaches;
             ctx.network.on_peer_connected([this](const Peer&) { ++connected; });
         }
-        void start() override { ++starts; }
+        Status start() override {
+            ++starts;
+            return {};
+        }
         void stop() override { ++stops; }
     };
 
@@ -559,8 +563,8 @@ TEST(NodeTest, RestartAttachesEachSubsystemOnce) {
 
     for (int cycle = 0; cycle < 3; ++cycle) {
         if (cycle == 1) late = client.add_subsystem(std::make_unique<Counting>());
-        ASSERT_TRUE(server.start()) << "cycle " << cycle;
-        ASSERT_TRUE(client.start()) << "cycle " << cycle;
+        ASSERT_OK(server.start()) << "cycle " << cycle;
+        ASSERT_OK(client.start()) << "cycle " << cycle;
 
         client.connect("127.0.0.1", server.listen_port());
         ASSERT_TRUE(wait_for([&] { return first->connected.load() == cycle + 1; }))
@@ -584,6 +588,73 @@ TEST(NodeTest, RestartAttachesEachSubsystemOnce) {
     EXPECT_EQ(late->connected.load(), 2);
 }
 
+// A bind that no other port would fix fails start() with the OS's reason and the
+// address it was for, instead of a bare false.
+TEST(NodeTest, StartReportsTheBindError) {
+    NodeConfig config = server_config();
+    config.bind_address = "192.0.2.1";   // TEST-NET-1: never an address of this host
+    Node node(config);
+
+    const Status started = node.start();
+    ASSERT_FALSE(started);
+    EXPECT_EQ(started.error(), Errc::address_not_available) << started.error().message();
+    EXPECT_NE(started.error().message().find("192.0.2.1"), std::string::npos)
+        << started.error().message();
+    EXPECT_EQ(node.transports(), 0);
+}
+
+// start() on a running node is an error, not a silent second start.
+TEST(NodeTest, StartTwiceIsAnInvalidState) {
+    Node node(server_config());
+    ASSERT_OK(node.start());
+    EXPECT_EQ(node.start(), Errc::invalid_state);
+    node.stop();
+}
+
+// A subsystem the application asked for that cannot start fails the node's
+// start, and whatever came up goes down again: the subsystems started before it
+// are stopped, the ones after it never started, the listeners are closed. Once
+// the cause is gone the same node starts.
+TEST(NodeTest, ASubsystemThatCannotStartFailsTheStart) {
+    struct Recording final : Subsystem {
+        std::atomic<int> starts{0}, stops{0};
+        bool fail = false;
+        void attach(NodeContext&) override {}
+        Status start() override {
+            if (fail) return Error{Errc::address_in_use, "test: port taken"};
+            ++starts;
+            return {};
+        }
+        void stop() override { ++stops; }
+    };
+
+    Node node(server_config());
+    auto* before = node.add_subsystem(std::make_unique<Recording>());
+    auto* failing = node.add_subsystem(std::make_unique<Recording>());
+    auto* after = node.add_subsystem(std::make_unique<Recording>());
+    failing->fail = true;
+
+    const Status started = node.start();
+    ASSERT_FALSE(started);
+    EXPECT_EQ(started.error(), Errc::address_in_use);
+    EXPECT_EQ(started.error().message(), "test: port taken");
+    EXPECT_EQ(before->starts.load(), 1);
+    EXPECT_EQ(before->stops.load(), 1) << "what came up goes down again";
+    EXPECT_EQ(failing->stops.load(), 0) << "a failed start() is not paired with stop()";
+    EXPECT_EQ(after->starts.load(), 0);
+    EXPECT_EQ(after->stops.load(), 0);
+    EXPECT_EQ(node.transports(), 0) << "the listeners are closed";
+
+    failing->fail = false;
+    ASSERT_OK(node.start());
+    EXPECT_EQ(before->starts.load(), 2);
+    EXPECT_EQ(failing->starts.load(), 1);
+    EXPECT_EQ(after->starts.load(), 1);
+    node.stop();
+    EXPECT_EQ(before->stops.load(), 2);
+    EXPECT_EQ(after->stops.load(), 1);
+}
+
 // Hostile / degenerate inputs are no-ops, not crashes.
 TEST(NodeTest, RobustAgainstBadInputs) {
     // start() fails (returns false) when the bind address is not a local interface.
@@ -596,7 +667,7 @@ TEST(NodeTest, RobustAgainstBadInputs) {
 
     // A live node tolerates sends to unknown peers and dials to dead ports.
     Node node(server_config());
-    ASSERT_TRUE(node.start());
+    ASSERT_OK(node.start());
     EXPECT_NO_THROW(node.send(PeerId{}, "chat", ByteView(std::string("nobody"))));  // unknown id
     EXPECT_NO_THROW(node.broadcast("chat", ByteView(std::string("noone"))));        // zero peers
     EXPECT_NO_THROW(node.connect("127.0.0.1", 1));      // nothing listening on port 1
@@ -654,13 +725,13 @@ TEST(NodeTest, DualStackListenerAcceptsV4AndV6) {
     scfg.security = NodeConfig::Security::Noise;
     scfg.protocol = librats_test::test_protocol();  // must match the clients below
     Node server(scfg);
-    ASSERT_TRUE(server.start()) << "dual-stack listener failed to bind";
+    ASSERT_OK(server.start()) << "dual-stack listener failed to bind";
     const uint16_t port = server.listen_port();
     ASSERT_NE(port, 0);
 
     // IPv4 dial reaches the dual-stack (IPv6) socket via IPv4-mapping.
     Node clientV4(client_config());
-    ASSERT_TRUE(clientV4.start());
+    ASSERT_OK(clientV4.start());
     clientV4.connect("127.0.0.1", port);
     ASSERT_TRUE(wait_for([&] { return clientV4.peer_count() == 1; }))
         << "IPv4 dial to dual-stack listener did not establish";
@@ -680,7 +751,7 @@ TEST(NodeTest, DualStackListenerAcceptsV4AndV6) {
     }
 
     Node clientV6(client_config());
-    ASSERT_TRUE(clientV6.start());
+    ASSERT_OK(clientV6.start());
     clientV6.connect("::1", port);
     ASSERT_TRUE(wait_for([&] { return clientV6.peer_count() == 1; }))
         << "IPv6 dial to dual-stack listener did not establish";
@@ -718,8 +789,8 @@ TEST_P(NodeLiveOutcomeTest, TheSenderHearsATaggedLiveMessageWasDelivered) {
     });
     client.on_live_outcome(MessageType::Media, [&](const Peer&, uint64_t, bool) { other_type++; });
 
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
     client.connect("127.0.0.1", server.listen_port());
     ASSERT_TRUE(wait_for([&] { return client.peer_count() == 1 && server.peer_count() == 1; }));
     const auto infos = client.peers();
@@ -768,8 +839,8 @@ TEST_P(NodeLiveOutcomeTest, AHandlerHearsWhenALiveMessageIsDue) {
         std::lock_guard<std::mutex> l(mu);
         received.emplace_back(std::string(bytes.begin(), bytes.end()), deadline);
     });
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
     client.connect("127.0.0.1", server.listen_port());
     ASSERT_TRUE(wait_for([&] { return client.peer_count() == 1 && server.peer_count() == 1; }));
 

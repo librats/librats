@@ -146,8 +146,8 @@ int main(int argc, char** argv) {
                   << std::string(reinterpret_cast<const char*>(data.data()), data.size()) << "\n";
     });
 
-    if (!node.start()) {
-        std::cerr << "failed to start node (port in use?)\n";
+    if (Status started = node.start(); !started) {
+        std::cerr << "failed to start node: " << started.error().message() << "\n";
         return 1;
     }
     std::cout << "node " << node.local_id().short_hex() << " on port " << node.listen_port()

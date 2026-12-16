@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include "test_status.h"
 #include "test_paths.h"
 
 #include "librats/node/node.h"
@@ -140,8 +141,8 @@ TEST(ReconnectionServiceTest, ReestablishesAfterDrop) {
     ReconnectionService* svc = reconnect.get();
     client.add_subsystem(std::move(reconnect));
 
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
 
     svc->add(*Address::parse("127.0.0.1:" + std::to_string(server.listen_port())));
     ASSERT_TRUE(wait_for([&] { return client.peer_count() == 1; })) << "initial connect failed";
@@ -176,8 +177,8 @@ TEST(ReconnectionServiceTest, DoesNotRedialPeerConnectedOverInboundLink) {
     ReconnectionService* svc = reconnect.get();
     us.add_subsystem(std::move(reconnect));
 
-    ASSERT_TRUE(us.start());
-    ASSERT_TRUE(them.start());
+    ASSERT_OK(us.start());
+    ASSERT_OK(them.start());
 
     // They dial us → inbound from our point of view, a route we never initiated.
     const Address us_addr = *Address::parse("127.0.0.1:" + std::to_string(us.listen_port()));
@@ -218,8 +219,8 @@ TEST(ReconnectionServiceTest, RedialsPromptlyAfterDropBetweenTicks) {
     ReconnectionService* svc = reconnect.get();
     client.add_subsystem(std::move(reconnect));
 
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
 
     svc->add(*Address::parse("127.0.0.1:" + std::to_string(server.listen_port())));
     ASSERT_TRUE(wait_for([&] { return client.peer_count() == 1; })) << "initial connect failed";
@@ -258,8 +259,8 @@ TEST(ReconnectionServiceTest, RemoveStopsReconnect) {
     ReconnectionService* svc = reconnect.get();
     client.add_subsystem(std::move(reconnect));
 
-    ASSERT_TRUE(server.start());
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
 
     const Address addr = *Address::parse("127.0.0.1:" + std::to_string(server.listen_port()));
     svc->add(addr);
@@ -294,7 +295,7 @@ TEST(ReconnectionServiceTest, GivesUpAfterMaxAttempts) {
     auto reconnect = std::make_unique<ReconnectionService>(cfg);
     ReconnectionService* svc = reconnect.get();
     client.add_subsystem(std::move(reconnect));
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(client.start());
 
     // Nothing is listening here, so every dial fails and the target never connects.
     svc->add(*Address::parse("127.0.0.1:1"));
@@ -327,7 +328,7 @@ TEST(ReconnectionServiceTest, GivesUpWhenDialsHangPastTheTimeout) {
     auto reconnect = std::make_unique<ReconnectionService>(cfg);
     ReconnectionService* svc = reconnect.get();
     client.add_subsystem(std::move(reconnect));
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(client.start());
 
     svc->add(*Address::parse("127.0.0.1:1"));
     EXPECT_EQ(svc->target_count(), 1u);
@@ -345,7 +346,7 @@ TEST(ReconnectionServiceTest, PersistsDiscoveredAcrossRestart) {
     delete_file(store_path.c_str());
 
     Node server(listening_config());
-    ASSERT_TRUE(server.start());
+    ASSERT_OK(server.start());
     const std::string server_addr = "127.0.0.1:" + std::to_string(server.listen_port());
 
     // First run: client dials the server; the service should remember it.
@@ -356,7 +357,7 @@ TEST(ReconnectionServiceTest, PersistsDiscoveredAcrossRestart) {
         auto reconnect = std::make_unique<ReconnectionService>(cfg);
         ReconnectionService* svc = reconnect.get();
         client.add_subsystem(std::move(reconnect));
-        ASSERT_TRUE(client.start());
+        ASSERT_OK(client.start());
         svc->add(*Address::parse(server_addr));
         ASSERT_TRUE(wait_for([&] { return client.peer_count() == 1; }));
         client.stop();
@@ -380,7 +381,7 @@ TEST(ReconnectionServiceTest, PersistsDiscoveredAcrossRestart) {
         auto cfg = fast_reconnect();
         cfg.store_path = store_path;
         client.add_subsystem(std::make_unique<ReconnectionService>(cfg));
-        ASSERT_TRUE(client.start());
+        ASSERT_OK(client.start());
         EXPECT_TRUE(wait_for([&] { return client.peer_count() == 1; })) << "did not reconnect from store";
         client.stop();
     }
@@ -396,7 +397,7 @@ TEST(ReconnectionServiceTest, KnownPeersExposesBookPool) {
     delete_file(store_path.c_str());
 
     Node server(listening_config());
-    ASSERT_TRUE(server.start());
+    ASSERT_OK(server.start());
     const Address server_addr = *Address::parse("127.0.0.1:" + std::to_string(server.listen_port()));
 
     Node client(dialing_config());
@@ -405,7 +406,7 @@ TEST(ReconnectionServiceTest, KnownPeersExposesBookPool) {
     auto reconnect = std::make_unique<ReconnectionService>(cfg);
     ReconnectionService* svc = reconnect.get();
     client.add_subsystem(std::move(reconnect));
-    ASSERT_TRUE(client.start());
+    ASSERT_OK(client.start());
 
     EXPECT_TRUE(svc->known_peers(10).empty());  // nothing known yet
     svc->add(server_addr);
@@ -503,8 +504,8 @@ TEST(ReconnectionServiceTest, DialsALostPeerAgainUntilItIsBack) {
     us.on_peer_disconnected([&](const PeerId&, CloseReason reason) {
         if (ReconnectionService::lost(reason)) ++lost;
     });
-    ASSERT_TRUE(us.start());
-    ASSERT_TRUE(them.start());
+    ASSERT_OK(us.start());
+    ASSERT_OK(them.start());
 
     UdpPath path(them.listen_port());
     us.connect(path.address());
@@ -532,8 +533,8 @@ TEST(ReconnectionServiceTest, GivesUpOnALostPeerNotBackInTime) {
         if (id == them->local_id()) ++given_up;
     });
     us.add_subsystem(std::move(reconnect));
-    ASSERT_TRUE(us.start());
-    ASSERT_TRUE(them->start());
+    ASSERT_OK(us.start());
+    ASSERT_OK(them->start());
 
     UdpPath path(them->listen_port());
     us.connect(path.address());
@@ -561,8 +562,8 @@ TEST(ReconnectionServiceTest, APeerThatLeavesIsNotDialedAgain) {
     us.add_subsystem(std::move(reconnect));
     std::atomic<int> closed{-1};
     us.on_peer_disconnected([&](const PeerId&, CloseReason reason) { closed = static_cast<int>(reason); });
-    ASSERT_TRUE(us.start());
-    ASSERT_TRUE(them->start());
+    ASSERT_OK(us.start());
+    ASSERT_OK(them->start());
 
     us.connect(*Address::parse("127.0.0.1:" + std::to_string(them->listen_port())));
     ASSERT_TRUE(wait_for([&] { return us.peer_count() == 1; }));

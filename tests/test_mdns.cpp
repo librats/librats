@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include "test_status.h"
 #include "librats/mdns/mdns.h"
 #include "librats/util/logger.h"
 #include "librats/core/socket.h"  // Add socket header for init/cleanup functions
@@ -33,7 +34,7 @@ TEST_F(MdnsTest, BasicMdnsFunctionality) {
     MdnsClient mdns("test-node", 8080);
     
     // Test starting the client
-    EXPECT_TRUE(mdns.start()) << "Failed to start mDNS client";
+    EXPECT_OK(mdns.start()) << "Failed to start mDNS client";
     EXPECT_TRUE(mdns.is_running()) << "mDNS client should be running after start";
     
     std::cout << "✓ mDNS client started successfully" << std::endl;
@@ -89,7 +90,7 @@ TEST_F(MdnsTest, MdnsTxtRecords) {
     MdnsClient mdns("txt-test-node", 8090);
     
     // Start mDNS client
-    EXPECT_TRUE(mdns.start()) << "Failed to start mDNS client for TXT records test";
+    EXPECT_OK(mdns.start()) << "Failed to start mDNS client for TXT records test";
     
     // Create TXT records with various data
     std::map<std::string, std::string> txt_records;
@@ -157,7 +158,7 @@ TEST_F(MdnsTest, StopDoesNotWaitOutAPollInterval) {
     double worst_ms = 0.0;
     for (int i = 0; i < kCycles; ++i) {
         MdnsClient mdns("stop-latency-test", 8100);
-        ASSERT_TRUE(mdns.start()) << "cycle " << i;
+        ASSERT_OK(mdns.start()) << "cycle " << i;
 
         // Give the receiver time to reach its wait; stopping before it parks would
         // measure nothing.
@@ -204,7 +205,7 @@ TEST_F(MdnsTest, TwoClientsOnOneHostFindEachOther) {
             std::lock_guard<std::mutex> lock(sink->mutex);
             sink->names.push_back(service.service_name);
         });
-        ASSERT_TRUE(client->start());
+        ASSERT_OK(client->start());
         ASSERT_TRUE(client->start_discovery());
     }
     ASSERT_TRUE(a.announce_service(name_a, 8201));

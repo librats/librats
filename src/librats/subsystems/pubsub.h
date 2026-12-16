@@ -98,7 +98,7 @@ public:
 
     // Subsystem.
     void attach(NodeContext& ctx) override;
-    void start() override;  ///< launch the heartbeat thread
+    Status start() override;  ///< launch the heartbeat thread
     void stop() override;   ///< stop and join it
 
 private:

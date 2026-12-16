@@ -157,8 +157,8 @@ PeerInfo toPeerInfo(const rats::PeerInfo& info) {
                   std::move(addresses));
 }
 
-TransferStatus toStatus(rats::FileTransfer::Status s) {
-  using S = rats::FileTransfer::Status;
+TransferStatus toStatus(rats::FileTransfer::State s) {
+  using S = rats::FileTransfer::State;
   switch (s) {
     case S::Pending:   return TransferStatus::PENDING;
     case S::Active:    return TransferStatus::ACTIVE;
@@ -315,8 +315,8 @@ void HybridNativeNode::configure(const NodeConfig& config) {
 
 void HybridNativeNode::start() {
   if (started_.load()) return;
-  if (!node().start()) {
-    throw std::runtime_error("could not open the listen sockets (is the port taken?)");
+  if (rats::Status started = node().start(); !started) {
+    throw std::runtime_error(started.error().message());
   }
   started_ = true;
 }
@@ -504,7 +504,7 @@ void HybridNativeNode::enableHolePunch(bool serveRendezvous) {
 }
 
 bool HybridNativeNode::punchPeer(const std::string& peerId) {
-  return require(holePunch_, "enableHolePunch()").punch(parsePeer(peerId));
+  return require(holePunch_, "enableHolePunch()").punch(parsePeer(peerId)).has_value();
 }
 
 void HybridNativeNode::enableRelay(bool serve) {
@@ -516,7 +516,7 @@ void HybridNativeNode::enableRelay(bool serve) {
 }
 
 bool HybridNativeNode::connectViaRelay(const std::string& peerId) {
-  return require(relay_, "enableRelay()").connect_via_relay(parsePeer(peerId));
+  return require(relay_, "enableRelay()").connect_via_relay(parsePeer(peerId)).has_value();
 }
 
 // ── JSON messaging ──────────────────────────────────────────────────────────
@@ -586,33 +586,36 @@ void HybridNativeNode::enableFileTransfer(
 
 double HybridNativeNode::sendFile(const std::string& peerId, const std::string& path) {
   auto& files = require(files_, "enableFileTransfer()");
-  return static_cast<double>(files.send_file(parsePeer(peerId), path));
+  // 0: the file cannot be read (the JS API's contract).
+  return static_cast<double>(files.send_file(parsePeer(peerId), path).value_or(0));
 }
 
 double HybridNativeNode::sendDirectory(const std::string& peerId, const std::string& path) {
   auto& files = require(files_, "enableFileTransfer()");
-  return static_cast<double>(files.send_directory(parsePeer(peerId), path));
+  return static_cast<double>(files.send_directory(parsePeer(peerId), path).value_or(0));
 }
 
 void HybridNativeNode::acceptFile(const std::string& peerId, double transferId,
                                   const std::string& destPath) {
-  require(files_, "enableFileTransfer()").accept(parsePeer(peerId), toTransferId(transferId), destPath);
+  // An offer that is gone, or answered already, needs nothing more from the caller.
+  static_cast<void>(
+      require(files_, "enableFileTransfer()").accept(parsePeer(peerId), toTransferId(transferId), destPath));
 }
 
 void HybridNativeNode::rejectFile(const std::string& peerId, double transferId) {
-  require(files_, "enableFileTransfer()").reject(parsePeer(peerId), toTransferId(transferId));
+  static_cast<void>(require(files_, "enableFileTransfer()").reject(parsePeer(peerId), toTransferId(transferId)));
 }
 
 bool HybridNativeNode::pauseTransfer(const std::string& peerId, double transferId) {
-  return require(files_, "enableFileTransfer()").pause(parsePeer(peerId), toTransferId(transferId));
+  return require(files_, "enableFileTransfer()").pause(parsePeer(peerId), toTransferId(transferId)).has_value();
 }
 
 bool HybridNativeNode::resumeTransfer(const std::string& peerId, double transferId) {
-  return require(files_, "enableFileTransfer()").resume(parsePeer(peerId), toTransferId(transferId));
+  return require(files_, "enableFileTransfer()").resume(parsePeer(peerId), toTransferId(transferId)).has_value();
 }
 
 bool HybridNativeNode::cancelTransfer(const std::string& peerId, double transferId) {
-  return require(files_, "enableFileTransfer()").cancel(parsePeer(peerId), toTransferId(transferId));
+  return require(files_, "enableFileTransfer()").cancel(parsePeer(peerId), toTransferId(transferId)).has_value();
 }
 
 TransferStats HybridNativeNode::transferStats() {

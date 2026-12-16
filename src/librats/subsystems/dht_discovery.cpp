@@ -160,17 +160,14 @@ uint16_t DhtDiscovery::announced_port(bool v6) const {
     return listen;
 }
 
-std::unique_ptr<DhtClient> DhtDiscovery::make_client(AddressFamily family) {
+Result<std::unique_ptr<DhtClient>> DhtDiscovery::make_client(AddressFamily family) {
     const bool v6 = (family == AddressFamily::IPv6);
     const char* label = v6 ? "IPv6" : "IPv4";
 
     auto client = std::make_unique<DhtClient>(config_.dht_port, bind_for(config_.bind_address, v6),
                                               config_.data_dir, family);
     client->set_seed_directory(config_.seed_dir);
-    if (!client->start()) {
-        LOG_WARN("dht-discovery", label << " DHT client failed to start (skipping this family)");
-        return nullptr;
-    }
+    if (Status started = client->start(); !started) return std::move(started).error();
     LOG_INFO("dht-discovery", label << " DHT on UDP port " << client->get_port());
     return client;
 }
@@ -185,25 +182,41 @@ void DhtDiscovery::bootstrap_clients() {
     }
 }
 
-void DhtDiscovery::start() {
-    if (running_.exchange(true)) return;
+Status DhtDiscovery::start() {
+    if (running_.exchange(true)) return {};
 
     // Make sure the routing-table directory exists before the clients try to use it.
     if (!config_.data_dir.empty()) create_directories(config_.data_dir.c_str());
 
-    if (config_.enable_ipv4) dht_  = make_client(AddressFamily::IPv4);
-    if (config_.enable_ipv6) dht6_ = make_client(AddressFamily::IPv6);
-
-    if (!dht_ && !dht6_) {
-        LOG_ERROR("dht-discovery", "Failed to start DHT client on any address family");
+    if (!config_.enable_ipv4 && !config_.enable_ipv6) {
         running_.store(false);
-        return;
+        return Error{Errc::invalid_argument, "DHT: neither IPv4 nor IPv6 is enabled"};
+    }
+    // One family is enough to run on; the node fails to start only when neither
+    // could open its socket, and then with the first one's reason.
+    std::optional<Error> failure;
+    for (const AddressFamily family : {AddressFamily::IPv4, AddressFamily::IPv6}) {
+        const bool v6 = family == AddressFamily::IPv6;
+        if (!(v6 ? config_.enable_ipv6 : config_.enable_ipv4)) continue;
+        auto client = make_client(family);
+        if (client) {
+            (v6 ? dht6_ : dht_) = std::move(*client);
+            continue;
+        }
+        LOG_WARN("dht-discovery", (v6 ? "IPv6" : "IPv4") << " DHT did not start: "
+                                  << client.error().message());
+        if (!failure) failure = std::move(client).error();
+    }
+    if (!dht_ && !dht6_) {
+        running_.store(false);
+        return std::move(*failure).with_context("DHT");
     }
 
     refresh_own_ips();
     thread_ = std::thread(&DhtDiscovery::loop, this);
     LOG_INFO("dht-discovery", "Started (" << (dht_ ? "IPv4" : "") << (dht_ && dht6_ ? "+" : "")
              << (dht6_ ? "IPv6" : "") << "), " << discovery_hashes().size() << " key(s)");
+    return {};
 }
 
 void DhtDiscovery::stop() {

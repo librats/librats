@@ -166,8 +166,9 @@ int main() {
                   << std::string(reinterpret_cast<const char*>(data.data()), data.size()) << "\n";
     });
 
-    if (!node.start()) {
-        std::cerr << "failed to start node\n";
+    // A call that can fail returns Status (or Result<T>): the error says what failed and why.
+    if (Status started = node.start(); !started) {
+        std::cerr << "failed to start: " << started.error().message() << "\n";
         return 1;
     }
     std::cout << "node " << node.local_id().short_hex()
@@ -262,10 +263,10 @@ auto* files = node.add_subsystem(std::make_unique<FileTransfer>("./downloads"));
 files->on_offer([&](const FileTransfer::Offer& offer) {
     std::cout << "[file] offer from " << offer.from.short_hex() << ": " << offer.name
               << " (" << offer.size << " bytes)\n";
-    if (offer.size < 100 * 1024 * 1024)
-        files->accept(offer.from, offer.id, "./downloads/" + offer.name);
-    else
-        files->reject(offer.from, offer.id);
+    const Status answered = offer.size < 100 * 1024 * 1024
+                                ? files->accept(offer.from, offer.id, "./downloads/" + offer.name)
+                                : files->reject(offer.from, offer.id);
+    if (!answered) std::cerr << answered.error().message() << "\n";
 });
 files->on_progress([](const FileTransfer::Progress& p) { /* p.bytes_transferred / p.total_bytes */ });
 // Transfer ids are allocated by the sender, so a (peer, id) pair is the unique key.
@@ -274,12 +275,13 @@ files->on_complete([](const PeerId& peer, uint64_t id, bool ok, const std::strin
               << (ok ? " complete: " : " FAILED: ") << path << "\n";
 });
 
-node.start();
+if (!node.start()) return 1;
 
-// Push a file / directory to a connected peer (returns a transfer id, 0 on failure).
-uint64_t id  = files->send_file(peer_id, "my_file.txt");
-uint64_t dir = files->send_directory(peer_id, "./my_folder");
-// Control either side: files->pause(peer, id) / resume(...) / cancel(...)
+// Push a file / directory to a connected peer: the transfer id, or why not
+// (Errc::not_found for a path that is not a file / directory).
+Result<uint64_t> id  = files->send_file(peer_id, "my_file.txt");
+Result<uint64_t> dir = files->send_directory(peer_id, "./my_folder");
+// Control either side: files->pause(peer, *id) / resume(...) / cancel(...), each a Status
 ```
 
 ### 6. Security
@@ -340,7 +342,10 @@ switch (node.nat_status().udp_mapping()) {
     case NatMapping::Unknown:             break;  // not enough independent observations yet
 }
 
-punch->punch(peer_id);   // non-blocking; success arrives as an ordinary peer-connected event
+// Non-blocking; success arrives as an ordinary peer-connected event. A punch that
+// does not start says why (already connected, cooling down, symmetric NAT, ...).
+if (Status punching = punch->punch(peer_id); !punching)
+    std::cout << "not punching: " << punching.error().message() << "\n";
 ```
 
 Every node involved needs the subsystem, including the one carrying the rendezvous (it forwards a few dozen bytes per punch, only to peers it already holds). You rarely call `punch()` yourself: attach `PeerExchange` alongside and a PEX-learned peer whose address will not dial is punched automatically.
@@ -459,9 +464,9 @@ their outcomes and ranks are C++ only for now.)
 #include <librats/storage/storage.h>
 
 auto* storage = node.add_subsystem(std::make_unique<StorageManager>());
-node.start();
+if (!node.start()) return 1;
 
-storage->put("greeting", "hello");   // replicated to connected peers (Last-Write-Wins)
+Status stored = storage->put("greeting", "hello");   // replicated to connected peers (Last-Write-Wins)
 if (auto v = storage->get_string("greeting")) std::cout << *v << "\n";
 ```
 
@@ -478,12 +483,15 @@ both are clamped to that assumption for the default 8 MiB queue.
 
 `Node` (in `node/node.h`) owns the reactor pool, the security provider, the peer directory and the message router. `connect`/`send`/`broadcast` are non-blocking and thread-safe; event callbacks run on a reactor thread, so **register them before `start()`**.
 
+**Errors.** A call that can fail returns `librats::Status`, or `Result<T>` when it has a value to give — the error model of [degitx common](https://github.com/DEgITx/common) (`core/result.h`; the API mirrors `std::expected`). Branch on the category, `error == Errc::not_found`; `error.message()` says what failed and why, with the OS error where there is one. librats throws nothing. What is not a failure stays out of it: `send()` returning whether the peer still has room is backpressure, a lookup that finds nothing is `std::optional`.
+
 ```cpp
 // Construction
 explicit Node(NodeConfig config);
 
 // Lifecycle
-bool start();                  // open listener + reactors + subsystems; false if bind fails
+Status start();                // open listener + reactors + subsystems; the bind error,
+                               // or the first subsystem's that cannot start (nothing left running)
 void stop();                   // stop subsystems (reverse order), close connections, join
 
 // Identity & protocol
@@ -676,7 +684,7 @@ Each subsystem is attached with `node.add_subsystem(std::make_unique<T>(...))` *
 
 ### C API (`bindings/rats.h`)
 
-The C ABI every language binding is built on. A `rats_t` is an opaque handle to one node. `rats_config_t` is zero-initialisable — zero in any field is that field's default — so `rats_create(NULL)` or a designated initialiser naming only what you change is a complete config; a config no node could run with makes `rats_create()` return `NULL`. Fallible calls return `rats_error_t` (`RATS_OK == 0`). Subsystems are enabled with their `rats_enable_*()` before `rats_start()`, and node callbacks are registered before it too. Peer ids are 64-char hex; `rats_local_id()` and the other `const char*` results belong to the library, and the arrays from `rats_peer_ids()` / `rats_observed_addresses()` are freed with `rats_strings_free()`.
+The C ABI every language binding is built on. A `rats_t` is an opaque handle to one node. `rats_config_t` is zero-initialisable — zero in any field is that field's default — so `rats_create(NULL)` or a designated initialiser naming only what you change is a complete config; a config no node could run with makes `rats_create()` return `NULL`. Fallible calls return `rats_error_t` (`RATS_OK == 0`), and `rats_last_error_message()` says what the last failing call on the thread failed at, and why. Subsystems are enabled with their `rats_enable_*()` before `rats_start()`, and node callbacks are registered before it too. Peer ids are 64-char hex; `rats_local_id()` and the other `const char*` results belong to the library, and the arrays from `rats_peer_ids()` / `rats_observed_addresses()` are freed with `rats_strings_free()`.
 
 ```c
 #include <librats/bindings/rats.h>
@@ -728,7 +736,7 @@ A library built on librats in C++ that offers a C API of its own attaches its su
 caller's node with `rats_attach_subsystem()` (`bindings/rats_extend.h`, C++ only), before
 `rats_start()` and once per name; the node owns it from then on, and the caller keeps the rest of
 this API on the same node.
-| Process-wide | `rats_set_log_level` / `rats_set_log_file`, `rats_version` / `rats_version_string` / `rats_abi`, `rats_error_str`, `rats_close_reason_str` |
+| Process-wide | `rats_set_log_level` / `rats_set_log_file`, `rats_version` / `rats_version_string` / `rats_abi`, `rats_error_str`, `rats_last_error_message`, `rats_close_reason_str` |
 
 ## 🏢 Architecture
 

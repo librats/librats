@@ -43,6 +43,7 @@
 #include "librats/transport/connection.h"      // ConnectionDelegate
 #include "librats/transport/reactor_pool.h"
 #include "librats/core/address.h"
+#include "librats/core/result.h"
 #include "librats/peer/peer_table.h"
 #include "librats/peer/peer_id.h"
 #include "librats/peer/peer_info.h"
@@ -108,8 +109,13 @@ public:
     /// Bring the node up: open the listener (if enabled), start the reactor pool,
     /// then start every attached subsystem. Register callbacks and attach
     /// subsystems BEFORE calling this.
-    /// @return true on success; false if the listener could not bind.
-    bool start();
+    /// @return the failure, with nothing left running: Errc::invalid_state if the
+    ///         node is running already, invalid_argument for a config that asks
+    ///         to listen on no transport, the bind error (address_in_use,
+    ///         permission_denied, address_not_available, … with the OS code) if
+    ///         no port could be had, or the error of the first subsystem that
+    ///         could not start.
+    [[nodiscard]] Status start();
     /// Tear the node down: stop subsystems (reverse order), close all
     /// connections, and join the reactor pool. Safe to call once; idempotent.
     void stop();
@@ -170,20 +176,20 @@ public:
 
     // — DialService: dial one endpoint over one wire, bypassing the transport race
     //   (see node/dial_service.h; used by hole punching) —
-    bool dial_direct(const Address& addr, TransportKind kind,
+    Status dial_direct(const Address& addr, TransportKind kind,
                      const DialProfile& profile) override;
 
     // — CircuitService: make a relayed byte stream an ordinary peer connection
     //   (see node/circuit_service.h; used by the relay module) —
-    std::optional<PeerRoute> adopt_circuit(const PeerId& carrier, std::unique_ptr<Link> link,
+    Result<PeerRoute>        adopt_circuit(const PeerId& carrier, std::unique_ptr<Link> link,
                                            ConnRole role, bool connected) override;
     void                     wake_circuit(PeerRoute route, uint32_t events) override;
     void                     close_circuit(PeerRoute route, CloseReason reason) override;
-    std::optional<PeerRoute> dial_relayed(const PeerId& carrier, uint64_t cid,
+    Result<PeerRoute>        dial_relayed(const PeerId& carrier, uint64_t cid,
                                           ForwardedCircuit circuit) override;
-    std::optional<PeerRoute> expect_relayed(const PeerId& carrier, uint64_t cid,
+    Result<PeerRoute>        expect_relayed(const PeerId& carrier, uint64_t cid,
                                             ForwardedCircuit circuit) override;
-    bool                     forward_datagrams(const PeerId& dialer, const PeerId& responder,
+    Status                   forward_datagrams(const PeerId& dialer, const PeerId& responder,
                                                uint64_t cid,
                                                std::shared_ptr<std::atomic<uint64_t>> bytes,
                                                uint64_t rate, uint64_t burst) override;
@@ -329,7 +335,10 @@ private:
 
     /// Open the listeners the config asks for, keeping both transports on one
     /// port. Sets listen_socket_/udp_socket_/listen_port_/transports_.
-    bool open_listeners();
+    Status open_listeners();
+    /// Join the reactors, then close the listen sockets: the network half of
+    /// stop(), and of undoing a start() that a subsystem failed.
+    void close_network();
     /// Report a target every dial attempt failed on (called by the Dialer).
     void report_dial_failed(const std::string& host, uint16_t port);
     /// The route to `id` when it is a peer reached directly over UDP.

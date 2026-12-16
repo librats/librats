@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include "test_status.h"
 #include "test_paths.h"
 
 #include "librats/node/node.h"
@@ -36,7 +37,7 @@ TEST(MdnsDiscoveryTest, StartsAndStopsCleanly) {
     MdnsDiscovery* d = disc.get();
     node.add_subsystem(std::move(disc));
 
-    ASSERT_TRUE(node.start());
+    ASSERT_OK(node.start());
     EXPECT_TRUE(wait_for([&] { return d->is_running(); }, 5s));
     node.stop();
     EXPECT_FALSE(d->is_running());

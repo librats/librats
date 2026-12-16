@@ -12,8 +12,8 @@ MdnsDiscovery::~MdnsDiscovery() { stop(); }
 
 void MdnsDiscovery::attach(NodeContext& ctx) { network_ = &ctx.network; }
 
-void MdnsDiscovery::start() {
-    if (running_.exchange(true)) return;
+Status MdnsDiscovery::start() {
+    if (running_.exchange(true)) return {};
 
     instance_ = config_.instance_name.empty() ? ("rats-" + network_->local_id().short_hex())
                                               : config_.instance_name;
@@ -21,15 +21,15 @@ void MdnsDiscovery::start() {
 
     mdns_ = std::make_unique<MdnsClient>(instance_, port);
     mdns_->set_service_callback([this](const MdnsService& service, bool is_new) { on_service(service, is_new); });
-    if (!mdns_->start()) {
-        LOG_ERROR("mdns-discovery", "Failed to start mDNS client");
+    if (Status started = mdns_->start(); !started) {
         running_.store(false);
         mdns_.reset();
-        return;
+        return started;
     }
     mdns_->announce_service(instance_, port);
     mdns_->start_discovery();
     LOG_INFO("mdns-discovery", "Announcing '" << instance_ << "' on port " << port);
+    return {};
 }
 
 void MdnsDiscovery::stop() {

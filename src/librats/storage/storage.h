@@ -279,7 +279,7 @@ public:
     // =========================================================================
 
     void attach(NodeContext& ctx) override;
-    void start() override;
+    Status start() override;
     void stop() override;
 
     // =========================================================================
@@ -296,11 +296,15 @@ public:
     // Put Operations (Write)
     // =========================================================================
 
-    bool put(const std::string& key, const std::string& value);
-    bool put(const std::string& key, int64_t value);
-    bool put(const std::string& key, double value);
-    bool put(const std::string& key, const std::vector<uint8_t>& value);
-    bool put_json(const std::string& key, const librats::Json& value);
+    /// Store `value` under `key` and send it to the peers. Errc::invalid_argument
+    /// for an empty key, limit_exceeded for a value over
+    /// StorageConfig::max_value_size, already_exists when the key holds a value
+    /// that wins last-writer-wins against this one (a newer timestamp).
+    Status put(const std::string& key, const std::string& value);
+    Status put(const std::string& key, int64_t value);
+    Status put(const std::string& key, double value);
+    Status put(const std::string& key, const std::vector<uint8_t>& value);
+    Status put_json(const std::string& key, const librats::Json& value);
 
     // =========================================================================
     // Get Operations (Read)
@@ -317,7 +321,9 @@ public:
     // Delete and Query Operations
     // =========================================================================
 
-    bool remove(const std::string& key);
+    /// Delete `key` (a tombstone, sent to the peers). Errc::not_found when it holds
+    /// no value.
+    Status remove(const std::string& key);
     bool has(const std::string& key) const;
     std::vector<std::string> keys() const;
     std::vector<std::string> keys_with_prefix(const std::string& prefix) const;
@@ -329,16 +335,21 @@ public:
     // Persistence Operations
     // =========================================================================
 
-    bool save();
-    bool load();
+    /// Write the store to disk now (it is also written in the background when it
+    /// changes). The error says what failed: opening, writing or renaming the file.
+    Status save();
+    /// Replace the entries with what is on disk; no file yet is success.
+    /// Errc::data_corrupted / unsupported for a file this build cannot read.
+    Status load();
     size_t compact();
 
     // =========================================================================
     // Synchronization Operations
     // =========================================================================
 
-    /// Request a full snapshot from one connected peer.
-    bool request_sync();
+    /// Request a full snapshot from one connected peer. Errc::unsupported when sync
+    /// is disabled, invalid_state before attach, not_connected with no peer.
+    Status request_sync();
     StorageSyncStatus get_sync_status() const;
     bool is_synced() const;
 
@@ -463,7 +474,7 @@ private:
     void schedule_snapshot(const PeerId& peer, bool requested_by_peer);
 
     // Internal put with full control
-    bool put_internal(const std::string& key, StorageValueType type,
+    Status put_internal(const std::string& key, StorageValueType type,
                      const std::vector<uint8_t>& data,
                      uint64_t timestamp_ms = 0,
                      const std::string& origin_peer_id = "",
@@ -497,8 +508,8 @@ private:
     std::string get_index_file_path() const;
 
     // Disk I/O
-    bool write_data_file();
-    bool read_data_file();
+    Status write_data_file();
+    Status read_data_file();
 
     // Utility
     /// Clamp the size limits to what one connection's send queue can carry.

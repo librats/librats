@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include "test_status.h"
 #include "test_paths.h"
 
 #include "librats/node/host_events.h"
@@ -93,7 +94,10 @@ class FakePortMapping final : public Subsystem {
 public:
     explicit FakePortMapping(uint16_t port) : port_(port) {}
     void attach(NodeContext& ctx) override { events_ = &ctx.events; }
-    void start() override { events_->emit(PortMapped{PortMapProtocol::UDP, "1.2.3.4", port_}); }
+    Status start() override {
+        events_->emit(PortMapped{PortMapProtocol::UDP, "1.2.3.4", port_});
+        return {};
+    }
     void stop() override {}
 
 private:
@@ -272,7 +276,7 @@ TEST(DhtDiscoveryTest, StartsAndStopsCleanly) {
     DhtDiscovery* d = disc.get();
     node.add_subsystem(std::move(disc));
 
-    ASSERT_TRUE(node.start());
+    ASSERT_OK(node.start());
     EXPECT_TRUE(wait_for([&] { return d->is_running() && d->dht_port() != 0; }, 5s));
     node.stop();
     EXPECT_FALSE(d->is_running());
@@ -293,7 +297,7 @@ TEST(DhtDiscoveryTest, SeedsNodeIdFromStun) {
     DhtDiscovery* d = disc.get();
     node.add_subsystem(std::move(disc));
 
-    ASSERT_TRUE(node.start());
+    ASSERT_OK(node.start());
     EXPECT_TRUE(wait_for([&] { return d->external_address() == "1.2.3.4"; }, 10s))
         << "external addr: '" << d->external_address() << "'";
 
@@ -313,7 +317,7 @@ TEST(DhtDiscoveryTest, StartsCleanlyWhenStunUnreachable) {
     DhtDiscovery* d = disc.get();
     node.add_subsystem(std::move(disc));
 
-    ASSERT_TRUE(node.start());
+    ASSERT_OK(node.start());
     EXPECT_TRUE(wait_for([&] { return d->is_running() && d->dht_port() != 0; }, 5s));
     EXPECT_EQ(d->external_address(), "");
     node.stop();
@@ -328,14 +332,14 @@ TEST(DhtDiscoveryTest, TwoNodesDiscoverViaDht) {
     auto disc_a = std::make_unique<DhtDiscovery>(disc_config({}));  // seed: no bootstrap
     DhtDiscovery* da = disc_a.get();
     a.add_subsystem(std::move(disc_a));
-    ASSERT_TRUE(a.start());
+    ASSERT_OK(a.start());
     ASSERT_TRUE(wait_for([&] { return da->dht_port() != 0; }, 5s));
 
     // b bootstraps from a's DHT node.
     Node b(listening_config());
     std::vector<HostEndpoint> bootstrap{ HostEndpoint("127.0.0.1", da->dht_port()) };
     b.add_subsystem(std::make_unique<DhtDiscovery>(disc_config(bootstrap)));
-    ASSERT_TRUE(b.start());
+    ASSERT_OK(b.start());
 
     EXPECT_TRUE(wait_for([&] { return a.peer_count() >= 1 && b.peer_count() >= 1; }, 30s))
         << "discovered: a=" << a.peer_count() << " b=" << b.peer_count();
@@ -357,7 +361,7 @@ TEST(DhtDiscoveryTest, KeysGivenAreTheHashes) {
               (std::vector<InfoHash>{DhtDiscovery::hash_for_key("one"), DhtDiscovery::hash_for_key("two")}));
     EXPECT_EQ(d->discovery_hash(), DhtDiscovery::hash_for_key("one"));
 
-    ASSERT_TRUE(node.start());
+    ASSERT_OK(node.start());
     d->set_keys({"three", "two", "three"});
     EXPECT_EQ(d->discovery_hashes(),
               (std::vector<InfoHash>{DhtDiscovery::hash_for_key("three"), DhtDiscovery::hash_for_key("two")}));
@@ -377,7 +381,7 @@ TEST(DhtDiscoveryTest, AKeySetAsItRunsIsSearchedAtOnce) {
     DhtDiscovery* ds = disc_seed.get();
     ds->set_keys(std::vector<std::string>{});
     seed.add_subsystem(std::move(disc_seed));
-    ASSERT_TRUE(seed.start());
+    ASSERT_OK(seed.start());
     ASSERT_TRUE(wait_for([&] { return ds->dht_port() != 0; }, 5s));
     const std::vector<HostEndpoint> bootstrap{HostEndpoint("127.0.0.1", ds->dht_port())};
 
@@ -388,7 +392,7 @@ TEST(DhtDiscoveryTest, AKeySetAsItRunsIsSearchedAtOnce) {
     auto disc_a = std::make_unique<DhtDiscovery>(cfg_a);
     disc_a->set_keys(std::vector<DhtDiscovery::Key>{{"meet-here", DhtDiscovery::Use::Announce}});
     a.add_subsystem(std::move(disc_a));
-    ASSERT_TRUE(a.start());
+    ASSERT_OK(a.start());
 
     // b searches and announces once a minute: only a key new goes at once.
     Node b(listening_config());
@@ -399,7 +403,7 @@ TEST(DhtDiscoveryTest, AKeySetAsItRunsIsSearchedAtOnce) {
     auto disc_b = std::make_unique<DhtDiscovery>(cfg_b);
     DhtDiscovery* db = disc_b.get();
     b.add_subsystem(std::move(disc_b));
-    ASSERT_TRUE(b.start());
+    ASSERT_OK(b.start());
 
     std::this_thread::sleep_for(2s);
     EXPECT_EQ(a.peer_count(), 0u);
@@ -424,7 +428,7 @@ TEST(DhtDiscoveryTest, AKeyAnnouncedAloneDialsNobody) {
     DhtDiscovery* ds = disc_seed.get();
     ds->set_keys(std::vector<std::string>{});
     seed.add_subsystem(std::move(disc_seed));
-    ASSERT_TRUE(seed.start());
+    ASSERT_OK(seed.start());
     ASSERT_TRUE(wait_for([&] { return ds->dht_port() != 0; }, 5s));
     const std::vector<HostEndpoint> bootstrap{HostEndpoint("127.0.0.1", ds->dht_port())};
 
@@ -434,7 +438,7 @@ TEST(DhtDiscoveryTest, AKeyAnnouncedAloneDialsNobody) {
     auto disc_b = std::make_unique<DhtDiscovery>(disc_config(bootstrap));
     disc_b->set_keys(std::vector<DhtDiscovery::Key>{{"meet-here", DhtDiscovery::Use::Announce}});
     b.add_subsystem(std::move(disc_b));
-    ASSERT_TRUE(b.start());
+    ASSERT_OK(b.start());
     std::this_thread::sleep_for(2s);
 
     // a announces the same key every second — each announce a lookup that
@@ -444,7 +448,7 @@ TEST(DhtDiscoveryTest, AKeyAnnouncedAloneDialsNobody) {
     DhtDiscovery* da = disc_a.get();
     da->set_keys(std::vector<DhtDiscovery::Key>{{"meet-here", DhtDiscovery::Use::Announce}});
     a.add_subsystem(std::move(disc_a));
-    ASSERT_TRUE(a.start());
+    ASSERT_OK(a.start());
     std::this_thread::sleep_for(5s);
     EXPECT_EQ(mapped.initials(), 0) << "a key announced alone dialed what it found";
 
@@ -469,7 +473,7 @@ TEST(DhtDiscoveryTest, AnAnnounceWaitsForTheDhtToKnowANode) {
     DhtDiscovery* da = disc_a.get();
     da->set_keys(std::vector<DhtDiscovery::Key>{{"meet-here", DhtDiscovery::Use::Announce}});
     a.add_subsystem(std::move(disc_a));
-    ASSERT_TRUE(a.start());
+    ASSERT_OK(a.start());
     ASSERT_TRUE(wait_for([&] { return da->dht_port() != 0; }, 5s));
     std::this_thread::sleep_for(1s);
 
@@ -479,7 +483,7 @@ TEST(DhtDiscoveryTest, AnAnnounceWaitsForTheDhtToKnowANode) {
     DhtDiscovery* db = disc_b.get();
     db->set_keys(std::vector<std::string>{});
     b.add_subsystem(std::move(disc_b));
-    ASSERT_TRUE(b.start());
+    ASSERT_OK(b.start());
     ASSERT_TRUE(wait_for([&] { return db->dht_port() != 0; }, 5s));
     std::this_thread::sleep_for(2s);
 
@@ -487,7 +491,7 @@ TEST(DhtDiscoveryTest, AnAnnounceWaitsForTheDhtToKnowANode) {
     auto disc_c = std::make_unique<DhtDiscovery>(disc_config({HostEndpoint("127.0.0.1", db->dht_port())}));
     disc_c->set_keys(std::vector<DhtDiscovery::Key>{{"meet-here", DhtDiscovery::Use::Search}});
     c.add_subsystem(std::move(disc_c));
-    ASSERT_TRUE(c.start());
+    ASSERT_OK(c.start());
 
     EXPECT_TRUE(wait_for([&] { return a.peer_count() >= 1 && c.peer_count() >= 1; }, 20s))
         << "a=" << a.peer_count() << " c=" << c.peer_count();
@@ -511,7 +515,7 @@ TEST(DhtDiscoveryTest, AnnouncesThePortTheRouterForwards) {
     auto disc_a = std::make_unique<DhtDiscovery>(disc_config({}));
     DhtDiscovery* da = disc_a.get();
     a.add_subsystem(std::move(disc_a));
-    ASSERT_TRUE(a.start());
+    ASSERT_OK(a.start());
     ASSERT_TRUE(wait_for([&] { return da->dht_port() != 0; }, 5s));
 
     // b's announce is stored at a's DHT node, which a's searches ask.
@@ -521,7 +525,7 @@ TEST(DhtDiscoveryTest, AnnouncesThePortTheRouterForwards) {
     b.add_subsystem(std::make_unique<FakePortMapping>(mapped.port()));
     b.add_subsystem(std::make_unique<DhtDiscovery>(
         disc_config({HostEndpoint("127.0.0.1", da->dht_port())})));
-    ASSERT_TRUE(b.start());
+    ASSERT_OK(b.start());
 
     EXPECT_TRUE(wait_for([&] { return mapped.initials() > 0; }, 30s));
     EXPECT_TRUE(wait_for([&] {
@@ -545,7 +549,7 @@ TEST(DhtDiscoveryTest, AnnouncesThePortStunSeesTheSharedSocketAt) {
     auto disc_a = std::make_unique<DhtDiscovery>(disc_config({}));
     DhtDiscovery* da = disc_a.get();
     a.add_subsystem(std::move(disc_a));
-    ASSERT_TRUE(a.start());
+    ASSERT_OK(a.start());
     ASSERT_TRUE(wait_for([&] { return da->dht_port() != 0; }, 5s));
 
     Node b(listening_config());
@@ -553,7 +557,7 @@ TEST(DhtDiscoveryTest, AnnouncesThePortStunSeesTheSharedSocketAt) {
     cfg.discover_external_ip = true;
     cfg.stun_servers = {HostEndpoint("127.0.0.1", stun.port())};
     b.add_subsystem(std::make_unique<DhtDiscovery>(cfg));
-    ASSERT_TRUE(b.start());
+    ASSERT_OK(b.start());
 
     EXPECT_TRUE(wait_for([&] { return mapped.initials() > 0; }, 30s));
 
@@ -578,7 +582,7 @@ TEST(DhtDiscoveryTest, ItsOwnAddressesAreToldFromOthers) {
     auto disc = std::make_unique<DhtDiscovery>(cfg);
     DhtDiscovery* d = disc.get();
     a.add_subsystem(std::move(disc));
-    ASSERT_TRUE(a.start());
+    ASSERT_OK(a.start());
     const uint16_t listen = a.listen_port();
     const IpAddress loopback = *IpAddress::parse("127.0.0.1");
 
@@ -610,14 +614,14 @@ TEST(DhtDiscoveryTest, PunchesAPeerFoundAndNotReached) {
     auto disc_a = std::make_unique<DhtDiscovery>(cfg);
     DhtDiscovery* da = disc_a.get();
     a.add_subsystem(std::move(disc_a));
-    ASSERT_TRUE(a.start());
+    ASSERT_OK(a.start());
     ASSERT_TRUE(wait_for([&] { return da->dht_port() != 0; }, 5s));
 
     Node b(listening_config());
     b.add_subsystem(std::make_unique<FakePortMapping>(mapped.port()));
     b.add_subsystem(std::make_unique<DhtDiscovery>(
         disc_config({HostEndpoint("127.0.0.1", da->dht_port())})));
-    ASSERT_TRUE(b.start());
+    ASSERT_OK(b.start());
 
     // The first dial's three Initials, then a punch's eight.
     EXPECT_TRUE(wait_for([&] { return mapped.initials() >= 3 + 8; }, 30s))
@@ -638,7 +642,7 @@ TEST(DhtDiscoveryTest, PunchesAPeerFoundOnceOnItsOwnTime) {
     DhtDiscovery* ds = disc_seed.get();
     ds->set_keys(std::vector<std::string>{});
     seed.add_subsystem(std::move(disc_seed));
-    ASSERT_TRUE(seed.start());
+    ASSERT_OK(seed.start());
     ASSERT_TRUE(wait_for([&] { return ds->dht_port() != 0; }, 5s));
     const std::vector<HostEndpoint> bootstrap{HostEndpoint("127.0.0.1", ds->dht_port())};
 
@@ -651,7 +655,7 @@ TEST(DhtDiscoveryTest, PunchesAPeerFoundOnceOnItsOwnTime) {
     auto disc_b = std::make_unique<DhtDiscovery>(cfg_b);
     disc_b->set_keys(std::vector<DhtDiscovery::Key>{{"meet-here", DhtDiscovery::Use::Announce}});
     b.add_subsystem(std::move(disc_b));
-    ASSERT_TRUE(b.start());
+    ASSERT_OK(b.start());
     std::this_thread::sleep_for(2s);
 
     // c searches once, finds b's port, and is not handed it again for a minute.
@@ -664,7 +668,7 @@ TEST(DhtDiscoveryTest, PunchesAPeerFoundOnceOnItsOwnTime) {
     auto disc_c = std::make_unique<DhtDiscovery>(cfg_c);
     disc_c->set_keys(std::vector<DhtDiscovery::Key>{{"meet-here", DhtDiscovery::Use::Search}});
     c.add_subsystem(std::move(disc_c));
-    ASSERT_TRUE(c.start());
+    ASSERT_OK(c.start());
 
     // The first dial's three Initials, then three punches of eight — where
     // finding it alone gave one punch at most.
@@ -688,7 +692,7 @@ TEST(DhtDiscoveryTest, BringsUpBothAddressFamilies) {
     DhtDiscovery* d = disc.get();
     node.add_subsystem(std::move(disc));
 
-    ASSERT_TRUE(node.start());
+    ASSERT_OK(node.start());
     EXPECT_TRUE(wait_for([&] { return d->dht_port() != 0 && d->dht_port_v6() != 0; }, 5s))
         << "v4 port=" << d->dht_port() << " v6 port=" << d->dht_port_v6();
     node.stop();
@@ -710,7 +714,7 @@ TEST(DhtDiscoveryTest, PersistsRoutingTableUnderDataDir) {
     DhtDiscovery* d = disc.get();
     node.add_subsystem(std::move(disc));
 
-    ASSERT_TRUE(node.start());
+    ASSERT_OK(node.start());
     ASSERT_TRUE(wait_for([&] { return d->is_running() && d->dht_port() != 0; }, 5s));
     node.stop();  // DhtDiscovery::stop() → DhtClient::stop() saves the routing table
 
@@ -728,7 +732,7 @@ TEST(DhtDiscoveryTest, RunsIPv4OnlyWhenIPv6Disabled) {
     DhtDiscovery* d = disc.get();
     node.add_subsystem(std::move(disc));
 
-    ASSERT_TRUE(node.start());
+    ASSERT_OK(node.start());
     EXPECT_TRUE(wait_for([&] { return d->is_running() && d->dht_port() != 0; }, 5s));
     EXPECT_EQ(d->dht_port_v6(), 0);  // v6 family was not started
     node.stop();
@@ -757,13 +761,13 @@ TEST(DhtDiscoveryTest, TwoNodesDiscoverViaIPv6Dht) {
     auto disc_a = std::make_unique<DhtDiscovery>(v6_disc_config({}));  // seed: no bootstrap
     DhtDiscovery* da = disc_a.get();
     a.add_subsystem(std::move(disc_a));
-    ASSERT_TRUE(a.start());
+    ASSERT_OK(a.start());
     ASSERT_TRUE(wait_for([&] { return da->dht_port_v6() != 0; }, 5s));
 
     Node b(v6_node_config());
     std::vector<HostEndpoint> bootstrap{ HostEndpoint("::1", da->dht_port_v6()) };
     b.add_subsystem(std::make_unique<DhtDiscovery>(v6_disc_config(bootstrap)));
-    ASSERT_TRUE(b.start());
+    ASSERT_OK(b.start());
 
     EXPECT_TRUE(wait_for([&] { return a.peer_count() >= 1 && b.peer_count() >= 1; }, 30s))
         << "discovered: a=" << a.peer_count() << " b=" << b.peer_count();

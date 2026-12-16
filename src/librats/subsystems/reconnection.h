@@ -104,7 +104,7 @@ public:
     void on_given_up(std::function<void(const PeerId&)> handler);
 
     void attach(NodeContext& ctx) override;
-    void start() override;
+    Status start() override;
     void stop() override;
 
 private:

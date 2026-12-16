@@ -120,6 +120,7 @@ _S = c_char_p          # const char*
 _E = c_int             # rats_error_t and the other enums
 _SIGNATURES = [
     ("rats_error_str", _S, [_E]),
+    ("rats_last_error_message", _S, []),
     ("rats_close_reason_str", _S, [_E]),
     # configuration and lifecycle
     ("rats_create", _N, [POINTER(RatsConfig)]),

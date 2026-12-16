@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include "test_status.h"
 #include "test_paths.h"
 
 #include "librats/node/node.h"
@@ -76,8 +77,8 @@ TEST(PubSubTest, DeliversAcrossPeers) {
         got_from = from; got_topic = topic; got_data = str(data);
     });
 
-    ASSERT_TRUE(server.node.start());
-    ASSERT_TRUE(client.node.start());
+    ASSERT_OK(server.node.start());
+    ASSERT_OK(client.node.start());
     client.node.connect("127.0.0.1", server.node.listen_port());
     ASSERT_TRUE(wait_for([&] { return server.node.peer_count() == 1 && client.node.peer_count() == 1; }));
 
@@ -109,9 +110,9 @@ TEST(PubSubTest, RespectsSubscriptions) {
     a.ps->subscribe("sports", [&](const PeerId&, const std::string&, ByteView) { got_a++; });
     b.ps->subscribe("music",  [&](const PeerId&, const std::string&, ByteView) { got_b++; });
 
-    ASSERT_TRUE(hub.node.start());
-    ASSERT_TRUE(a.node.start());
-    ASSERT_TRUE(b.node.start());
+    ASSERT_OK(hub.node.start());
+    ASSERT_OK(a.node.start());
+    ASSERT_OK(b.node.start());
     a.node.connect("127.0.0.1", hub.node.listen_port());
     b.node.connect("127.0.0.1", hub.node.listen_port());
     ASSERT_TRUE(wait_for([&] { return hub.node.peer_count() == 2; }));
@@ -145,9 +146,9 @@ TEST(PubSubTest, ForwardsAmongSubscribers) {
     hub.ps->subscribe("news", [&](const PeerId&, const std::string&, ByteView d) { if (str(d) == "hello") got_hub++; });
     b.ps->subscribe("news",   [&](const PeerId&, const std::string&, ByteView d) { if (str(d) == "hello") got_b++; });
 
-    ASSERT_TRUE(hub.node.start());
-    ASSERT_TRUE(a.node.start());
-    ASSERT_TRUE(b.node.start());
+    ASSERT_OK(hub.node.start());
+    ASSERT_OK(a.node.start());
+    ASSERT_OK(b.node.start());
     a.node.connect("127.0.0.1", hub.node.listen_port());
     b.node.connect("127.0.0.1", hub.node.listen_port());
     ASSERT_TRUE(wait_for([&] { return hub.node.peer_count() == 2; }));
@@ -174,8 +175,8 @@ TEST(PubSubTest, FormsMeshBetweenSubscribers) {
     server.ps->subscribe("chat", [](const PeerId&, const std::string&, ByteView) {});
     client.ps->subscribe("chat", [](const PeerId&, const std::string&, ByteView) {});
 
-    ASSERT_TRUE(server.node.start());
-    ASSERT_TRUE(client.node.start());
+    ASSERT_OK(server.node.start());
+    ASSERT_OK(client.node.start());
     client.node.connect("127.0.0.1", server.node.listen_port());
     ASSERT_TRUE(wait_for([&] { return server.node.peer_count() == 1 && client.node.peer_count() == 1; }));
 
@@ -208,8 +209,8 @@ TEST(PubSubTest, LazyPullDeliversWithoutMesh) {
     });
     server.ps->subscribe("feed", [](const PeerId&, const std::string&, ByteView) {});  // so it emits IHAVE
 
-    ASSERT_TRUE(server.node.start());
-    ASSERT_TRUE(client.node.start());
+    ASSERT_OK(server.node.start());
+    ASSERT_OK(client.node.start());
     client.node.connect("127.0.0.1", server.node.listen_port());
     ASSERT_TRUE(wait_for([&] { return server.ps->peers_for_topic("feed").size() == 1; }));
     // Sanity: the mesh really is empty, so eager push cannot be the delivery path.
@@ -233,8 +234,8 @@ TEST(PubSubTest, UnsubscribeStopsDelivery) {
     std::atomic<int> got{0};
     client.ps->subscribe("live", [&](const PeerId&, const std::string&, ByteView) { got++; });
 
-    ASSERT_TRUE(server.node.start());
-    ASSERT_TRUE(client.node.start());
+    ASSERT_OK(server.node.start());
+    ASSERT_OK(client.node.start());
     client.node.connect("127.0.0.1", server.node.listen_port());
     ASSERT_TRUE(wait_for([&] { return server.ps->peers_for_topic("live").size() == 1; }));
 
@@ -268,8 +269,8 @@ TEST(PubSubTest, DeliversBurstExactlyOnce) {
     });
     server.ps->subscribe("burst", [](const PeerId&, const std::string&, ByteView) {});
 
-    ASSERT_TRUE(server.node.start());
-    ASSERT_TRUE(client.node.start());
+    ASSERT_OK(server.node.start());
+    ASSERT_OK(client.node.start());
     client.node.connect("127.0.0.1", server.node.listen_port());
     ASSERT_TRUE(wait_for([&] { return server.ps->mesh_peers("burst").size() == 1; }));
 
@@ -305,8 +306,8 @@ TEST(PubSubTest, ValidatorRejectsMessages) {
         return str(d) == "bad" ? ValidationResult::Reject : ValidationResult::Accept;
     });
 
-    ASSERT_TRUE(server.node.start());
-    ASSERT_TRUE(client.node.start());
+    ASSERT_OK(server.node.start());
+    ASSERT_OK(client.node.start());
     client.node.connect("127.0.0.1", server.node.listen_port());
     ASSERT_TRUE(wait_for([&] { return server.ps->peers_for_topic("guarded").size() == 1; }));
 

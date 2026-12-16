@@ -75,11 +75,15 @@ _ERROR_MAP = {
 
 
 def check_error(error_code: int, operation: str) -> None:
-    """Raise the exception matching a non-OK ``rats_error_t``."""
+    """Raise the exception matching a non-OK ``rats_error_t``, its message saying
+    what failed and why (``rats_last_error_message()``, read at once: it is this
+    thread's, and the next failure replaces it)."""
     if error_code == ErrorCode.OK:
         return
+    from .core import last_error_message   # core imports this module
+    detail = last_error_message()
     try:
         code = ErrorCode(error_code)
     except ValueError:
-        raise RatsError(f"{operation} failed (unknown error {error_code})")
-    raise _ERROR_MAP.get(code, RatsError)(f"{operation} failed", code)
+        raise RatsError(f"{operation} failed (unknown error {error_code}): {detail}")
+    raise _ERROR_MAP.get(code, RatsError)(f"{operation} failed: {detail}", code)

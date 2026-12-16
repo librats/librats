@@ -37,7 +37,7 @@ public:
     ~PingService() override;
 
     void attach(NodeContext& ctx) override;
-    void start() override;
+    Status start() override;
     void stop() override;
 
     /// Most recent measured round-trip time to a peer, if one has been seen.

@@ -24,6 +24,7 @@
  */
 
 #include "librats/util/rats_export.h"
+#include "librats/core/result.h"
 #include "librats/peer/peer_id.h"
 
 namespace librats {
@@ -36,11 +37,14 @@ struct RATS_API RelayService {
     /// resulting peer is ordinary in every way except that its bytes take a detour
     /// (PeerInfo::transport is TransportKind::Relay).
     ///
-    /// @return whether an attempt actually started — false is routine (already
-    ///         connected, an attempt is already running, the target is in cooldown,
-    ///         or this node has no peer that could carry the circuit) and needs no
-    ///         handling by the caller.
-    virtual bool connect_via_relay(const PeerId& target) = 0;
+    /// @return success when an attempt started, else why not — routine, needing
+    ///         no handling by the caller: Errc::already_exists (connected over a
+    ///         link that answers), busy (an attempt is running, or the target is
+    ///         in cooldown), limit_exceeded (too many relayed connections),
+    ///         not_found (no peer could carry the circuit), unsupported (this node
+    ///         is not a relay client), invalid_state (not running),
+    ///         invalid_argument (`target` is this node).
+    virtual Status connect_via_relay(const PeerId& target) = 0;
 
     /// Whether `peer` said it carries circuits for others — a node to try first
     /// for anything relayed, a punch's rendezvous included.

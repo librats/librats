@@ -116,7 +116,7 @@ public:
     ~PeerExchange() override;
 
     void attach(NodeContext& ctx) override;
-    void start() override;
+    Status start() override;
     void stop() override;
 
 private:

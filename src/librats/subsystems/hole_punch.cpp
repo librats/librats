@@ -165,15 +165,16 @@ void HolePunch::attach(NodeContext& ctx) {
     });
 }
 
-void HolePunch::start() {
+Status HolePunch::start() {
     // Resolved here rather than in attach(): Relay may be attached after us, and
     // every attach() runs before any start(). Stored before running_ goes true, so
     // an escalation on a reactor thread never sees a half-initialised state.
     if (config_.relay_on_failure && services_)
         relay_.store(services_->get<RelayService>());
 
-    if (running_.exchange(true)) return;
+    if (running_.exchange(true)) return {};
     worker_ = std::thread([this] { loop(); });
+    return {};
 }
 
 void HolePunch::stop() {
@@ -189,16 +190,18 @@ void HolePunch::stop() {
 
 // ── Starting a punch ────────────────────────────────────────────────────────
 
-bool HolePunch::punch(const PeerId& target) {
-    if (!running_.load() || !network_ || !dialer_) return false;
-    if (target == network_->local_id()) return false;
+Status HolePunch::punch(const PeerId& target) {
+    if (!running_.load() || !network_ || !dialer_)
+        return Error{Errc::invalid_state, "hole punching is not running"};
+    if (target == network_->local_id())
+        return Error{Errc::invalid_argument, "cannot punch to this node itself"};
 
     // Already reachable the ordinary way. Checked before any state is created so a
     // caller can punch() freely on discovery without having to check first. A
     // RELAYED peer is deliberately not "already reachable": punching it is how the
     // circuit gets replaced by a direct link (see subsystems/relay.h).
     for (const PeerId& id : directly_connected())
-        if (id == target) return false;
+        if (id == target) return Error{Errc::already_exists, "the peer is connected directly"};
 
     if (config_.skip_when_endpoint_dependent && external_ &&
         external_->udp_mapping() == NatMapping::EndpointDependent) {
@@ -208,7 +211,7 @@ bool HolePunch::punch(const PeerId& target) {
         // advertise is the one the target's packets would arrive on. This is
         // exactly the case a relayed path exists for.
         escalate_to_relay(target);
-        return false;
+        return Error{Errc::unsupported, "this node's NAT maps per destination (symmetric)"};
     }
 
     const auto addresses = own_punch_addresses();
@@ -216,14 +219,17 @@ bool HolePunch::punch(const PeerId& target) {
         LOG_DEBUG("punch", "Not punching to " << target.short_hex()
                   << ": no external datagram endpoint to advertise yet");
         escalate_to_relay(target);
-        return false;
+        return Error{Errc::invalid_state, "no external datagram endpoint is known yet"};
     }
 
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (sessions_.count(target)) return false;          // already running
-        if (in_cooldown(target)) return false;              // recently gave up
-        if (sessions_.size() >= config_.max_sessions) return false;
+        if (sessions_.count(target))
+            return Error{Errc::busy, "a punch to the peer is already running"};
+        if (in_cooldown(target))
+            return Error{Errc::busy, "a punch to the peer failed recently; cooling down"};
+        if (sessions_.size() >= config_.max_sessions)
+            return Error{Errc::limit_exceeded, "too many punches are running"};
 
         Session session;
         session.initiator = true;
@@ -238,10 +244,10 @@ bool HolePunch::punch(const PeerId& target) {
             sessions_.erase(target);   // nobody could carry it; nothing is in flight
         }
         escalate_to_relay(target);
-        return false;
+        return Error{Errc::not_found, "no connected peer can carry the rendezvous"};
     }
     LOG_DEBUG("punch", "Punch rendezvous started with " << target.short_hex());
-    return true;
+    return {};
 }
 
 bool HolePunch::send_connect(const PeerId& target, bool opening, const PeerId* via) {
@@ -449,8 +455,10 @@ void HolePunch::fire_punch(const PeerId& target, const std::vector<Address>& add
     if (!dialer_) return;
     LOG_DEBUG("punch", "Punching to " << target.short_hex() << " at " << addresses.size()
               << " endpoint(s)");
-    for (const Address& addr : addresses)
-        dialer_->dial_direct(addr, TransportKind::Udp, config_.profile);
+    for (const Address& addr : addresses) {
+        if (Status dialed = dialer_->dial_direct(addr, TransportKind::Udp, config_.profile); !dialed)
+            LOG_DEBUG("punch", "Not punching to " << addr.to_string() << ": " << dialed.error().message());
+    }
     punches_started_.fetch_add(1, std::memory_order_relaxed);
 }
 

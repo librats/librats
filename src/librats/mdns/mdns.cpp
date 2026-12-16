@@ -47,31 +47,26 @@ MdnsClient::~MdnsClient() {
     stop();
 }
 
-bool MdnsClient::start() {
+Status MdnsClient::start() {
     if (running_.load()) {
         LOG_MDNS_WARN("mDNS client is already running");
-        return true;
+        return {};
     }
     
     LOG_MDNS_INFO("Starting mDNS client");
     
     // Initialize socket library (safe to call multiple times)
-    if (!init_socket_library()) {
-        LOG_MDNS_ERROR("Failed to initialize socket library");
-        return false;
-    }
+    if (!init_socket_library())
+        return last_socket_error().with_context("mDNS: initializing the socket library");
     
     // Create and configure multicast socket
-    if (!create_multicast_socket()) {
-        LOG_MDNS_ERROR("Failed to create multicast socket");
-        return false;
-    }
+    if (Status created = create_multicast_socket(); !created)
+        return std::move(created).error().with_context("mDNS");
     
     // Join multicast group
-    if (!join_multicast_group()) {
-        LOG_MDNS_ERROR("Failed to join multicast group");
+    if (Status joined = join_multicast_group(); !joined) {
         close_multicast_socket();
-        return false;
+        return std::move(joined).error().with_context("mDNS");
     }
     
     running_.store(true);
@@ -80,7 +75,7 @@ bool MdnsClient::start() {
     receiver_thread_ = std::thread(&MdnsClient::receiver_loop, this);
     
     LOG_MDNS_INFO("mDNS client started successfully");
-    return true;
+    return {};
 }
 
 void MdnsClient::stop() {
@@ -294,16 +289,10 @@ void MdnsClient::set_service_type(const std::string& service_type) {
     LOG_MDNS_INFO("Service type set to: " << service_type_);
 }
 
-bool MdnsClient::create_multicast_socket() {
+Status MdnsClient::create_multicast_socket() {
     multicast_socket_ = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (!librats::is_valid_socket(multicast_socket_)) {
-#ifdef _WIN32
-        LOG_MDNS_ERROR("Failed to create UDP socket (error: " << WSAGetLastError() << ")");
-#else
-        LOG_MDNS_ERROR("Failed to create UDP socket (error: " << strerror(errno) << ")");
-#endif
-        return false;
-    }
+    if (!librats::is_valid_socket(multicast_socket_))
+        return last_socket_error().with_context("creating the multicast socket");
     
     // Set socket options for multicast
     int reuse = 1;
@@ -326,24 +315,19 @@ bool MdnsClient::create_multicast_socket() {
     bind_addr.sin_port = htons(MDNS_PORT);
     
     if (bind(multicast_socket_, reinterpret_cast<sockaddr*>(&bind_addr), sizeof(bind_addr)) < 0) {
-#ifdef _WIN32
-        LOG_MDNS_ERROR("Failed to bind to mDNS port " << MDNS_PORT << " (error: " << WSAGetLastError() << ")");
-#else
-        LOG_MDNS_ERROR("Failed to bind to mDNS port " << MDNS_PORT << " (error: " << strerror(errno) << ")");
-#endif
+        Error error = last_socket_error();  // before close_socket() can overwrite it
         close_socket(multicast_socket_);
         multicast_socket_ = RATS_INVALID_SOCKET;
-        return false;
+        return std::move(error).with_context("binding UDP port {}", MDNS_PORT);
     }
     
     LOG_MDNS_DEBUG("Created and bound multicast socket to port " << MDNS_PORT);
-    return true;
+    return {};
 }
 
-bool MdnsClient::join_multicast_group() {
-    if (!is_valid_socket(multicast_socket_)) {
-        return false;
-    }
+Status MdnsClient::join_multicast_group() {
+    if (!is_valid_socket(multicast_socket_))
+        return Error{Errc::invalid_state, "no multicast socket to join the group on"};
     
     // Get local interface address for multicast binding
     in_addr local_interface{};
@@ -359,14 +343,8 @@ bool MdnsClient::join_multicast_group() {
     mreq.imr_interface = local_interface;
     
     if (setsockopt(multicast_socket_, IPPROTO_IP, IP_ADD_MEMBERSHIP, 
-                   reinterpret_cast<const char*>(&mreq), sizeof(mreq)) < 0) {
-#ifdef _WIN32
-        LOG_MDNS_ERROR("Failed to join IPv4 multicast group (error: " << WSAGetLastError() << ")");
-#else
-        LOG_MDNS_ERROR("Failed to join IPv4 multicast group (error: " << strerror(errno) << ")");
-#endif
-        return false;
-    }
+                   reinterpret_cast<const char*>(&mreq), sizeof(mreq)) < 0)
+        return last_socket_error().with_context("joining multicast group {}", MDNS_MULTICAST_IPv4);
     
     // Set outgoing multicast interface (critical for Windows!)
     if (setsockopt(multicast_socket_, IPPROTO_IP, IP_MULTICAST_IF,
@@ -396,7 +374,7 @@ bool MdnsClient::join_multicast_group() {
     }
     
     LOG_MDNS_INFO("Joined IPv4 multicast group: " << MDNS_MULTICAST_IPv4 << " on interface " << local_ip_address_);
-    return true;
+    return {};
 }
 
 bool MdnsClient::leave_multicast_group() {

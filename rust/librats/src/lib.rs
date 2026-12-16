@@ -48,7 +48,7 @@ use std::ffi::CStr;
 use std::path::Path;
 
 pub use config::Config;
-pub use error::{Error, Result};
+pub use error::{last_error_message, Error, Result};
 pub use node::Node;
 pub use peer_id::{ParsePeerIdError, PeerId};
 pub use types::*;

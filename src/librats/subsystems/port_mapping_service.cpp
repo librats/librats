@@ -26,20 +26,20 @@ void PortMappingService::attach(NodeContext& ctx) {
         if (!config_.enabled) return;
         LOG_INFO("portmap", "Network changed — renewing port mappings");
         stop();
-        if (network_) start();
+        if (network_) static_cast<void>(start());  // never fails: a mapping fails later, in handle_result
     });
 }
 
-void PortMappingService::start() {
+Status PortMappingService::start() {
     if (!config_.enabled) {
         LOG_DEBUG("portmap", "Automatic port forwarding disabled by config");
-        return;
+        return {};
     }
 
     const uint16_t port = network_ ? network_->listen_port() : 0;
     if (port == 0) {
         LOG_WARN("portmap", "Skipping port mapping: node has no listen port");
-        return;
+        return {};
     }
 
     // One port, mapped under each protocol actually listening on it. Asking for a
@@ -52,7 +52,7 @@ void PortMappingService::start() {
     if (transports & PeerTransportUdp) protocols.push_back(PortMapProtocol::UDP);
     if (protocols.empty()) {
         LOG_WARN("portmap", "Skipping port mapping: node reports no running transport");
-        return;
+        return {};
     }
 
     auto callback = [this](const PortMapResult& r) { handle_result(r); };
@@ -83,7 +83,7 @@ void PortMappingService::start() {
 
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (upnp_ || natpmp_) return;  // already started
+        if (upnp_ || natpmp_) return {};  // already started
         upnp_   = std::move(upnp);
         natpmp_ = std::move(natpmp);
         // Start the workers under the lock so a result callback (which takes the
@@ -100,6 +100,7 @@ void PortMappingService::start() {
     LOG_INFO("portmap", "Started automatic port forwarding for " << proto_list << " port " << port
              << " (upnp=" << config_.enable_upnp << " natpmp=" << config_.enable_natpmp
              << " lease=" << config_.lease_duration_seconds << "s)");
+    return {};
 }
 
 void PortMappingService::stop() {

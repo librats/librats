@@ -333,14 +333,15 @@ int main(int argc, char** argv) {
     sub.files->on_offer([&](const FileTransfer::Offer& offer) {
         std::cout << "[file] offer from " << offer.from.short_hex() << ": " << offer.name
                   << " (" << offer.size << " bytes) — accepting into ./downloads\n";
-        sub.files->accept(offer.from, offer.id, "./downloads/" + offer.name);
+        if (Status accepted = sub.files->accept(offer.from, offer.id, "./downloads/" + offer.name); !accepted)
+            std::cout << "[file] could not accept: " << accepted.error().message() << "\n";
     });
     sub.files->on_complete([](const librats::PeerId& from, uint64_t id, bool ok, const std::string& path) {
         std::cout << "[file] transfer " << id << " with " << from.short_hex() << (ok ? " complete: " : " FAILED: ") << path << "\n";
     });
 
-    if (!node.start()) {
-        std::cerr << "failed to start node\n";
+    if (Status started = node.start(); !started) {
+        std::cerr << "failed to start node: " << started.error().message() << "\n";
         return 1;
     }
     std::cout << "node " << node.local_id().short_hex() << " listening on port " << node.listen_port()
@@ -407,8 +408,9 @@ int main(int argc, char** argv) {
         else if (cmd == "/file" && args.size() >= 3) {
             PeerId to;
             if (!peer_at(node, std::stoul(args[1]), to)) { std::cout << "no such peer index\n"; continue; }
-            const uint64_t id = sub.files->send_file(to, args[2]);
-            std::cout << (id ? "sending file, transfer id " + std::to_string(id) : std::string("send failed")) << "\n";
+            const Result<uint64_t> id = sub.files->send_file(to, args[2]);
+            if (id) std::cout << "sending file, transfer id " << *id << "\n";
+            else    std::cout << "send failed: " << id.error().message() << "\n";
         }
         else if (cmd == "/reconnect" && args.size() >= 3) {
             if (!sub.reconnect) { std::cout << "reconnect not enabled (--no-reconnect)\n"; continue; }
@@ -490,8 +492,10 @@ int main(int argc, char** argv) {
 #endif
 #ifdef RATS_STORAGE
         else if (cmd == "/put" && args.size() >= 3) {
-            sub.storage->put(args[1], args[2]);
-            std::cout << "stored " << args[1] << "\n";
+            if (Status stored = sub.storage->put(args[1], args[2]); stored)
+                std::cout << "stored " << args[1] << "\n";
+            else
+                std::cout << "not stored: " << stored.error().message() << "\n";
         }
         else if (cmd == "/get" && args.size() >= 2) {
             auto v = sub.storage->get_string(args[1]);

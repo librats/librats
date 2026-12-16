@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include "test_status.h"
 #include "test_paths.h"
 
 #include "librats/node/node.h"
@@ -55,8 +56,8 @@ struct Pair {
         cli = c.get();
         server.add_subsystem(std::move(s));
         client.add_subsystem(std::move(c));
-        ASSERT_TRUE(server.start());
-        ASSERT_TRUE(client.start());
+        ASSERT_OK(server.start());
+        ASSERT_OK(client.start());
         client.connect("127.0.0.1", server.listen_port());
         ASSERT_TRUE(wait_for([&] { return client.peer_count() == 1 && server.peer_count() == 1; }));
     }
@@ -110,9 +111,9 @@ TEST(MessageJsonTest, BroadcastReachesAllPeers) {
     amx->on("news", [&](const PeerId&, const json& d) { if (d.value("v", 0) == 1) got_a++; });
     bmx->on("news", [&](const PeerId&, const json& d) { if (d.value("v", 0) == 1) got_b++; });
 
-    ASSERT_TRUE(hub.start());
-    ASSERT_TRUE(a.start());
-    ASSERT_TRUE(b.start());
+    ASSERT_OK(hub.start());
+    ASSERT_OK(a.start());
+    ASSERT_OK(b.start());
     a.connect("127.0.0.1", hub.listen_port());
     b.connect("127.0.0.1", hub.listen_port());
     ASSERT_TRUE(wait_for([&] { return hub.peer_count() == 2; }));
@@ -178,7 +179,7 @@ TEST(MessageJsonTest, SendCallbackPeerNotConnected) {
     auto mx = std::make_unique<MessageJson>();
     MessageJson* m = mx.get();
     node.add_subsystem(std::move(mx));
-    ASSERT_TRUE(node.start());
+    ASSERT_OK(node.start());
 
     bool ok = true;
     std::string err;
@@ -224,7 +225,7 @@ TEST(MessageJsonTest, BroadcastNoPeersCallback) {
     auto mx = std::make_unique<MessageJson>();
     MessageJson* m = mx.get();
     node.add_subsystem(std::move(mx));
-    ASSERT_TRUE(node.start());
+    ASSERT_OK(node.start());
 
     bool ok = true;
     m->send("x", json::object(), [&](bool success, const std::string&) { ok = success; });

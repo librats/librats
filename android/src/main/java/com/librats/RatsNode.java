@@ -266,7 +266,7 @@ public class RatsNode implements AutoCloseable {
     public RatsNode(Config config) {
         nativePtr = nativeCreate(config != null ? config : new Config());
         if (nativePtr == 0) {
-            throw new RatsException("Could not create the node: the config is invalid");
+            throw new RatsException(ErrorCode.INVALID_ARG, "Creating the node", nativeLastErrorMessage());
         }
         localId = nativeLocalId(nativePtr);
         protocol = nativeProtocol(nativePtr);
@@ -829,7 +829,11 @@ public class RatsNode implements AutoCloseable {
     }
 
     private static void check(int code, String operation) {
-        if (code != 0) throw new RatsException(ErrorCode.fromCode(code), operation);
+        // The detail is the calling thread's last failure, so it is read here, at
+        // once, on the thread that made the call.
+        if (code != 0) {
+            throw new RatsException(ErrorCode.fromCode(code), operation, nativeLastErrorMessage());
+        }
     }
 
     private static void requireLifetime(int lifetimeMs) {
@@ -843,6 +847,7 @@ public class RatsNode implements AutoCloseable {
 
     // ===================== native =====================
 
+    private static native String nativeLastErrorMessage();
     private static native long nativeCreate(Config config);
     private static native void nativeDestroy(long ptr);
     private static native int nativeStart(long ptr);

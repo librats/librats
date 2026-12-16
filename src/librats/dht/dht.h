@@ -17,6 +17,7 @@
 #include "librats/util/rats_export.h"
 #include "librats/core/address.h"
 #include "librats/core/host_endpoint.h"
+#include "librats/core/result.h"
 #include "librats/core/socket.h"   // AddressFamily
 #include "librats/dht/krpc.h"      // KrpcProtocol/KrpcMessage (wire format, used by tests)
 
@@ -57,7 +58,9 @@ public:
     DhtClient(const DhtClient&) = delete;
     DhtClient& operator=(const DhtClient&) = delete;
 
-    bool start();
+    /// Open the UDP socket (the configured port, else an ephemeral one) and start
+    /// the loop thread. Running already is success. @return the socket error.
+    [[nodiscard]] Status start();
     void stop();
     void shutdown_immediate();
     bool is_running() const;

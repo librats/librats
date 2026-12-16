@@ -44,8 +44,8 @@ int main(int argc, char** argv) {
         std::cout << from.short_hex() << ": " << data.value("text", "") << "\n";
     });
 
-    if (!node.start()) {
-        std::cerr << "failed to start node\n";
+    if (Status started = node.start(); !started) {
+        std::cerr << "failed to start node: " << started.error().message() << "\n";
         return 1;
     }
     std::cout << "node " << node.local_id().short_hex()

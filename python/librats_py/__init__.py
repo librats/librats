@@ -18,6 +18,7 @@ its ``enable_*()`` before :meth:`RatsNode.start`.
 from .core import (
     RatsNode, set_log_level, set_log_file, version, version_info, git_describe, abi,
     error_str,
+    last_error_message,
 )
 from .enums import (
     RatsError as ErrorCode, Security, Transport, TransportMask, Congestion, Direction,
@@ -38,6 +39,7 @@ __all__ = [
     "RatsNode",
     "set_log_level", "set_log_file", "version", "version_info", "git_describe", "abi",
     "error_str",
+    "last_error_message",
     "ErrorCode", "Security", "Transport", "TransportMask", "Congestion", "Direction",
     "CloseReason", "NatMapping", "LogLevel", "FileTransferStatus", "BtEncryption",
     "PeerInfo", "PathStats", "FileProgress", "VersionInfo",

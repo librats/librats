@@ -46,6 +46,7 @@
  * any transport that arrives from outside the reactor pool.
  */
 
+#include "librats/core/result.h"
 #include "librats/core/types.h"
 #include "librats/peer/peer_id.h"
 #include "librats/peer/peer_table.h"   // PeerRoute
@@ -73,12 +74,12 @@ public:
     ///                  (the opener would not have sent it otherwise); an outbound
     ///                  one is not until its acceptance arrives, and until then the
     ///                  connection waits in Connecting for a PollOut.
-    /// @return the new connection's route, or nullopt when the carrier is no longer
-    ///         a peer, or when an inbound circuit would push this node past its peer
-    ///         limit. Nothing is started in that case and `link` is released.
-    virtual std::optional<PeerRoute> adopt_circuit(const PeerId& carrier,
-                                                   std::unique_ptr<Link> link,
-                                                   ConnRole role, bool connected) = 0;
+    /// @return the new connection's route; Errc::not_connected when the carrier is
+    ///         no longer a peer, limit_exceeded when an inbound circuit would push
+    ///         this node past its peer limit. Nothing is started in that case and
+    ///         `link` is released.
+    virtual Result<PeerRoute> adopt_circuit(const PeerId& carrier, std::unique_ptr<Link> link,
+                                            ConnRole role, bool connected) = 0;
 
     /// Deliver poll-equivalent events (PollIn / PollOut / PollErr, see
     /// core/io_poller.h) to a circuit connection — the events a socket-backed link
@@ -93,25 +94,25 @@ public:
     // — circuits whose relay forwards datagrams —
     //
     // `cid` is the dialer's (even) half of the connection id pair the relay chose.
-    // Each returns nullopt / false when the carrier is not a peer reached over UDP
-    // — the circuit is then ended — and otherwise reports failures that only the
-    // reactor can see by ending the circuit too.
+    // Each fails with Errc::not_connected when the carrier is not a peer reached
+    // over UDP — the circuit is then ended — and otherwise reports failures that
+    // only the reactor can see by ending the circuit too.
 
     /// Dial the far end through `carrier`, the relay. The connection is Outbound.
-    virtual std::optional<PeerRoute> dial_relayed(const PeerId& carrier, uint64_t cid,
-                                                  ForwardedCircuit circuit) = 0;
+    virtual Result<PeerRoute> dial_relayed(const PeerId& carrier, uint64_t cid,
+                                           ForwardedCircuit circuit) = 0;
 
     /// Accept the dial that will come through `carrier`, the relay, as an Inbound
-    /// connection — under the same admission gate as adopt_circuit.
-    virtual std::optional<PeerRoute> expect_relayed(const PeerId& carrier, uint64_t cid,
-                                                    ForwardedCircuit circuit) = 0;
+    /// connection — under the same admission gate as adopt_circuit (limit_exceeded).
+    virtual Result<PeerRoute> expect_relayed(const PeerId& carrier, uint64_t cid,
+                                             ForwardedCircuit circuit) = 0;
 
     /// As the relay: forward the packets of `cid` between `dialer` and
     /// `responder`, counting their bytes into `bytes`, at most `rate` bytes a
     /// second each way with bursts of `burst` (0: no rate; how it is held is
-    /// UdpMux's, "Relayed connections"). False when the two are not both
-    /// datagram peers on one socket — the circuit must then be a byte stream.
-    virtual bool forward_datagrams(const PeerId& dialer, const PeerId& responder, uint64_t cid,
+    /// UdpMux's, "Relayed connections"). Errc::unsupported when the two are not
+    /// both datagram peers on one socket — the circuit must then be a byte stream.
+    virtual Status forward_datagrams(const PeerId& dialer, const PeerId& responder, uint64_t cid,
                                    std::shared_ptr<std::atomic<uint64_t>> bytes, uint64_t rate,
                                    uint64_t burst) = 0;
     virtual void stop_forwarding(uint64_t cid) = 0;

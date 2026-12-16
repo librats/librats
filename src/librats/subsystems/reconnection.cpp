@@ -103,8 +103,8 @@ void ReconnectionService::attach(NodeContext& ctx) {
         ctx.events.on<NetworkChanged>([this](const NetworkChanged&) { on_network_changed(); });
 }
 
-void ReconnectionService::start() {
-    if (running_.exchange(true)) return;
+Status ReconnectionService::start() {
+    if (running_.exchange(true)) return {};
 
     // Seed the active set with the most promising peers from the book — the
     // working set is "best N recent", the rest of the book stays a passive
@@ -120,6 +120,7 @@ void ReconnectionService::start() {
         }
     }
     thread_ = std::thread(&ReconnectionService::loop, this);
+    return {};
 }
 
 void ReconnectionService::stop() {

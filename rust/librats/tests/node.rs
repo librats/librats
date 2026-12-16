@@ -285,6 +285,12 @@ fn misuse_is_an_error() {
         Err(e) => assert_eq!(e, Error::Bind),
     }
 
+    // What a failure was is the Error; what exactly failed, last_error_message().
+    let nowhere = Node::new(&Config { bind_address: Some("192.0.2.1".parse().unwrap()), ..config() })
+        .unwrap();
+    assert_eq!(nowhere.start(), Err(Error::Bind));
+    assert!(librats::last_error_message().contains("192.0.2.1"), "{}", librats::last_error_message());
+
     // A stopped node starts again on a port of its own.
     node.stop().unwrap();
     assert!(!node.is_running());

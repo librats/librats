@@ -62,7 +62,8 @@ public final class RatsNode: @unchecked Sendable {
         }
         let created: rats_t? = configuration.withCConfig { rats_create($0) }
         guard let created else {
-            throw RatsError(.invalidArgument, operation: "init: impossible configuration")
+            throw RatsError(.invalidArgument, operation: "init",
+                            message: String(cString: rats_last_error_message()))
         }
         handle = created
         self.callbackQueue = callbackQueue

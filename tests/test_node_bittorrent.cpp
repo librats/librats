@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include "test_status.h"
 #include "test_paths.h"
 
 #include "librats/node/node.h"
@@ -59,7 +60,7 @@ TEST(NodeBittorrentTest, LifecycleFollowsNode) {
     EXPECT_FALSE(bt->is_running());
     EXPECT_EQ(bt->client(), nullptr);
 
-    ASSERT_TRUE(node.start());
+    ASSERT_OK(node.start());
     EXPECT_TRUE(bt->is_running());
     ASSERT_NE(bt->client(), nullptr);
 
@@ -73,7 +74,7 @@ TEST(NodeBittorrentTest, FallsBackToOwnDhtWhenNoneShared) {
     Node node(bare_node_config());
     auto* bt = node.add_subsystem(std::make_unique<Bittorrent>(offline_bt_config()));
 
-    ASSERT_TRUE(node.start());
+    ASSERT_OK(node.start());
     EXPECT_FALSE(bt->using_node_dht());
     EXPECT_NE(bt->client()->get_dht_client(), nullptr);  // its own DHT
     node.stop();
@@ -85,7 +86,7 @@ TEST(NodeBittorrentTest, SharesNodeDht) {
     auto* dht = node.add_subsystem(std::make_unique<DhtDiscovery>(offline_dht_config()));
     auto* bt  = node.add_subsystem(std::make_unique<Bittorrent>(offline_bt_config()));
 
-    ASSERT_TRUE(node.start());
+    ASSERT_OK(node.start());
 
     if (!dht->is_running() || dht->dht_client() == nullptr) {
         node.stop();
@@ -103,7 +104,7 @@ TEST(NodeBittorrentTest, AddMagnetThroughClient) {
     Node node(bare_node_config());
     auto* bt = node.add_subsystem(std::make_unique<Bittorrent>(offline_bt_config()));
 
-    ASSERT_TRUE(node.start());
+    ASSERT_OK(node.start());
     auto torrent = bt->client()->add_magnet(kMagnet, "./test_node_bt_dl", /*skip_dht_search=*/true);
     EXPECT_NE(torrent, nullptr);
     EXPECT_EQ(bt->client()->num_torrents(), 1u);
@@ -118,7 +119,7 @@ TEST(NodeBittorrentTest, SpiderModeWrappers) {
     // Before start there is no DHT, so spider state is inert (and must not crash).
     EXPECT_FALSE(bt->is_spider_mode());
 
-    ASSERT_TRUE(node.start());
+    ASSERT_OK(node.start());
     ASSERT_NE(bt->client()->get_dht_client(), nullptr);
 
     EXPECT_FALSE(bt->is_spider_mode());

@@ -29,10 +29,69 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <exception>
 #include <string>
+#include <string_view>
 #include <vector>
 
 using namespace librats;
+
+namespace {
+
+// ─── Errors ──────────────────────────────────────────────────────────────────
+//
+// Every failing call leaves its text here for rats_last_error_message(). Per
+// thread, so concurrent callers never read each other's; kept until the next
+// failure on the thread, as errno is.
+thread_local std::string t_last_error;
+
+/// The text of a failure the C layer itself detects, which has nothing more
+/// specific to say than its code.
+const char* describe(rats_error_t code) {
+    switch (code) {
+        case RATS_OK:                  return "";
+        case RATS_ERR_INVALID_ARG:     return "an argument is NULL or malformed";
+        case RATS_ERR_NOT_STARTED:     return "the node is not started";
+        case RATS_ERR_ALREADY_STARTED: return "only allowed before rats_start()";
+        case RATS_ERR_NOT_ENABLED:     return "the subsystem was not enabled with its rats_enable_*()";
+        case RATS_ERR_NO_SUCH_PEER:    return "the peer is not connected";
+        case RATS_ERR_NOT_FOUND:       return "no such object";
+        case RATS_ERR_DECLINED:        return "declined: nothing to do or nothing to try with";
+        case RATS_ERR_BIND:            return "the node could not open its sockets";
+        case RATS_ERR_INTERNAL:        return "internal error";
+    }
+    return "unknown error";
+}
+
+rats_error_t fail(rats_error_t code, std::string_view message) {
+    t_last_error.assign(message);
+    return code;
+}
+
+rats_error_t fail(rats_error_t code) { return fail(code, describe(code)); }
+
+/// A failure the C++ API reported: its own text, and the code its category maps
+/// to — `otherwise` for a category the C ABI has no code of its own for.
+rats_error_t fail(const Error& error, rats_error_t otherwise) {
+    rats_error_t code = otherwise;
+    switch (error.code()) {
+        case Errc::invalid_argument:
+        case Errc::out_of_range:
+        case Errc::parse_error:      code = RATS_ERR_INVALID_ARG; break;
+        case Errc::not_found:        code = RATS_ERR_NOT_FOUND;   break;
+        default:                     break;
+    }
+    return fail(code, error.message());
+}
+
+/// A punch or relay that does not start is routine — RATS_ERR_DECLINED, whatever
+/// the reason (no peer to carry it included); only a bad argument is the caller's.
+rats_error_t declined(const Error& error) {
+    return fail(error == Errc::invalid_argument ? RATS_ERR_INVALID_ARG : RATS_ERR_DECLINED,
+                error.message());
+}
+
+} // namespace
 
 // The handle behind rats_t: the Node, plus non-owning pointers to the subsystems
 // the C caller enabled (the Node owns those). A non-null pointer is also how an
@@ -126,14 +185,14 @@ rats_close_reason_t to_c(CloseReason r) {
     return RATS_CLOSE_PEER_RESET;
 }
 
-rats_file_status_t to_c(FileTransfer::Status s) {
+rats_file_status_t to_c(FileTransfer::State s) {
     switch (s) {
-        case FileTransfer::Status::Pending:   return RATS_FILE_PENDING;
-        case FileTransfer::Status::Active:    return RATS_FILE_ACTIVE;
-        case FileTransfer::Status::Paused:    return RATS_FILE_PAUSED;
-        case FileTransfer::Status::Completed: return RATS_FILE_COMPLETED;
-        case FileTransfer::Status::Failed:    return RATS_FILE_FAILED;
-        case FileTransfer::Status::Cancelled: return RATS_FILE_CANCELLED;
+        case FileTransfer::State::Pending:   return RATS_FILE_PENDING;
+        case FileTransfer::State::Active:    return RATS_FILE_ACTIVE;
+        case FileTransfer::State::Paused:    return RATS_FILE_PAUSED;
+        case FileTransfer::State::Completed: return RATS_FILE_COMPLETED;
+        case FileTransfer::State::Failed:    return RATS_FILE_FAILED;
+        case FileTransfer::State::Cancelled: return RATS_FILE_CANCELLED;
     }
     return RATS_FILE_FAILED;
 }
@@ -186,10 +245,10 @@ struct CallbackScope {
 };
 thread_local CallbackScope* CallbackScope::innermost = nullptr;
 
-// Translate the zero-means-default C config into a NodeConfig. nullopt for a
+// Translate the zero-means-default C config into a NodeConfig. An error for a
 // config no node can run with, which rats_create() reports as NULL rather than
 // leaving the caller to find out from a node that never connects.
-std::optional<NodeConfig> to_node_config(const rats_config_t& c) {
+Result<NodeConfig> to_node_config(const rats_config_t& c) {
     NodeConfig config;
 
     if (c.protocol && *c.protocol) config.protocol = c.protocol;
@@ -197,7 +256,7 @@ std::optional<NodeConfig> to_node_config(const rats_config_t& c) {
     switch (c.security) {
         case RATS_SECURITY_NOISE:     config.security = NodeConfig::Security::Noise;     break;
         case RATS_SECURITY_PLAINTEXT: config.security = NodeConfig::Security::Plaintext; break;
-        default: return std::nullopt;
+        default: return Error{Errc::invalid_argument, "security is not a rats_security_t"};
     }
 
     config.listen_port   = c.listen_port;
@@ -207,19 +266,22 @@ std::optional<NodeConfig> to_node_config(const rats_config_t& c) {
 
     const uint32_t all = RATS_TRANSPORT_MASK_TCP | RATS_TRANSPORT_MASK_UDP;
     const uint32_t transports = c.transports == 0 ? all : c.transports;
-    if ((transports & ~all) != 0) return std::nullopt;
+    if ((transports & ~all) != 0)
+        return Error{Errc::invalid_argument, "transports has bits beyond RATS_TRANSPORT_MASK_*"};
     config.enable_tcp = (transports & RATS_TRANSPORT_MASK_TCP) != 0;
     config.enable_udp = (transports & RATS_TRANSPORT_MASK_UDP) != 0;
     switch (c.preferred_transport) {
         case RATS_TRANSPORT_UDP: config.preferred_transport = TransportKind::Udp; break;
         case RATS_TRANSPORT_TCP: config.preferred_transport = TransportKind::Tcp; break;
-        default: return std::nullopt;   // a relay is never dialed
+        default:   // a relay is never dialed
+            return Error{Errc::invalid_argument, "preferred_transport is neither UDP nor TCP"};
     }
     if ((config.preferred_transport == TransportKind::Udp && !config.enable_udp) ||
         (config.preferred_transport == TransportKind::Tcp && !config.enable_tcp)) {
         // Only the default may follow the transports; asking for one that is off
         // is a contradiction, not a preference.
-        if (c.preferred_transport != RATS_TRANSPORT_UDP) return std::nullopt;
+        if (c.preferred_transport != RATS_TRANSPORT_UDP)
+            return Error{Errc::invalid_argument, "preferred_transport names a transport that is off"};
         config.preferred_transport = TransportKind::Tcp;
     }
     if (c.transport_fallback_ms == RATS_FALLBACK_NEVER) config.transport_fallback_ms = 0;
@@ -231,7 +293,7 @@ std::optional<NodeConfig> to_node_config(const rats_config_t& c) {
     switch (c.congestion_control) {
         case RATS_CONGESTION_BBR:  config.congestion_control = CongestionAlgorithm::Bbr;  break;
         case RATS_CONGESTION_RENO: config.congestion_control = CongestionAlgorithm::Reno; break;
-        default: return std::nullopt;
+        default: return Error{Errc::invalid_argument, "congestion_control is not a rats_congestion_t"};
     }
     config.udp_receive_window = c.udp_receive_window;
     config.udp_receive_budget = c.udp_receive_budget;
@@ -246,7 +308,7 @@ std::optional<NodeConfig> to_node_config(const rats_config_t& c) {
 // The gate every rats_enable_* goes through: before start, and once.
 template <class T, class Make>
 rats_error_t enable(rats_t h, T*& slot, Make make) {
-    if (h->started) return RATS_ERR_ALREADY_STARTED;
+    if (h->started) return fail(RATS_ERR_ALREADY_STARTED);
     if (!slot) slot = h->node->add_subsystem(make());
     return RATS_OK;
 }
@@ -256,6 +318,8 @@ rats_error_t enable(rats_t h, T*& slot, Make make) {
 // Every function below was declared extern "C" by rats.h, which is what gives it
 // C linkage; the definitions need no block of their own (and the helpers between
 // them are templates, which a C-linkage block may not hold).
+
+const char* rats_last_error_message(void) { return t_last_error.c_str(); }
 
 const char* rats_error_str(rats_error_t err) {
     switch (err) {
@@ -296,15 +360,22 @@ const char* rats_close_reason_str(rats_close_reason_t reason) {
 rats_t rats_create(const rats_config_t* config) {
     const rats_config_t defaults{};
     auto node_config = to_node_config(config ? *config : defaults);
-    if (!node_config) return nullptr;
+    if (!node_config) {
+        fail(RATS_ERR_INVALID_ARG, node_config.error().message());
+        return nullptr;
+    }
     try {
         auto h = std::make_unique<rats_node>();
         h->data_dir = node_config->data_dir;
         h->node     = std::make_unique<Node>(std::move(*node_config));
         h->local_id = h->node->local_id().to_hex();
         return h.release();
+    } catch (const std::exception& e) {   // nothing may unwind across the C ABI
+        fail(RATS_ERR_INTERNAL, e.what());
+        return nullptr;
     } catch (...) {
-        return nullptr;   // nothing may unwind across the C ABI
+        fail(RATS_ERR_INTERNAL);
+        return nullptr;
     }
 }
 
@@ -318,8 +389,8 @@ void rats_destroy(rats_t node) {
 }
 
 rats_error_t rats_start(rats_t node) {
-    if (node->started) return RATS_ERR_ALREADY_STARTED;
-    if (!node->node->start()) return RATS_ERR_BIND;
+    if (node->started) return fail(RATS_ERR_ALREADY_STARTED);
+    if (Status started = node->node->start(); !started) return fail(started.error(), RATS_ERR_BIND);
     node->started = true;
     return RATS_OK;
 }
@@ -360,17 +431,17 @@ char** rats_observed_addresses(rats_t node, size_t* count) {
 /* ─── Peers ───────────────────────────────────────────────────────────────── */
 
 rats_error_t rats_connect(rats_t node, const char* host, uint16_t port) {
-    if (!host || !*host) return RATS_ERR_INVALID_ARG;
-    if (!node->started) return RATS_ERR_NOT_STARTED;
+    if (!host || !*host) return fail(RATS_ERR_INVALID_ARG);
+    if (!node->started) return fail(RATS_ERR_NOT_STARTED);
     node->node->connect(std::string(host), port);
     return RATS_OK;
 }
 
 rats_error_t rats_disconnect(rats_t node, const char* peer_id) {
     auto id = parse_peer(peer_id);
-    if (!id) return RATS_ERR_INVALID_ARG;
+    if (!id) return fail(RATS_ERR_INVALID_ARG);
     auto peer = node->node->peer(*id);
-    if (!peer) return RATS_ERR_NO_SUCH_PEER;
+    if (!peer) return fail(RATS_ERR_NO_SUCH_PEER);
     peer->disconnect();
     return RATS_OK;
 }
@@ -385,7 +456,7 @@ char** rats_peer_ids(rats_t node, size_t* count) {
 
 rats_error_t rats_peer_info(rats_t node, const char* peer_id, rats_peer_info_t* out) {
     auto id = parse_peer(peer_id);
-    if (!id || !out) return RATS_ERR_INVALID_ARG;
+    if (!id || !out) return fail(RATS_ERR_INVALID_ARG);
     for (const PeerInfo& info : node->node->peers()) {
         if (info.id != *id) continue;
         std::memset(out, 0, sizeof(*out));
@@ -399,7 +470,7 @@ rats_error_t rats_peer_info(rats_t node, const char* peer_id, rats_peer_info_t* 
         }
         return RATS_OK;
     }
-    return RATS_ERR_NO_SUCH_PEER;
+    return fail(RATS_ERR_NO_SUCH_PEER);
 }
 
 void   rats_set_max_peers(rats_t node, size_t max_peers) { node->node->set_max_peers(max_peers); }
@@ -412,17 +483,17 @@ static_assert(RATS_LIVE_MAX_PAYLOAD == SendOptions::kMaxLivePayload, "the C limi
 rats_error_t rats_send(rats_t node, const char* peer_id, const char* channel,
                        const void* data, size_t len, uint32_t lifetime_ms) {
     auto id = parse_peer(peer_id);
-    if (!id || !channel || (!data && len)) return RATS_ERR_INVALID_ARG;
-    if (lifetime_ms > 0 && len > RATS_LIVE_MAX_PAYLOAD) return RATS_ERR_INVALID_ARG;
-    if (!node->node->peer(*id)) return RATS_ERR_NO_SUCH_PEER;
+    if (!id || !channel || (!data && len)) return fail(RATS_ERR_INVALID_ARG);
+    if (lifetime_ms > 0 && len > RATS_LIVE_MAX_PAYLOAD) return fail(RATS_ERR_INVALID_ARG);
+    if (!node->node->peer(*id)) return fail(RATS_ERR_NO_SUCH_PEER);
     node->node->send(*id, channel, bytes(data, len), send_options(lifetime_ms));
     return RATS_OK;
 }
 
 rats_error_t rats_broadcast(rats_t node, const char* channel, const void* data, size_t len,
                             uint32_t lifetime_ms) {
-    if (!channel || (!data && len)) return RATS_ERR_INVALID_ARG;
-    if (lifetime_ms > 0 && len > RATS_LIVE_MAX_PAYLOAD) return RATS_ERR_INVALID_ARG;
+    if (!channel || (!data && len)) return fail(RATS_ERR_INVALID_ARG);
+    if (lifetime_ms > 0 && len > RATS_LIVE_MAX_PAYLOAD) return fail(RATS_ERR_INVALID_ARG);
     node->node->broadcast(channel, bytes(data, len), send_options(lifetime_ms));
     return RATS_OK;
 }
@@ -434,9 +505,9 @@ int rats_peer_writable(rats_t node, const char* peer_id) {
 
 rats_error_t rats_path_stats(rats_t node, const char* peer_id, rats_path_stats_t* out) {
     auto id = parse_peer(peer_id);
-    if (!id || !out) return RATS_ERR_INVALID_ARG;
+    if (!id || !out) return fail(RATS_ERR_INVALID_ARG);
     const auto stats = node->node->path_stats(*id);
-    if (!stats) return RATS_ERR_NO_SUCH_PEER;
+    if (!stats) return fail(RATS_ERR_NO_SUCH_PEER);
     *out = to_c(*stats);
     return RATS_OK;
 }
@@ -444,8 +515,8 @@ rats_error_t rats_path_stats(rats_t node, const char* peer_id, rats_path_stats_t
 /* ─── Callbacks ───────────────────────────────────────────────────────────── */
 
 rats_error_t rats_on_peer_connected(rats_t node, rats_peer_cb cb, void* user) {
-    if (!cb) return RATS_ERR_INVALID_ARG;
-    if (node->started) return RATS_ERR_ALREADY_STARTED;
+    if (!cb) return fail(RATS_ERR_INVALID_ARG);
+    if (node->started) return fail(RATS_ERR_ALREADY_STARTED);
     node->node->on_peer_connected([node, cb, user](const Peer& peer) {
         CallbackScope scope(node);
         cb(user, peer.id().to_hex().c_str());
@@ -454,8 +525,8 @@ rats_error_t rats_on_peer_connected(rats_t node, rats_peer_cb cb, void* user) {
 }
 
 rats_error_t rats_on_peer_disconnected(rats_t node, rats_disconnect_cb cb, void* user) {
-    if (!cb) return RATS_ERR_INVALID_ARG;
-    if (node->started) return RATS_ERR_ALREADY_STARTED;
+    if (!cb) return fail(RATS_ERR_INVALID_ARG);
+    if (node->started) return fail(RATS_ERR_ALREADY_STARTED);
     node->node->on_peer_disconnected([node, cb, user](const PeerId& id, CloseReason reason) {
         CallbackScope scope(node);
         cb(user, id.to_hex().c_str(), to_c(reason));
@@ -464,8 +535,8 @@ rats_error_t rats_on_peer_disconnected(rats_t node, rats_disconnect_cb cb, void*
 }
 
 rats_error_t rats_on_dial_failed(rats_t node, rats_dial_failed_cb cb, void* user) {
-    if (!cb) return RATS_ERR_INVALID_ARG;
-    if (node->started) return RATS_ERR_ALREADY_STARTED;
+    if (!cb) return fail(RATS_ERR_INVALID_ARG);
+    if (node->started) return fail(RATS_ERR_ALREADY_STARTED);
     node->node->on_dial_failed([node, cb, user](const Address& address) {
         CallbackScope scope(node);
         cb(user, address.to_string().c_str());
@@ -474,8 +545,8 @@ rats_error_t rats_on_dial_failed(rats_t node, rats_dial_failed_cb cb, void* user
 }
 
 rats_error_t rats_on_peer_writable(rats_t node, rats_peer_cb cb, void* user) {
-    if (!cb) return RATS_ERR_INVALID_ARG;
-    if (node->started) return RATS_ERR_ALREADY_STARTED;
+    if (!cb) return fail(RATS_ERR_INVALID_ARG);
+    if (node->started) return fail(RATS_ERR_ALREADY_STARTED);
     node->node->on_peer_writable([node, cb, user](const Peer& peer) {
         CallbackScope scope(node);
         cb(user, peer.id().to_hex().c_str());
@@ -484,8 +555,8 @@ rats_error_t rats_on_peer_writable(rats_t node, rats_peer_cb cb, void* user) {
 }
 
 rats_error_t rats_on_peer_path(rats_t node, rats_path_cb cb, void* user) {
-    if (!cb) return RATS_ERR_INVALID_ARG;
-    if (node->started) return RATS_ERR_ALREADY_STARTED;
+    if (!cb) return fail(RATS_ERR_INVALID_ARG);
+    if (node->started) return fail(RATS_ERR_ALREADY_STARTED);
     node->node->on_peer_path([node, cb, user](const Peer& peer, const PathStats& stats) {
         CallbackScope scope(node);
         const rats_path_stats_t c = to_c(stats);
@@ -495,8 +566,8 @@ rats_error_t rats_on_peer_path(rats_t node, rats_path_cb cb, void* user) {
 }
 
 rats_error_t rats_on(rats_t node, const char* channel, rats_message_cb cb, void* user) {
-    if (!channel || !cb) return RATS_ERR_INVALID_ARG;
-    if (node->started) return RATS_ERR_ALREADY_STARTED;
+    if (!channel || !cb) return fail(RATS_ERR_INVALID_ARG);
+    if (node->started) return fail(RATS_ERR_ALREADY_STARTED);
     node->node->on(channel, [node, cb, user](const Peer& peer, ByteView data) {
         CallbackScope scope(node);
         cb(user, peer.id().to_hex().c_str(), data.data(), data.size());
@@ -508,9 +579,9 @@ rats_error_t rats_on(rats_t node, const char* channel, rats_message_cb cb, void*
 
 rats_error_t rats_attach_subsystem(rats_t node, const char* name,
                                    std::unique_ptr<Subsystem> subsystem) {
-    if (!name || !*name || !subsystem) return RATS_ERR_INVALID_ARG;
-    if (node->started) return RATS_ERR_ALREADY_STARTED;
-    if (!node->extensions.insert(name).second) return RATS_ERR_DECLINED;
+    if (!name || !*name || !subsystem) return fail(RATS_ERR_INVALID_ARG);
+    if (node->started) return fail(RATS_ERR_ALREADY_STARTED);
+    if (!node->extensions.insert(name).second) return fail(RATS_ERR_DECLINED);
     node->node->add_subsystem(std::move(subsystem));
     return RATS_OK;
 }
@@ -528,14 +599,14 @@ rats_error_t rats_enable_dht(rats_t node, uint16_t dht_port, const char* discove
 }
 
 rats_error_t rats_dht_set_keys(rats_t node, const char* const* keys, size_t count) {
-    if (count > 0 && !keys) return RATS_ERR_INVALID_ARG;
+    if (count > 0 && !keys) return fail(RATS_ERR_INVALID_ARG);
     std::vector<std::string> list;
     list.reserve(count);
     for (size_t i = 0; i < count; ++i) {
-        if (!keys[i] || !*keys[i]) return RATS_ERR_INVALID_ARG;
+        if (!keys[i] || !*keys[i]) return fail(RATS_ERR_INVALID_ARG);
         list.emplace_back(keys[i]);
     }
-    if (!node->dht) return RATS_ERR_NOT_ENABLED;
+    if (!node->dht) return fail(RATS_ERR_NOT_ENABLED);
     node->dht->set_keys(list);
     return RATS_OK;
 }
@@ -571,9 +642,10 @@ rats_error_t rats_enable_hole_punch(rats_t node, int serve_rendezvous) {
 
 rats_error_t rats_punch_peer(rats_t node, const char* peer_id) {
     auto id = parse_peer(peer_id);
-    if (!id) return RATS_ERR_INVALID_ARG;
-    if (!node->punch) return RATS_ERR_NOT_ENABLED;
-    return node->punch->punch(*id) ? RATS_OK : RATS_ERR_DECLINED;
+    if (!id) return fail(RATS_ERR_INVALID_ARG);
+    if (!node->punch) return fail(RATS_ERR_NOT_ENABLED);
+    if (Status punching = node->punch->punch(*id); !punching) return declined(punching.error());
+    return RATS_OK;
 }
 
 rats_error_t rats_enable_relay(rats_t node, int serve) {
@@ -586,9 +658,11 @@ rats_error_t rats_enable_relay(rats_t node, int serve) {
 
 rats_error_t rats_connect_via_relay(rats_t node, const char* peer_id) {
     auto id = parse_peer(peer_id);
-    if (!id) return RATS_ERR_INVALID_ARG;
-    if (!node->relay) return RATS_ERR_NOT_ENABLED;
-    return node->relay->connect_via_relay(*id) ? RATS_OK : RATS_ERR_DECLINED;
+    if (!id) return fail(RATS_ERR_INVALID_ARG);
+    if (!node->relay) return fail(RATS_ERR_NOT_ENABLED);
+    if (Status relaying = node->relay->connect_via_relay(*id); !relaying)
+        return declined(relaying.error());
+    return RATS_OK;
 }
 
 /* ─── Pub/sub ─────────────────────────────────────────────────────────────── */
@@ -598,8 +672,8 @@ rats_error_t rats_enable_pubsub(rats_t node) {
 }
 
 rats_error_t rats_subscribe(rats_t node, const char* topic, rats_topic_cb cb, void* user) {
-    if (!topic || !cb) return RATS_ERR_INVALID_ARG;
-    if (!node->pubsub) return RATS_ERR_NOT_ENABLED;
+    if (!topic || !cb) return fail(RATS_ERR_INVALID_ARG);
+    if (!node->pubsub) return fail(RATS_ERR_NOT_ENABLED);
     node->pubsub->subscribe(topic, [node, cb, user](const PeerId& from, const std::string& t,
                                                     ByteView data) {
         CallbackScope scope(node);
@@ -609,15 +683,15 @@ rats_error_t rats_subscribe(rats_t node, const char* topic, rats_topic_cb cb, vo
 }
 
 rats_error_t rats_unsubscribe(rats_t node, const char* topic) {
-    if (!topic) return RATS_ERR_INVALID_ARG;
-    if (!node->pubsub) return RATS_ERR_NOT_ENABLED;
+    if (!topic) return fail(RATS_ERR_INVALID_ARG);
+    if (!node->pubsub) return fail(RATS_ERR_NOT_ENABLED);
     node->pubsub->unsubscribe(topic);
     return RATS_OK;
 }
 
 rats_error_t rats_publish(rats_t node, const char* topic, const void* data, size_t len) {
-    if (!topic || (!data && len)) return RATS_ERR_INVALID_ARG;
-    if (!node->pubsub) return RATS_ERR_NOT_ENABLED;
+    if (!topic || (!data && len)) return fail(RATS_ERR_INVALID_ARG);
+    if (!node->pubsub) return fail(RATS_ERR_NOT_ENABLED);
     node->pubsub->publish(topic, bytes(data, len));
     return RATS_OK;
 }
@@ -638,42 +712,42 @@ MessageJson::Handler json_handler(rats_t node, rats_json_cb cb, void* user) {
 } // namespace
 
 rats_error_t rats_on_json(rats_t node, const char* type, rats_json_cb cb, void* user) {
-    if (!type || !cb) return RATS_ERR_INVALID_ARG;
-    if (!node->json) return RATS_ERR_NOT_ENABLED;
+    if (!type || !cb) return fail(RATS_ERR_INVALID_ARG);
+    if (!node->json) return fail(RATS_ERR_NOT_ENABLED);
     node->json->on(type, json_handler(node, cb, user));
     return RATS_OK;
 }
 
 rats_error_t rats_once_json(rats_t node, const char* type, rats_json_cb cb, void* user) {
-    if (!type || !cb) return RATS_ERR_INVALID_ARG;
-    if (!node->json) return RATS_ERR_NOT_ENABLED;
+    if (!type || !cb) return fail(RATS_ERR_INVALID_ARG);
+    if (!node->json) return fail(RATS_ERR_NOT_ENABLED);
     node->json->once(type, json_handler(node, cb, user));
     return RATS_OK;
 }
 
 rats_error_t rats_off_json(rats_t node, const char* type) {
-    if (!type) return RATS_ERR_INVALID_ARG;
-    if (!node->json) return RATS_ERR_NOT_ENABLED;
+    if (!type) return fail(RATS_ERR_INVALID_ARG);
+    if (!node->json) return fail(RATS_ERR_NOT_ENABLED);
     node->json->off(type);
     return RATS_OK;
 }
 
 rats_error_t rats_send_json(rats_t node, const char* peer_id, const char* type, const char* json) {
     auto id = parse_peer(peer_id);
-    if (!id || !type || !json) return RATS_ERR_INVALID_ARG;
-    if (!node->json) return RATS_ERR_NOT_ENABLED;
+    if (!id || !type || !json) return fail(RATS_ERR_INVALID_ARG);
+    if (!node->json) return fail(RATS_ERR_NOT_ENABLED);
     auto value = Json::parse(json, nullptr, /*allow_exceptions=*/false);
-    if (value.is_discarded()) return RATS_ERR_INVALID_ARG;
-    if (!node->node->peer(*id)) return RATS_ERR_NO_SUCH_PEER;
+    if (value.is_discarded()) return fail(RATS_ERR_INVALID_ARG);
+    if (!node->node->peer(*id)) return fail(RATS_ERR_NO_SUCH_PEER);
     node->json->send(*id, type, value);
     return RATS_OK;
 }
 
 rats_error_t rats_broadcast_json(rats_t node, const char* type, const char* json) {
-    if (!type || !json) return RATS_ERR_INVALID_ARG;
-    if (!node->json) return RATS_ERR_NOT_ENABLED;
+    if (!type || !json) return fail(RATS_ERR_INVALID_ARG);
+    if (!node->json) return fail(RATS_ERR_NOT_ENABLED);
     auto value = Json::parse(json, nullptr, /*allow_exceptions=*/false);
-    if (value.is_discarded()) return RATS_ERR_INVALID_ARG;
+    if (value.is_discarded()) return fail(RATS_ERR_INVALID_ARG);
     node->json->send(type, value);
     return RATS_OK;
 }
@@ -687,9 +761,9 @@ rats_error_t rats_enable_file_transfer(rats_t node, const char* temp_dir) {
 }
 
 rats_error_t rats_on_file_offer(rats_t node, rats_file_offer_cb cb, void* user) {
-    if (!cb) return RATS_ERR_INVALID_ARG;
-    if (!node->files) return RATS_ERR_NOT_ENABLED;
-    if (node->started) return RATS_ERR_ALREADY_STARTED;
+    if (!cb) return fail(RATS_ERR_INVALID_ARG);
+    if (!node->files) return fail(RATS_ERR_NOT_ENABLED);
+    if (node->started) return fail(RATS_ERR_ALREADY_STARTED);
     node->files->on_offer([node, cb, user](const FileTransfer::Offer& o) {
         CallbackScope scope(node);
         cb(user, o.from.to_hex().c_str(), o.id, o.name.c_str(), o.size, o.is_directory ? 1 : 0);
@@ -698,9 +772,9 @@ rats_error_t rats_on_file_offer(rats_t node, rats_file_offer_cb cb, void* user) 
 }
 
 rats_error_t rats_on_file_progress(rats_t node, rats_file_progress_cb cb, void* user) {
-    if (!cb) return RATS_ERR_INVALID_ARG;
-    if (!node->files) return RATS_ERR_NOT_ENABLED;
-    if (node->started) return RATS_ERR_ALREADY_STARTED;
+    if (!cb) return fail(RATS_ERR_INVALID_ARG);
+    if (!node->files) return fail(RATS_ERR_NOT_ENABLED);
+    if (node->started) return fail(RATS_ERR_ALREADY_STARTED);
     node->files->on_progress([node, cb, user](const FileTransfer::Progress& p) {
         CallbackScope scope(node);
         const std::string peer = p.peer.to_hex();
@@ -721,9 +795,9 @@ rats_error_t rats_on_file_progress(rats_t node, rats_file_progress_cb cb, void* 
 }
 
 rats_error_t rats_on_file_complete(rats_t node, rats_file_complete_cb cb, void* user) {
-    if (!cb) return RATS_ERR_INVALID_ARG;
-    if (!node->files) return RATS_ERR_NOT_ENABLED;
-    if (node->started) return RATS_ERR_ALREADY_STARTED;
+    if (!cb) return fail(RATS_ERR_INVALID_ARG);
+    if (!node->files) return fail(RATS_ERR_NOT_ENABLED);
+    if (node->started) return fail(RATS_ERR_ALREADY_STARTED);
     node->files->on_complete([node, cb, user](const PeerId& peer, uint64_t id, bool success,
                                               const std::string& path) {
         CallbackScope scope(node);
@@ -738,12 +812,12 @@ rats_error_t offer(rats_t node, const char* peer_id, const char* path, uint64_t*
                    Offer offer_fn) {
     if (transfer_id) *transfer_id = 0;
     auto id = parse_peer(peer_id);
-    if (!id || !path) return RATS_ERR_INVALID_ARG;
-    if (!node->files) return RATS_ERR_NOT_ENABLED;
-    if (!node->node->peer(*id)) return RATS_ERR_NO_SUCH_PEER;
-    const uint64_t tid = offer_fn(*node->files, *id, path);
-    if (tid == 0) return RATS_ERR_NOT_FOUND;   // the path could not be read
-    if (transfer_id) *transfer_id = tid;
+    if (!id || !path) return fail(RATS_ERR_INVALID_ARG);
+    if (!node->files) return fail(RATS_ERR_NOT_ENABLED);
+    if (!node->node->peer(*id)) return fail(RATS_ERR_NO_SUCH_PEER);
+    const Result<uint64_t> tid = offer_fn(*node->files, *id, path);
+    if (!tid) return fail(tid.error(), RATS_ERR_NOT_FOUND);   // the path could not be read
+    if (transfer_id) *transfer_id = *tid;
     return RATS_OK;
 }
 } // namespace
@@ -763,17 +837,19 @@ rats_error_t rats_send_directory(rats_t node, const char* peer_id, const char* p
 rats_error_t rats_accept_file(rats_t node, const char* peer_id, uint64_t transfer_id,
                               const char* dest_path) {
     auto id = parse_peer(peer_id);
-    if (!id || !dest_path) return RATS_ERR_INVALID_ARG;
-    if (!node->files) return RATS_ERR_NOT_ENABLED;
-    node->files->accept(*id, transfer_id, dest_path);
+    if (!id || !dest_path) return fail(RATS_ERR_INVALID_ARG);
+    if (!node->files) return fail(RATS_ERR_NOT_ENABLED);
+    if (Status accepted = node->files->accept(*id, transfer_id, dest_path); !accepted)
+        return fail(accepted.error(), RATS_ERR_DECLINED);
     return RATS_OK;
 }
 
 rats_error_t rats_reject_file(rats_t node, const char* peer_id, uint64_t transfer_id) {
     auto id = parse_peer(peer_id);
-    if (!id) return RATS_ERR_INVALID_ARG;
-    if (!node->files) return RATS_ERR_NOT_ENABLED;
-    node->files->reject(*id, transfer_id);
+    if (!id) return fail(RATS_ERR_INVALID_ARG);
+    if (!node->files) return fail(RATS_ERR_NOT_ENABLED);
+    if (Status rejected = node->files->reject(*id, transfer_id); !rejected)
+        return fail(rejected.error(), RATS_ERR_DECLINED);
     return RATS_OK;
 }
 
@@ -781,9 +857,10 @@ namespace {
 template <class Action>
 rats_error_t control_file(rats_t node, const char* peer_id, Action action) {
     auto id = parse_peer(peer_id);
-    if (!id) return RATS_ERR_INVALID_ARG;
-    if (!node->files) return RATS_ERR_NOT_ENABLED;
-    return action(*node->files, *id) ? RATS_OK : RATS_ERR_NOT_FOUND;
+    if (!id) return fail(RATS_ERR_INVALID_ARG);
+    if (!node->files) return fail(RATS_ERR_NOT_ENABLED);
+    if (Status acted = action(*node->files, *id); !acted) return fail(acted.error(), RATS_ERR_DECLINED);
+    return RATS_OK;
 }
 } // namespace
 
@@ -838,19 +915,19 @@ rats_error_t rats_enable_reconnect_lost(rats_t node, uint32_t lost_for_ms) {
 }
 
 rats_error_t rats_add_reconnect(rats_t node, const char* host, uint16_t port) {
-    if (!host) return RATS_ERR_INVALID_ARG;
-    if (!node->reconnect) return RATS_ERR_NOT_ENABLED;
+    if (!host) return fail(RATS_ERR_INVALID_ARG);
+    if (!node->reconnect) return fail(RATS_ERR_NOT_ENABLED);
     const auto target = resolve_target(host, port);
-    if (!target) return RATS_ERR_INVALID_ARG;   // neither a literal nor resolvable
+    if (!target) return fail(RATS_ERR_INVALID_ARG);   // neither a literal nor resolvable
     node->reconnect->add(*target);
     return RATS_OK;
 }
 
 rats_error_t rats_remove_reconnect(rats_t node, const char* host, uint16_t port) {
-    if (!host) return RATS_ERR_INVALID_ARG;
-    if (!node->reconnect) return RATS_ERR_NOT_ENABLED;
+    if (!host) return fail(RATS_ERR_INVALID_ARG);
+    if (!node->reconnect) return fail(RATS_ERR_NOT_ENABLED);
     const auto target = resolve_target(host, port);
-    if (!target) return RATS_ERR_INVALID_ARG;
+    if (!target) return fail(RATS_ERR_INVALID_ARG);
     node->reconnect->remove(*target);
     return RATS_OK;
 }
@@ -882,7 +959,7 @@ rats_error_t rats_enable_bittorrent(rats_t node, const rats_bt_config_t* config)
     const rats_bt_config_t& c = config ? *config : defaults;
     const auto out_policy = to_policy(c.outgoing_encryption);
     const auto in_policy  = to_policy(c.incoming_encryption);
-    if (!out_policy || !in_policy) return RATS_ERR_INVALID_ARG;
+    if (!out_policy || !in_policy) return fail(RATS_ERR_INVALID_ARG);
     return enable(node, node->bittorrent, [&] {
         Bittorrent::Config cfg;
         cfg.client.listen_port         = c.listen_port;
@@ -896,20 +973,20 @@ rats_error_t rats_enable_bittorrent(rats_t node, const rats_bt_config_t* config)
 }
 
 rats_error_t rats_bt_add_magnet(rats_t node, const char* magnet_uri, const char* save_path) {
-    if (!magnet_uri) return RATS_ERR_INVALID_ARG;
+    if (!magnet_uri) return fail(RATS_ERR_INVALID_ARG);
     auto* c = running_client(node);
-    if (!c) return RATS_ERR_NOT_ENABLED;
+    if (!c) return fail(RATS_ERR_NOT_ENABLED);
     c->reactor().post([c, uri = std::string(magnet_uri),
                        sp = std::string(save_path ? save_path : "")] { c->add_magnet(uri, sp); });
     return RATS_OK;
 }
 
 rats_error_t rats_bt_add_torrent_file(rats_t node, const char* torrent_path, const char* save_path) {
-    if (!torrent_path) return RATS_ERR_INVALID_ARG;
+    if (!torrent_path) return fail(RATS_ERR_INVALID_ARG);
     auto* c = running_client(node);
-    if (!c) return RATS_ERR_NOT_ENABLED;
+    if (!c) return fail(RATS_ERR_NOT_ENABLED);
     auto info = bittorrent::TorrentInfo::from_file(torrent_path);
-    if (!info) return RATS_ERR_INVALID_ARG;
+    if (!info) return fail(RATS_ERR_INVALID_ARG);
     c->reactor().post([c, info = *info, sp = std::string(save_path ? save_path : "")] {
         c->add_torrent(info, sp);
     });
@@ -917,21 +994,21 @@ rats_error_t rats_bt_add_torrent_file(rats_t node, const char* torrent_path, con
 }
 
 rats_error_t rats_bt_remove_torrent(rats_t node, const char* info_hash_hex) {
-    if (!info_hash_hex) return RATS_ERR_INVALID_ARG;
+    if (!info_hash_hex) return fail(RATS_ERR_INVALID_ARG);
     auto* c = running_client(node);
-    if (!c) return RATS_ERR_NOT_ENABLED;
+    if (!c) return fail(RATS_ERR_NOT_ENABLED);
     auto ih = bittorrent::info_hash_from_hex(info_hash_hex);
-    if (!ih) return RATS_ERR_INVALID_ARG;
+    if (!ih) return fail(RATS_ERR_INVALID_ARG);
     c->reactor().post([c, ih = *ih] { c->remove_torrent(ih); });
     return RATS_OK;
 }
 
 #else
 
-rats_error_t rats_enable_bittorrent(rats_t, const rats_bt_config_t*) { return RATS_ERR_NOT_ENABLED; }
-rats_error_t rats_bt_add_magnet(rats_t, const char*, const char*) { return RATS_ERR_NOT_ENABLED; }
-rats_error_t rats_bt_add_torrent_file(rats_t, const char*, const char*) { return RATS_ERR_NOT_ENABLED; }
-rats_error_t rats_bt_remove_torrent(rats_t, const char*) { return RATS_ERR_NOT_ENABLED; }
+rats_error_t rats_enable_bittorrent(rats_t, const rats_bt_config_t*) { return fail(RATS_ERR_NOT_ENABLED); }
+rats_error_t rats_bt_add_magnet(rats_t, const char*, const char*) { return fail(RATS_ERR_NOT_ENABLED); }
+rats_error_t rats_bt_add_torrent_file(rats_t, const char*, const char*) { return fail(RATS_ERR_NOT_ENABLED); }
+rats_error_t rats_bt_remove_torrent(rats_t, const char*) { return fail(RATS_ERR_NOT_ENABLED); }
 
 #endif
 

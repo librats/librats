@@ -229,11 +229,11 @@ public:
     ~Relay() override;
 
     void attach(NodeContext& ctx) override;
-    void start() override;
+    Status start() override;
     void stop() override;
 
     /// @copydoc RelayService::connect_via_relay
-    bool connect_via_relay(const PeerId& target) override;
+    Status connect_via_relay(const PeerId& target) override;
     /// @copydoc RelayService::serves
     bool serves(const PeerId& peer) const override;
 

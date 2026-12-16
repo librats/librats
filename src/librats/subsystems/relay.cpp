@@ -159,11 +159,15 @@ uint64_t cid_at(ByteView body, size_t at) {
 
 /// A message with its header written and room reserved for `body` bytes more.
 Bytes message(uint8_t op, uint32_t circuit, size_t body = 0) {
-    Bytes out;
+    // The header by construction, not reserve() + push_back(): GCC 14 at -O2 reports a
+    // false -Wfree-nonheap-object on that sequence wherever this is inlined.
+    Bytes out{kVersion,
+              op,
+              static_cast<uint8_t>(circuit >> 24),
+              static_cast<uint8_t>(circuit >> 16),
+              static_cast<uint8_t>(circuit >> 8),
+              static_cast<uint8_t>(circuit)};
     out.reserve(kHeaderSize + body);
-    out.push_back(kVersion);
-    out.push_back(op);
-    put_u32(out, circuit);
     return out;
 }
 
@@ -331,7 +335,7 @@ struct Relay::State : public std::enable_shared_from_this<Relay::State> {
     void on_peer_writable(const PeerId& id);
 
     // — the client half —
-    bool begin_attempt(const PeerId& target);
+    Status begin_attempt(const PeerId& target);
     /// Move an attempt on to the next relay that answered, or leave it to time out.
     /// Picks the candidate and commits to it under one lock: a relay taken out of
     /// `ready` before the last refusal can check is a relay that is never tried.
@@ -687,21 +691,20 @@ void Relay::State::handle_incoming(const PeerId& from, uint32_t circuit, ByteVie
         ++inbound_circuits;
     }
 
-    std::optional<PeerRoute> route;
-    if (cid != 0) {
-        route = circuits->expect_relayed(from, cid, ForwardedCircuit(carrier, circuit));
-        // Not taken: the ForwardedCircuit has already closed the circuit toward
-        // the relay and released the leg.
-        if (!route) return;
-    } else {
-        route = circuits->adopt_circuit(from, std::make_unique<RelayLink>(incoming),
-                                        ConnRole::Inbound, /*connected=*/true);
-        if (!route) {
-            // The node will not take another peer, or the carrier went away between
-            // the two lines above. Either way nothing was started.
-            take_leg(from, circuit);
-            return deny(from, circuit, kDenyResourceLimit);
-        }
+    Result<PeerRoute> route =
+        cid != 0 ? circuits->expect_relayed(from, cid, ForwardedCircuit(carrier, circuit))
+                 : circuits->adopt_circuit(from, std::make_unique<RelayLink>(incoming),
+                                           ConnRole::Inbound, /*connected=*/true);
+    if (!route) {
+        LOG_DEBUG("relay", "Not taking a circuit from " << src->short_hex() << ": "
+                  << route.error().message());
+        // Forwarded: the ForwardedCircuit has already closed the circuit toward the
+        // relay and released the leg.
+        if (cid != 0) return;
+        // The node will not take another peer, or the carrier went away between
+        // the two lines above. Either way nothing was started.
+        take_leg(from, circuit);
+        return deny(from, circuit, kDenyResourceLimit);
     }
     set_route(from, circuit, *route);
 
@@ -772,16 +775,15 @@ void Relay::State::accept_leg(const PeerId& carrier, uint32_t circuit, uint32_t 
 
     // The far end is there: the connection may be made and start its handshake,
     // exactly as a completed connect would let it.
-    std::optional<PeerRoute> route;
-    if (cid != 0) {
-        route = circuits->dial_relayed(carrier, cid,
-                                       ForwardedCircuit(std::make_shared<Carrier>(shared_from_this(), carrier),
-                                                        circuit));
-    } else {
-        route = circuits->adopt_circuit(carrier, std::make_unique<RelayLink>(stream),
-                                        ConnRole::Outbound, /*connected=*/false);
-    }
+    Result<PeerRoute> route =
+        cid != 0 ? circuits->dial_relayed(
+                       carrier, cid,
+                       ForwardedCircuit(std::make_shared<Carrier>(shared_from_this(), carrier), circuit))
+                 : circuits->adopt_circuit(carrier, std::make_unique<RelayLink>(stream),
+                                           ConnRole::Outbound, /*connected=*/false);
     if (!route) {
+        LOG_DEBUG("relay", "Circuit to " << target.short_hex() << " via " << carrier.short_hex()
+                  << " did not become a connection: " << route.error().message());
         // A forwarded circuit has already said so to the relay and been released;
         // a stream that never became a connection has not.
         if (cid == 0) abandon_leg(carrier, circuit);
@@ -1010,19 +1012,22 @@ void Relay::State::handle_probe_none(const PeerId& from, ByteView body) {
     }
 }
 
-bool Relay::State::begin_attempt(const PeerId& target) {
+Status Relay::State::begin_attempt(const PeerId& target) {
     std::vector<PeerId> candidates;
     {
         std::lock_guard<std::mutex> lock(mutex);
-        if (!running.load()) return false;
-        if (attempts.count(target)) return false;
-        if (in_cooldown(target)) return false;
-        if (outbound_circuits >= config.max_outbound_circuits) return false;
+        if (!running.load()) return Error{Errc::invalid_state, "relaying is not running"};
+        if (attempts.count(target))
+            return Error{Errc::busy, "a relayed connection to the peer is already being set up"};
+        if (in_cooldown(target))
+            return Error{Errc::busy, "a relay to the peer failed recently; cooling down"};
+        if (outbound_circuits >= config.max_outbound_circuits)
+            return Error{Errc::limit_exceeded, "too many relayed connections"};
     }
 
     // Already reached over a link that answers: nothing to do. One gone dead —
     // the target moved — is what a circuit takes the place of (Node's standby).
-    if (network->answers(target)) return false;
+    if (network->answers(target)) return Error{Errc::already_exists, "the peer is connected"};
     // Peers that could carry the circuit: connected, not the target, and not
     // themselves relayed — asking a relayed peer to relay is the chain we refuse.
     for (const PeerInfo& info : network->peers()) {
@@ -1049,11 +1054,12 @@ bool Relay::State::begin_attempt(const PeerId& target) {
     }
     if (candidates.size() > config.max_probes) candidates.resize(config.max_probes);
     if (lost_through && config.max_probes > 0) candidates.push_back(*lost_through);
-    if (candidates.empty()) return false;
+    if (candidates.empty()) return Error{Errc::not_found, "no connected peer could carry a circuit"};
 
     {
         std::lock_guard<std::mutex> lock(mutex);
-        if (attempts.count(target)) return false;         // another caller got here first
+        if (attempts.count(target))                       // another caller got here first
+            return Error{Errc::busy, "a relayed connection to the peer is already being set up"};
         Attempt attempt;
         attempt.deadline = Clock::now() + config.open_timeout;
         attempt.waiting  = candidates;
@@ -1066,7 +1072,7 @@ bool Relay::State::begin_attempt(const PeerId& target) {
 
     LOG_DEBUG("relay", "Asking " << candidates.size() << " peer(s) for a way to "
               << target.short_hex());
-    return true;
+    return {};
 }
 
 void Relay::State::advance(const PeerId& target) {
@@ -1153,7 +1159,8 @@ void Relay::State::on_peer_connected(const Peer& peer) {
     if (HolePunchService* hole_punch = punch.load()) {
         LOG_INFO("relay", "Relayed peer " << peer.id().short_hex()
                   << " is up; trying to replace the circuit with a direct link");
-        hole_punch->punch(peer.id());
+        if (Status punching = hole_punch->punch(peer.id()); !punching)
+            LOG_DEBUG("relay", "No punch to " << peer.id().short_hex() << ": " << punching.error().message());
     }
 }
 
@@ -1554,7 +1561,7 @@ void Relay::attach(NodeContext& ctx) {
     services_ = &ctx.services;
 }
 
-void Relay::start() {
+Status Relay::start() {
     if (!state_->circuits) {
         LOG_WARN("relay", "No CircuitService is published; this node can relay for others "
                           "but cannot itself be relayed");
@@ -1565,8 +1572,9 @@ void Relay::start() {
         state_->punch.store(services_->get<HolePunchService>());
 
     state_->running.store(true);
-    if (running_.exchange(true)) return;
+    if (running_.exchange(true)) return {};
     worker_ = std::thread([this] { loop(); });
+    return {};
 }
 
 void Relay::stop() {
@@ -1578,10 +1586,14 @@ void Relay::stop() {
     state_->shutdown();
 }
 
-bool Relay::connect_via_relay(const PeerId& target) {
-    if (!state_->running.load() || !config_.enable_client) return false;
-    if (!state_->circuits || !state_->network) return false;
-    if (target == state_->network->local_id()) return false;
+Status Relay::connect_via_relay(const PeerId& target) {
+    if (!state_->running.load()) return Error{Errc::invalid_state, "relaying is not running"};
+    if (!config_.enable_client)
+        return Error{Errc::unsupported, "this node does not use relays (Config::enable_client)"};
+    if (!state_->circuits || !state_->network)
+        return Error{Errc::unsupported, "the node publishes no CircuitService"};
+    if (target == state_->network->local_id())
+        return Error{Errc::invalid_argument, "cannot relay to this node itself"};
     return state_->begin_attempt(target);
 }
 
