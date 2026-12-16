@@ -50,7 +50,7 @@ uint8_t classify_prefix(int bucket_idx, bool last_bucket, int bucket_size, const
 // True if every live node and `id` carry the same bit at position `idx`: a split at
 // that bit wouldn't separate anyone, so it would be pointless.
 bool all_on_same_side(const std::vector<NodeEntry>& live, const NodeId& id, int idx) noexcept {
-    const int byte = idx >> 3;
+    const auto byte = static_cast<std::size_t>(idx >> 3);
     const int bit  = idx & 7;
     const uint8_t mask = static_cast<uint8_t>(0x80u >> bit);
     int count[2] = {0, 0};
@@ -101,7 +101,7 @@ bool RoutingTable::add_node(NodeEntry e) {
     // Nowhere to send to (a contact saved or told that never was one).
     if (e.endpoint.port == 0 || e.endpoint.ip.is_any()) return false;
     const int idx = bucket_index(e.id);
-    Bucket& b = buckets_[idx];
+    Bucket& b = bucket_at(idx);
 
     // Already live → refresh in place. A confirmed sighting also records success;
     // mere hearsay must not reset a live contact's quality. A confirmed contact that
@@ -135,7 +135,7 @@ bool RoutingTable::add_node(NodeEntry e) {
 
     // A genuinely new IP must pass the IP-diversity gate (rule 1 + rule 2, public IPs
     // only). A promoted contact is already one we know, so it skips the gate.
-    if (!promoted && !passes_ip_diversity(b, idx, e)) return false;
+    if (!promoted && !passes_ip_diversity(b, e)) return false;
 
     const int limit = bucket_limit(idx);
     if (static_cast<int>(b.live.size()) < limit) {
@@ -166,23 +166,23 @@ bool RoutingTable::can_split(int index, const NodeEntry& e) const {
     return index + 1 == static_cast<int>(buckets_.size())          // only the last bucket splits
         && static_cast<int>(buckets_.size()) < kBucketCount - 1     // bounded depth
         && e.confirmed()
-        && (index == 0 || buckets_[index - 1].live.size() > 1)      // don't deepen into near-empty
-        && !all_on_same_side(buckets_[index].live, e.id, index);    // a split must actually separate
+        && (index == 0 || bucket_at(index - 1).live.size() > 1)      // don't deepen into near-empty
+        && !all_on_same_side(bucket_at(index).live, e.id, index);    // a split must actually separate
 }
 
 void RoutingTable::split_bucket() {
     const int last = static_cast<int>(buckets_.size()) - 1;
     buckets_.emplace_back();  // may reallocate buckets_ — hold no Bucket& across this
 
-    Bucket moved = std::move(buckets_[last]);
-    buckets_[last] = Bucket{};
+    Bucket moved = std::move(bucket_at(last));
+    bucket_at(last) = Bucket{};
 
     // Contacts sharing exactly `last` prefix bits with us stay; closer ones (longer
     // shared prefix) move to the new, deeper bucket.
     const auto place = [&](std::vector<NodeEntry>& src, bool live) {
         for (auto& n : src) {
             const int dest = shared_prefix_bits(self_, n.id) <= last ? last : last + 1;
-            auto& bucket = buckets_[dest];
+            auto& bucket = bucket_at(dest);
             (live ? bucket.live : bucket.replacements).push_back(std::move(n));
         }
     };
@@ -197,8 +197,8 @@ void RoutingTable::split_bucket() {
     // of times as the table grows, so this stays quiet (unlike add/seen/fail, which must
     // never log). The live composition over time is the heartbeat's describe() job.
     LOG_DEBUG("dht.route", "bucket split → " << buckets_.size() << " bucket(s): #" << last
-                           << " keeps " << buckets_[last].live.size() << ", #" << (last + 1)
-                           << " gets " << buckets_[last + 1].live.size() << " live");
+                           << " keeps " << bucket_at(last).live.size() << ", #" << (last + 1)
+                           << " gets " << bucket_at(last + 1).live.size() << " live");
 }
 
 bool RoutingTable::replace_for_spread(Bucket& b, int index, int limit, const NodeEntry& e) {
@@ -262,7 +262,7 @@ void RoutingTable::stash_replacement(Bucket& b, const NodeEntry& entry) {
 }
 
 void RoutingTable::trim_to_limit(int index) {
-    Bucket& b = buckets_[index];
+    Bucket& b = bucket_at(index);
     const int limit = bucket_limit(index);
     // Spilling a live contact into replacements keeps it in the table, so the IP index
     // is untouched. Only the final overflow — a contact dropped from the table — untracks.
@@ -279,7 +279,7 @@ void RoutingTable::trim_to_limit(int index) {
 }
 
 void RoutingTable::fill_from_replacements(int index) {
-    Bucket& b = buckets_[index];
+    Bucket& b = bucket_at(index);
     const int limit = bucket_limit(index);
     while (static_cast<int>(b.live.size()) < limit && !b.replacements.empty()) {
         // Promote the best standby — the one no other standby is better than, so
@@ -294,7 +294,7 @@ void RoutingTable::fill_from_replacements(int index) {
 
 void RoutingTable::node_failed(const NodeId& id, const Address& endpoint) {
     const int idx = bucket_index(id);
-    Bucket& b = buckets_[idx];
+    Bucket& b = bucket_at(idx);
 
     auto it = find_by_id(b.live, id);
     if (it == b.live.end()) {
@@ -357,15 +357,15 @@ std::vector<NodeEntry> RoutingTable::find_closest(const NodeId& target, std::siz
     //   - the shallower buckets (< start) are each a strictly farther tier in order, so
     //     they can be walked closest-first with an early stop the moment we have enough.
     const int start = bucket_index(target);
-    result.reserve(count + static_cast<std::size_t>(buckets_[start].live.size()));
+    result.reserve(count + static_cast<std::size_t>(bucket_at(start).live.size()));
 
-    take(buckets_[start]);
+    take(bucket_at(start));
     if (result.size() < count)  // closest tier short -> the deeper tier is needed in full
-        for (int i = start + 1; i < static_cast<int>(buckets_.size()); ++i) take(buckets_[i]);
-    for (int i = start - 1; i >= 0 && result.size() < count; --i) take(buckets_[i]);
+        for (int i = start + 1; i < static_cast<int>(buckets_.size()); ++i) take(bucket_at(i));
+    for (int i = start - 1; i >= 0 && result.size() < count; --i) take(bucket_at(i));
 
     const std::size_t k = (std::min)(count, result.size());
-    std::partial_sort(result.begin(), result.begin() + k, result.end(),
+    std::partial_sort(result.begin(), result.begin() + static_cast<std::ptrdiff_t>(k), result.end(),
         [&](const NodeEntry& a, const NodeEntry& c) { return closer_to(a.id, c.id, target); });
     if (result.size() > count) result.resize(count);
     return result;
@@ -439,18 +439,20 @@ std::string RoutingTable::describe() const {
     };
     // A 10-cell bar showing how full the live set is relative to this bucket's limit.
     const auto fill_bar = [](std::size_t live, int limit) {
-        constexpr int width = 10;
-        int filled = limit > 0 ? static_cast<int>((live * width + limit / 2) / limit) : 0;
-        if (filled > width) filled = width;
-        return std::string(static_cast<std::size_t>(filled), '#') +
-               std::string(static_cast<std::size_t>(width - filled), '.');
+        constexpr std::size_t width = 10;
+        std::size_t filled = 0;
+        if (limit > 0) {
+            const auto lim = static_cast<std::size_t>(limit);
+            filled = (std::min)((live * width + lim / 2) / lim, width);
+        }
+        return std::string(filled, '#') + std::string(width - filled, '.');
     };
 
     std::ostringstream os;
     os << "routing table: " << size() << " node(s) / " << buckets_.size()
        << " bucket(s)  self " << short_hex(self_);
     for (int i = 0; i < static_cast<int>(buckets_.size()); ++i) {
-        const Bucket& b = buckets_[i];
+        const Bucket& b = bucket_at(i);
         const int limit = bucket_limit(i);
 
         std::ostringstream cnt;
@@ -504,7 +506,7 @@ void RoutingTable::assign(NodeEntry& slot, const NodeEntry& e) {
 
 std::optional<RoutingTable::Located> RoutingTable::find_by_endpoint(const Address& ep) {
     for (int i = 0; i < static_cast<int>(buckets_.size()); ++i) {
-        Bucket& b = buckets_[i];
+        Bucket& b = bucket_at(i);
         for (std::size_t j = 0; j < b.live.size(); ++j)
             if (b.live[j].endpoint == ep) return Located{i, true, j};
         for (std::size_t j = 0; j < b.replacements.size(); ++j)
@@ -513,7 +515,7 @@ std::optional<RoutingTable::Located> RoutingTable::find_by_endpoint(const Addres
     return std::nullopt;
 }
 
-bool RoutingTable::passes_ip_diversity(Bucket& b, int idx, const NodeEntry& e) {
+bool RoutingTable::passes_ip_diversity(Bucket& b, const NodeEntry& e) {
     const IpAddress& ip = e.endpoint.ip;
     if (!is_public_address(ip)) return true;   // private/loopback/CGNAT: unconstrained
 
@@ -529,7 +531,7 @@ bool RoutingTable::passes_ip_diversity(Bucket& b, int idx, const NodeEntry& e) {
         // another id. The old entry is now suspect, so drop it and don't trust the new
         // one either — libtorrent's conservative "evict on changed id". The freed live
         // slot refills from that bucket's standbys.
-        Bucket& eb = buckets_[found->bucket];
+        Bucket& eb = bucket_at(found->bucket);
         auto& set  = found->live ? eb.live : eb.replacements;
         ip_untrack(set[found->index].endpoint.ip);
         set.erase(set.begin() + static_cast<std::ptrdiff_t>(found->index));

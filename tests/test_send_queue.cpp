@@ -72,8 +72,8 @@ TEST(SendQueueTest, OneLaneLeavesInTheOrderItWasQueued) {
 
     const auto frames = seal_all(q, kPlain);
     ASSERT_EQ(frames.size(), 100u);
-    for (int i = 0; i < 100; ++i) {
-        const size_t size = (i % 7 == 0) ? 5000 : 10 + static_cast<size_t>(i);
+    for (size_t i = 0; i < 100; ++i) {
+        const size_t size = (i % 7 == 0) ? 5000 : 10 + i;
         EXPECT_EQ(frames[i].payload, std::string(size, static_cast<char>('a' + i % 26))) << i;
         EXPECT_EQ(frames[i].header.channel, 3);
     }
@@ -91,8 +91,8 @@ TEST(SendQueueTest, AMoreUrgentLaneGoesFirstWhateverWasQueuedBeforeIt) {
     ASSERT_EQ(frames.size(), 12u);
     EXPECT_EQ(frames[0].header.type, MessageType::Control);
     EXPECT_EQ(frames[1].header.type, MessageType::Ping);
-    for (int i = 2; i < 7; ++i)  EXPECT_EQ(frames[i].header.type, MessageType::App) << i;
-    for (int i = 7; i < 12; ++i) EXPECT_EQ(frames[i].header.type, MessageType::FileChunk) << i;
+    for (size_t i = 2; i < 7; ++i)  EXPECT_EQ(frames[i].header.type, MessageType::App) << i;
+    for (size_t i = 7; i < 12; ++i) EXPECT_EQ(frames[i].header.type, MessageType::FileChunk) << i;
 }
 
 // Lanes of one priority take turns, so a subsystem with a deep backlog cannot

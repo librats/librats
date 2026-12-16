@@ -15,7 +15,7 @@
     #ifdef _MSC_VER
         #pragma comment(lib, "version.lib")
     #endif
-#elif __APPLE__
+#elif defined(__APPLE__)
     #include <TargetConditionals.h>
     #include <sys/utsname.h>
     #include <sys/sysctl.h>
@@ -44,11 +44,17 @@ std::string get_os_name() {
 std::string get_os_version() {
     std::string version = "Unknown";
     
-    OSVERSIONINFOEX osvi;
-    ZeroMemory(&osvi, sizeof(OSVERSIONINFOEX));
-    osvi.dwOSVersionInfoSize = sizeof(OSVERSIONINFOEX);
-    
-    if (GetVersionEx((OSVERSIONINFO*)&osvi)) {
+    // RtlGetVersion, not GetVersionEx: since Windows 8.1 GetVersionEx reports 6.2 to any
+    // executable whose manifest does not declare the newer versions (and it is deprecated).
+    using RtlGetVersionFn = LONG(WINAPI*)(RTL_OSVERSIONINFOW*);
+    const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    const FARPROC proc = ntdll != nullptr ? GetProcAddress(ntdll, "RtlGetVersion") : nullptr;
+    // Through void*: a FARPROC is a function pointer of another type.
+    const auto rtl_get_version = reinterpret_cast<RtlGetVersionFn>(reinterpret_cast<void*>(proc));
+
+    RTL_OSVERSIONINFOW osvi{};
+    osvi.dwOSVersionInfoSize = sizeof(osvi);
+    if (rtl_get_version != nullptr && rtl_get_version(&osvi) == 0) {
         std::ostringstream oss;
         oss << osvi.dwMajorVersion << "." << osvi.dwMinorVersion;
         if (osvi.dwBuildNumber > 0) {
@@ -123,7 +129,7 @@ std::string get_cpu_model() {
     int CPUInfo[4] = {-1};
     char CPUBrandString[0x40] = {0};
 
-    __cpuid(CPUInfo, 0x80000000);
+    __cpuid(CPUInfo, static_cast<int>(0x80000000u));
     unsigned nExIds = static_cast<unsigned>(CPUInfo[0]);
 
     if (nExIds >= 0x80000004) {
@@ -162,7 +168,7 @@ uint64_t get_available_memory_mb() {
     return memInfo.ullAvailPhys / (1024 * 1024);
 }
 
-#elif __APPLE__
+#elif defined(__APPLE__)
 
 std::string get_os_name() {
 #if TARGET_OS_IPHONE
@@ -211,7 +217,7 @@ int get_cpu_cores() {
     if (sysctlbyname("hw.physicalcpu", &cores, &size, NULL, 0) == 0) {
         return cores;
     }
-    return std::thread::hardware_concurrency();
+    return static_cast<int>(std::thread::hardware_concurrency());
 }
 
 int get_cpu_logical_cores() {
@@ -220,7 +226,7 @@ int get_cpu_logical_cores() {
     if (sysctlbyname("hw.logicalcpu", &cores, &size, NULL, 0) == 0) {
         return cores;
     }
-    return std::thread::hardware_concurrency();
+    return static_cast<int>(std::thread::hardware_concurrency());
 }
 
 uint64_t get_total_memory_mb() {
@@ -318,14 +324,14 @@ int get_cpu_cores() {
     }
     
     if (cores == 0) {
-        cores = std::thread::hardware_concurrency();
+        cores = static_cast<int>(std::thread::hardware_concurrency());
     }
     
     return cores;
 }
 
 int get_cpu_logical_cores() {
-    return std::thread::hardware_concurrency();
+    return static_cast<int>(std::thread::hardware_concurrency());
 }
 
 uint64_t get_total_memory_mb() {

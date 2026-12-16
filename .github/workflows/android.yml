@@ -33,6 +33,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive   # degitx common, in external/common
 
       - name: Set up JDK ${{ env.JAVA_VERSION }}
         uses: actions/setup-java@v4
@@ -138,6 +140,7 @@ jobs:
           cmake -B build \
             -DCMAKE_BUILD_TYPE=${{ matrix.build-type }} \
             -DRATS_BUILD_CLIENT=OFF \
+            -DRATS_WARNINGS_AS_ERRORS=ON \
             -DRATS_CROSSCOMPILING=ON
 
       - name: Build

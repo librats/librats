@@ -56,7 +56,7 @@ TorrentInfo build_and_seed(const std::string& name,
         const stdfs::path full = stdfs::path(seed_dir) / name / rel;
         stdfs::create_directories(full.parent_path());
         std::ofstream out(full.string(), std::ios::binary);
-        out.write(reinterpret_cast<const char*>(data.data() + off), size);
+        out.write(reinterpret_cast<const char*>(data.data() + off), static_cast<std::streamsize>(size));
         off += size;
     }
     BencodeValue info = BencodeValue::create_dict();

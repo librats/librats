@@ -326,7 +326,7 @@ private:
     uint32_t hash_string(const std::string& str) {
         uint32_t hash = 5381;
         for (char c : str) {
-            hash = ((hash << 5) + hash) + c; // hash * 33 + c
+            hash = ((hash << 5) + hash) + static_cast<uint32_t>(c); // hash * 33 + c
         }
         return hash;
     }

@@ -40,11 +40,11 @@ void TcpPeerLink::on_io(std::uint32_t events) {
 
 PeerLink::IoResult TcpPeerLink::read(ByteSpan into) {
     if (!is_valid_socket(sock_)) return {0, Status::Error};
-    const int n = ::recv(sock_, reinterpret_cast<char*>(into.data()),
-                         static_cast<int>(into.size()), 0);
+    const auto n = ::recv(sock_, reinterpret_cast<char*>(into.data()),
+                          socket_io_length(into.size()), 0);
     if (n == 0) return {0, Status::Closed};
     if (n < 0) return {0, would_block() ? Status::WouldBlock : Status::Error};
-    return {std::size_t(n), Status::Ok};
+    return {static_cast<std::size_t>(n), Status::Ok};
 }
 
 PeerLink::IoResult TcpPeerLink::write(const ByteView* slices, std::size_t count) {

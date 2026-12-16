@@ -200,9 +200,9 @@ TEST_F(MdnsTest, TwoClientsOnOneHostFindEachOther) {
     MdnsClient a(name_a, 8201);
     MdnsClient b(name_b, 8202);
     for (auto [client, seen] : {std::pair{&a, &seen_by_a}, std::pair{&b, &seen_by_b}}) {
-        client->set_service_callback([seen = seen](const MdnsService& service, bool) {
-            std::lock_guard<std::mutex> lock(seen->mutex);
-            seen->names.push_back(service.service_name);
+        client->set_service_callback([sink = seen](const MdnsService& service, bool) {
+            std::lock_guard<std::mutex> lock(sink->mutex);
+            sink->names.push_back(service.service_name);
         });
         ASSERT_TRUE(client->start());
         ASSERT_TRUE(client->start_discovery());

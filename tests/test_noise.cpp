@@ -29,8 +29,8 @@ TEST_F(ChaChaPolyTest, EncryptDecrypt) {
     uint8_t key[32];
     uint8_t nonce[12];
     
-    for (int i = 0; i < 32; i++) key[i] = (uint8_t)i;
-    for (int i = 0; i < 12; i++) nonce[i] = (uint8_t)(i + 100);
+    for (int i = 0; i < 32; i++) key[i] = static_cast<uint8_t>(i);
+    for (int i = 0; i < 12; i++) nonce[i] = static_cast<uint8_t>(i + 100);
     
     const char* plaintext = "Hello, Noise Protocol!";
     size_t pt_len = strlen(plaintext);
@@ -42,7 +42,7 @@ TEST_F(ChaChaPolyTest, EncryptDecrypt) {
     size_t ct_len = rats_chachapoly_encrypt(
         key, nonce,
         nullptr, 0,
-        (const uint8_t*)plaintext, pt_len,
+        reinterpret_cast<const uint8_t*>(plaintext), pt_len,
         ciphertext.data()
     );
     
@@ -64,8 +64,8 @@ TEST_F(ChaChaPolyTest, EncryptDecryptWithAD) {
     uint8_t key[32];
     uint8_t nonce[12];
     
-    for (int i = 0; i < 32; i++) key[i] = (uint8_t)(i * 3);
-    for (int i = 0; i < 12; i++) nonce[i] = (uint8_t)(i + 50);
+    for (int i = 0; i < 32; i++) key[i] = static_cast<uint8_t>(i * 3);
+    for (int i = 0; i < 12; i++) nonce[i] = static_cast<uint8_t>(i + 50);
     
     const char* plaintext = "Secret message";
     const char* ad = "Associated data";
@@ -78,8 +78,8 @@ TEST_F(ChaChaPolyTest, EncryptDecryptWithAD) {
     // Encrypt
     size_t ct_len = rats_chachapoly_encrypt(
         key, nonce,
-        (const uint8_t*)ad, ad_len,
-        (const uint8_t*)plaintext, pt_len,
+        reinterpret_cast<const uint8_t*>(ad), ad_len,
+        reinterpret_cast<const uint8_t*>(plaintext), pt_len,
         ciphertext.data()
     );
     
@@ -88,7 +88,7 @@ TEST_F(ChaChaPolyTest, EncryptDecryptWithAD) {
     // Decrypt with correct AD
     size_t dec_len = rats_chachapoly_decrypt(
         key, nonce,
-        (const uint8_t*)ad, ad_len,
+        reinterpret_cast<const uint8_t*>(ad), ad_len,
         ciphertext.data(), ct_len,
         decrypted.data()
     );
@@ -101,8 +101,8 @@ TEST_F(ChaChaPolyTest, DecryptWithWrongADFails) {
     uint8_t key[32];
     uint8_t nonce[12];
     
-    for (int i = 0; i < 32; i++) key[i] = (uint8_t)(i * 3);
-    for (int i = 0; i < 12; i++) nonce[i] = (uint8_t)(i + 50);
+    for (int i = 0; i < 32; i++) key[i] = static_cast<uint8_t>(i * 3);
+    for (int i = 0; i < 12; i++) nonce[i] = static_cast<uint8_t>(i + 50);
     
     const char* plaintext = "Secret message";
     const char* ad = "Associated data";
@@ -116,15 +116,15 @@ TEST_F(ChaChaPolyTest, DecryptWithWrongADFails) {
     // Encrypt
     rats_chachapoly_encrypt(
         key, nonce,
-        (const uint8_t*)ad, ad_len,
-        (const uint8_t*)plaintext, pt_len,
+        reinterpret_cast<const uint8_t*>(ad), ad_len,
+        reinterpret_cast<const uint8_t*>(plaintext), pt_len,
         ciphertext.data()
     );
     
     // Decrypt with wrong AD should fail
     size_t dec_len = rats_chachapoly_decrypt(
         key, nonce,
-        (const uint8_t*)wrong_ad, strlen(wrong_ad),
+        reinterpret_cast<const uint8_t*>(wrong_ad), strlen(wrong_ad),
         ciphertext.data(), pt_len + RATS_CHACHAPOLY_TAG_SIZE,
         decrypted.data()
     );
@@ -136,8 +136,8 @@ TEST_F(ChaChaPolyTest, TamperedCiphertextFails) {
     uint8_t key[32];
     uint8_t nonce[12];
     
-    for (int i = 0; i < 32; i++) key[i] = (uint8_t)i;
-    for (int i = 0; i < 12; i++) nonce[i] = (uint8_t)(i + 100);
+    for (int i = 0; i < 32; i++) key[i] = static_cast<uint8_t>(i);
+    for (int i = 0; i < 12; i++) nonce[i] = static_cast<uint8_t>(i + 100);
     
     const char* plaintext = "Hello, Noise!";
     size_t pt_len = strlen(plaintext);
@@ -149,7 +149,7 @@ TEST_F(ChaChaPolyTest, TamperedCiphertextFails) {
     size_t ct_len = rats_chachapoly_encrypt(
         key, nonce,
         nullptr, 0,
-        (const uint8_t*)plaintext, pt_len,
+        reinterpret_cast<const uint8_t*>(plaintext), pt_len,
         ciphertext.data()
     );
     
@@ -185,7 +185,7 @@ TEST_F(HKDFTest, HMACSHA256) {
     const char* data = "Hi There";
     uint8_t output[32];
     
-    rats_hmac_sha256(key, 20, (const uint8_t*)data, strlen(data), output);
+    rats_hmac_sha256(key, 20, reinterpret_cast<const uint8_t*>(data), strlen(data), output);
     
     // Expected output from RFC 4231
     uint8_t expected[32] = {
@@ -203,7 +203,7 @@ TEST_F(HKDFTest, NoiseHKDF2) {
     memset(ck, 0x00, 32);
     
     uint8_t input[32];
-    for (int i = 0; i < 32; i++) input[i] = (uint8_t)i;
+    for (int i = 0; i < 32; i++) input[i] = static_cast<uint8_t>(i);
     
     uint8_t out1[32], out2[32];
     rats_noise_hkdf_2(ck, input, 32, out1, out2);
@@ -224,7 +224,7 @@ TEST_F(HKDFTest, NoiseHKDF3) {
     memset(ck, 0x00, 32);
     
     uint8_t input[32];
-    for (int i = 0; i < 32; i++) input[i] = (uint8_t)(i + 100);
+    for (int i = 0; i < 32; i++) input[i] = static_cast<uint8_t>(i + 100);
     
     uint8_t out1[32], out2[32], out3[32];
     rats_noise_hkdf_3(ck, input, 32, out1, out2, out3);
@@ -247,7 +247,7 @@ protected:
 
 TEST_F(NoiseCipherStateTest, EncryptDecrypt) {
     uint8_t key[32];
-    for (int i = 0; i < 32; i++) key[i] = (uint8_t)i;
+    for (int i = 0; i < 32; i++) key[i] = static_cast<uint8_t>(i);
     
     NoiseCipherState cipher1;
     NoiseCipherState cipher2;
@@ -264,7 +264,7 @@ TEST_F(NoiseCipherStateTest, EncryptDecrypt) {
     // Encrypt
     size_t ct_len = cipher1.encrypt_with_ad(
         nullptr, 0,
-        (const uint8_t*)message, msg_len,
+        reinterpret_cast<const uint8_t*>(message), msg_len,
         ciphertext.data()
     );
     
@@ -283,7 +283,7 @@ TEST_F(NoiseCipherStateTest, EncryptDecrypt) {
 
 TEST_F(NoiseCipherStateTest, NonceIncrement) {
     uint8_t key[32];
-    for (int i = 0; i < 32; i++) key[i] = (uint8_t)i;
+    for (int i = 0; i < 32; i++) key[i] = static_cast<uint8_t>(i);
     
     NoiseCipherState cipher;
     cipher.initialize_key(key);
@@ -313,7 +313,7 @@ TEST_F(NoiseCipherStateTest, NoKeyPassthrough) {
     // Without key, should just copy data
     size_t out_len = cipher.encrypt_with_ad(
         nullptr, 0,
-        (const uint8_t*)message, msg_len,
+        reinterpret_cast<const uint8_t*>(message), msg_len,
         output.data()
     );
     
@@ -355,7 +355,7 @@ TEST_F(NoiseSymmetricStateTest, MixHash) {
     memcpy(h1, ss.get_handshake_hash(), 32);
     
     const char* data = "Some data to mix";
-    ss.mix_hash((const uint8_t*)data, strlen(data));
+    ss.mix_hash(reinterpret_cast<const uint8_t*>(data), strlen(data));
     
     // Hash should change after mixing
     EXPECT_NE(memcmp(h1, ss.get_handshake_hash(), 32), 0);
@@ -367,7 +367,7 @@ TEST_F(NoiseSymmetricStateTest, Split) {
     
     // Mix in some key material
     uint8_t key[32];
-    for (int i = 0; i < 32; i++) key[i] = (uint8_t)i;
+    for (int i = 0; i < 32; i++) key[i] = static_cast<uint8_t>(i);
     ss.mix_key(key, 32);
     
     NoiseCipherState c1, c2;
@@ -535,7 +535,7 @@ TEST_F(NoiseHandshakeStateTest, NonEmptyHandshakePayloadRoundTrips) {
     const char* secret = "payload-in-final-handshake-message";
     const size_t secret_len = strlen(secret);
     msg_len = sizeof(message);
-    ASSERT_EQ(initiator.write_message((const uint8_t*)secret, secret_len, message, &msg_len),
+    ASSERT_EQ(initiator.write_message(reinterpret_cast<const uint8_t*>(secret), secret_len, message, &msg_len),
               NoiseError::OK);
     payload_len = sizeof(payload);
     ASSERT_EQ(responder.read_message(message, msg_len, payload, &payload_len), NoiseError::OK);
@@ -593,7 +593,7 @@ TEST_F(NoiseHandshakeStateTest, SplitAndTransport) {
     // Initiator sends, responder receives
     size_t ct_len = initiator_send.encrypt_with_ad(
         nullptr, 0,
-        (const uint8_t*)test_message, test_len,
+        reinterpret_cast<const uint8_t*>(test_message), test_len,
         ciphertext.data()
     );
     
@@ -615,7 +615,7 @@ TEST_F(NoiseHandshakeStateTest, SplitAndTransport) {
     
     ct_len = responder_send.encrypt_with_ad(
         nullptr, 0,
-        (const uint8_t*)reply, reply_len,
+        reinterpret_cast<const uint8_t*>(reply), reply_len,
         ciphertext.data()
     );
     
@@ -636,11 +636,11 @@ TEST_F(NoiseHandshakeStateTest, HandshakeWithPrologue) {
     const char* prologue = "librats/1.0";
     
     NoiseError err = initiator.initialize(true, nullptr, 
-                                           (const uint8_t*)prologue, strlen(prologue));
+                                           reinterpret_cast<const uint8_t*>(prologue), strlen(prologue));
     EXPECT_EQ(err, NoiseError::OK);
     
     err = responder.initialize(false, nullptr,
-                               (const uint8_t*)prologue, strlen(prologue));
+                               reinterpret_cast<const uint8_t*>(prologue), strlen(prologue));
     EXPECT_EQ(err, NoiseError::OK);
     
     // Complete handshake

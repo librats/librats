@@ -63,7 +63,7 @@ TEST_F(FSTest, BasicFileOperations) {
     
     // Test file size
     int64_t file_size = get_file_size(test_file);
-    EXPECT_EQ(file_size, (int64_t)strlen(test_content)) << "File size mismatch";
+    EXPECT_EQ(file_size, static_cast<int64_t>(strlen(test_content))) << "File size mismatch";
     std::cout << "✓ File size check passed (" << file_size << " bytes)" << std::endl;
     
     // Test file type check
@@ -122,7 +122,7 @@ TEST_F(FSTest, BinaryFileOperations) {
     
     // Test binary file reading
     size_t read_size;
-    unsigned char* read_data = (unsigned char*)read_file_binary(binary_file, &read_size);
+    unsigned char* read_data = static_cast<unsigned char*>(read_file_binary(binary_file, &read_size));
     EXPECT_NE(read_data, nullptr) << "Failed to read binary file";
     EXPECT_EQ(read_size, data_size) << "Binary data size mismatch";
     
@@ -339,7 +339,7 @@ TEST_F(FSTest, CreateFileWithSize) {
     
     // Verify file exists and has correct size
     EXPECT_TRUE(file_or_directory_exists(sized_file));
-    EXPECT_EQ(get_file_size(sized_file), (int64_t)file_size) << "File size should match";
+    EXPECT_EQ(get_file_size(sized_file), static_cast<int64_t>(file_size)) << "File size should match";
     
     // Clean up
     delete_file(sized_file);
@@ -696,7 +696,7 @@ TEST_F(FSTest, LargeFileOperations) {
     // Test creating large file
     EXPECT_TRUE(create_file_with_size(large_file, large_size));
     EXPECT_TRUE(file_exists(large_file));
-    EXPECT_EQ(get_file_size(large_file), (int64_t)large_size);
+    EXPECT_EQ(get_file_size(large_file), static_cast<int64_t>(large_size));
     
     // Test creating zero-size file
     const char* zero_file = "zero_size.bin";

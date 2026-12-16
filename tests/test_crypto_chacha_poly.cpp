@@ -51,7 +51,7 @@ TEST_F(ChaChaTest, RFC7539TestVector) {
     rats_chacha_ctx ctx;
     rats_chacha_keysetup(&ctx, key, 256);
     rats_chacha_ivsetup(&ctx, nonce, counter);
-    rats_chacha_encrypt_bytes(&ctx, ciphertext, ciphertext, (uint32_t)len);
+    rats_chacha_encrypt_bytes(&ctx, ciphertext, ciphertext, static_cast<uint32_t>(len));
     
     // Verify ciphertext is different from plaintext
     EXPECT_NE(memcmp(plaintext, ciphertext, len), 0);
@@ -62,7 +62,7 @@ TEST_F(ChaChaTest, RFC7539TestVector) {
     
     rats_chacha_keysetup(&ctx, key, 256);
     rats_chacha_ivsetup(&ctx, nonce, counter);
-    rats_chacha_encrypt_bytes(&ctx, decrypted, decrypted, (uint32_t)len);
+    rats_chacha_encrypt_bytes(&ctx, decrypted, decrypted, static_cast<uint32_t>(len));
     
     EXPECT_EQ(memcmp(plaintext, decrypted, len), 0);
 }
@@ -72,14 +72,14 @@ TEST_F(ChaChaTest, EncryptDecryptSymmetric) {
     uint8_t nonce[8];
     
     // Initialize with test values
-    for (int i = 0; i < 32; i++) key[i] = (uint8_t)i;
-    for (int i = 0; i < 8; i++) nonce[i] = (uint8_t)(i + 100);
+    for (int i = 0; i < 32; i++) key[i] = static_cast<uint8_t>(i);
+    for (int i = 0; i < 8; i++) nonce[i] = static_cast<uint8_t>(i + 100);
     
     uint8_t plaintext[64] = "Hello, World! This is a test of ChaCha20 encryption.";
     uint8_t ciphertext[64];
     uint8_t decrypted[64];
     
-    size_t len = strlen((char*)plaintext) + 1;
+    size_t len = strlen(reinterpret_cast<char*>(plaintext)) + 1;
     
     rats_chacha_ctx ctx;
     
@@ -87,13 +87,13 @@ TEST_F(ChaChaTest, EncryptDecryptSymmetric) {
     rats_chacha_keysetup(&ctx, key, 256);
     rats_chacha_ivsetup(&ctx, nonce, NULL);
     memcpy(ciphertext, plaintext, len);
-    rats_chacha_encrypt_bytes(&ctx, ciphertext, ciphertext, (uint32_t)len);
+    rats_chacha_encrypt_bytes(&ctx, ciphertext, ciphertext, static_cast<uint32_t>(len));
     
     // Decrypt
     rats_chacha_keysetup(&ctx, key, 256);
     rats_chacha_ivsetup(&ctx, nonce, NULL);
     memcpy(decrypted, ciphertext, len);
-    rats_chacha_encrypt_bytes(&ctx, decrypted, decrypted, (uint32_t)len);
+    rats_chacha_encrypt_bytes(&ctx, decrypted, decrypted, static_cast<uint32_t>(len));
     
     EXPECT_EQ(memcmp(plaintext, decrypted, len), 0);
 }
@@ -103,8 +103,8 @@ TEST_F(ChaChaTest, DifferentKeysProduceDifferentOutput) {
     uint8_t nonce[8] = {0};
     
     for (int i = 0; i < 32; i++) {
-        key1[i] = (uint8_t)i;
-        key2[i] = (uint8_t)(i + 1);
+        key1[i] = static_cast<uint8_t>(i);
+        key2[i] = static_cast<uint8_t>(i + 1);
     }
     
     uint8_t plaintext[32] = {0};
@@ -141,37 +141,37 @@ TEST_F(Poly1305Test, RFC7539TestVector) {
     };
     
     uint8_t tag[16];
-    rats_poly1305_auth(tag, (const uint8_t*)message, len, key);
+    rats_poly1305_auth(tag, reinterpret_cast<const uint8_t*>(message), len, key);
     
     EXPECT_EQ(memcmp(tag, expected_tag, 16), 0);
 }
 
 TEST_F(Poly1305Test, VerifyCorrectTag) {
     uint8_t key[32];
-    for (int i = 0; i < 32; i++) key[i] = (uint8_t)i;
+    for (int i = 0; i < 32; i++) key[i] = static_cast<uint8_t>(i);
     
     const char *message = "Test message for Poly1305";
     size_t len = strlen(message);
     
     uint8_t tag[16];
-    rats_poly1305_auth(tag, (const uint8_t*)message, len, key);
+    rats_poly1305_auth(tag, reinterpret_cast<const uint8_t*>(message), len, key);
     
     EXPECT_EQ(rats_poly1305_verify(tag, tag), 1);
 }
 
 TEST_F(Poly1305Test, VerifyIncorrectTag) {
     uint8_t key[32];
-    for (int i = 0; i < 32; i++) key[i] = (uint8_t)i;
+    for (int i = 0; i < 32; i++) key[i] = static_cast<uint8_t>(i);
     
     const char *message = "Test message for Poly1305";
     size_t len = strlen(message);
     
     uint8_t tag1[16], tag2[16];
-    rats_poly1305_auth(tag1, (const uint8_t*)message, len, key);
+    rats_poly1305_auth(tag1, reinterpret_cast<const uint8_t*>(message), len, key);
     
     // Modify the message and compute new tag
     const char *modified = "Test message for Poly1306";
-    rats_poly1305_auth(tag2, (const uint8_t*)modified, strlen(modified), key);
+    rats_poly1305_auth(tag2, reinterpret_cast<const uint8_t*>(modified), strlen(modified), key);
     
     EXPECT_EQ(rats_poly1305_verify(tag1, tag2), 0);
 }
@@ -182,21 +182,21 @@ TEST_F(Poly1305Test, SelfTest) {
 
 TEST_F(Poly1305Test, IncrementalUpdate) {
     uint8_t key[32];
-    for (int i = 0; i < 32; i++) key[i] = (uint8_t)(i + 0x10);
+    for (int i = 0; i < 32; i++) key[i] = static_cast<uint8_t>(i + 0x10);
     
     const char *message = "This is a longer message that will be processed in parts";
     size_t len = strlen(message);
     
     // Compute tag in one go
     uint8_t tag1[16];
-    rats_poly1305_auth(tag1, (const uint8_t*)message, len, key);
+    rats_poly1305_auth(tag1, reinterpret_cast<const uint8_t*>(message), len, key);
     
     // Compute tag incrementally
     uint8_t tag2[16];
     rats_poly1305_context ctx;
     rats_poly1305_init(&ctx, key);
-    rats_poly1305_update(&ctx, (const uint8_t*)message, 20);
-    rats_poly1305_update(&ctx, (const uint8_t*)message + 20, len - 20);
+    rats_poly1305_update(&ctx, reinterpret_cast<const uint8_t*>(message), 20);
+    rats_poly1305_update(&ctx, reinterpret_cast<const uint8_t*>(message) + 20, len - 20);
     rats_poly1305_finish(&ctx, tag2);
     
     EXPECT_EQ(memcmp(tag1, tag2, 16), 0);

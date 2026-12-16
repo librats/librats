@@ -55,6 +55,7 @@ foreach(example_src IN LISTS RATS_EXAMPLES)
 
     add_executable(${example_name} "${example_src}")
     target_link_libraries(${example_name} PRIVATE rats)
+    rats_target_options(${example_name})
     set_target_properties(${example_name} PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/bin/examples
     )

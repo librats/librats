@@ -111,7 +111,7 @@ public:
     void on_short_timeout(TimePoint now) override { algorithm_.on_failed(*this, /*short=*/true, now); }
 
 protected:
-    virtual void parse_reply(const KrpcMessage& msg) {}  // subclass collects peers/token/etc.
+    virtual void parse_reply(const KrpcMessage& /*msg*/) {}  // subclass collects peers/token/etc.
 
     Traversal& algorithm_;
 };

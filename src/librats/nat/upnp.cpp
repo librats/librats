@@ -33,14 +33,15 @@ const char* kWantedServices[] = {
 };
 
 std::string to_lower(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return std::tolower(c); });
+    std::transform(s.begin(), s.end(), s.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return s;
 }
 
 // Case-insensitive search for `needle` in `haystack` starting at `from`.
 size_t ifind(const std::string& haystack, const std::string& needle, size_t from = 0) {
-    auto it = std::search(haystack.begin() + from, haystack.end(), needle.begin(), needle.end(),
-                          [](char a, char b) { return std::tolower((unsigned char)a) == std::tolower((unsigned char)b); });
+    auto it = std::search(haystack.begin() + static_cast<std::ptrdiff_t>(from), haystack.end(), needle.begin(), needle.end(),
+                          [](char a, char b) { return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b)); });
     if (it == haystack.end()) return std::string::npos;
     return static_cast<size_t>(it - haystack.begin());
 }

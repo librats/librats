@@ -144,7 +144,7 @@ static socket_t create_tcp_client_v4(const std::string& host, int port, int time
     sockaddr_in server_addr;
     memset(&server_addr, 0, sizeof(server_addr));
     server_addr.sin_family = AF_INET;
-    server_addr.sin_port = htons(port);
+    server_addr.sin_port = htons(static_cast<uint16_t>(port));
 
     std::string resolved_ip = network_utils::resolve_hostname(host);
     if (resolved_ip.empty()) {
@@ -192,7 +192,7 @@ static socket_t create_tcp_client_v6(const std::string& host, int port, int time
     sockaddr_in6 server_addr;
     memset(&server_addr, 0, sizeof(server_addr));
     server_addr.sin6_family = AF_INET6;
-    server_addr.sin6_port = htons(port);
+    server_addr.sin6_port = htons(static_cast<uint16_t>(port));
 
     std::string resolved_ip = network_utils::resolve_hostname_v6(host);
     if (resolved_ip.empty()) {
@@ -309,7 +309,12 @@ bool connect_with_timeout(socket_t socket, struct sockaddr* addr, socklen_t addr
     timeout.tv_usec = (timeout_ms % 1000) * 1000;
 
     LOG_SOCKET_DEBUG("Waiting for connection with timeout " << timeout_ms << "ms");
-    int select_result = select(socket + 1, nullptr, &write_fds, &error_fds, &timeout);
+#ifdef _WIN32
+    const int nfds = 0;  // ignored by Winsock
+#else
+    const int nfds = socket + 1;
+#endif
+    int select_result = select(nfds, nullptr, &write_fds, &error_fds, &timeout);
 
     if (select_result == 0) {
         LOG_SOCKET_DEBUG("Connection timeout after " << timeout_ms << "ms");
@@ -327,7 +332,7 @@ bool connect_with_timeout(socket_t socket, struct sockaddr* addr, socklen_t addr
     if (FD_ISSET(socket, &write_fds)) {
         int sock_error;
         socklen_t len = sizeof(sock_error);
-        if (getsockopt(socket, SOL_SOCKET, SO_ERROR, (char*)&sock_error, &len) < 0) {
+        if (getsockopt(socket, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&sock_error), &len) < 0) {
             LOG_SOCKET_ERROR("Failed to get socket error status");
             return false;
         }
@@ -487,7 +492,7 @@ socket_t create_tcp_server(int port, int backlog, const std::string& bind_addres
 #ifndef _WIN32
     int opt = 1;
     if (setsockopt(server_socket, SOL_SOCKET, SO_REUSEADDR,
-                   (char*)&opt, sizeof(opt)) == RATS_SOCKET_ERROR) {
+                   reinterpret_cast<char*>(&opt), sizeof(opt)) == RATS_SOCKET_ERROR) {
         LOG_SOCKET_ERROR("Failed to set " << af_label << " socket options (error: "
                          << socket_error_string(get_last_socket_error()) << ")");
         close_socket(server_socket);
@@ -499,7 +504,7 @@ socket_t create_tcp_server(int port, int backlog, const std::string& bind_addres
     if (family == AF_INET6) {
         int ipv6_only = (af == AddressFamily::IPv6) ? 1 : 0;
         if (setsockopt(server_socket, IPPROTO_IPV6, IPV6_V6ONLY,
-                       (char*)&ipv6_only, sizeof(ipv6_only)) == RATS_SOCKET_ERROR) {
+                       reinterpret_cast<char*>(&ipv6_only), sizeof(ipv6_only)) == RATS_SOCKET_ERROR) {
             if (af == AddressFamily::DualStack) {
                 LOG_SOCKET_WARN("Failed to disable IPv6-only mode, will be IPv6 only (error: "
                                 << socket_error_string(get_last_socket_error()) << ")");
@@ -512,7 +517,7 @@ socket_t create_tcp_server(int port, int backlog, const std::string& bind_addres
         sockaddr_in server_addr;
         memset(&server_addr, 0, sizeof(server_addr));
         server_addr.sin_family = AF_INET;
-        server_addr.sin_port = htons(port);
+        server_addr.sin_port = htons(static_cast<uint16_t>(port));
 
         if (bind_address.empty()) {
             server_addr.sin_addr.s_addr = INADDR_ANY;
@@ -535,7 +540,7 @@ socket_t create_tcp_server(int port, int backlog, const std::string& bind_addres
         sockaddr_in6 server_addr;
         memset(&server_addr, 0, sizeof(server_addr));
         server_addr.sin6_family = AF_INET6;
-        server_addr.sin6_port = htons(port);
+        server_addr.sin6_port = htons(static_cast<uint16_t>(port));
 
         if (bind_address.empty()) {
             server_addr.sin6_addr = in6addr_any;
@@ -688,9 +693,9 @@ int send_tcp_data(socket_t socket, const std::vector<uint8_t>& data) {
 
     while (remaining > 0) {
 #ifdef _WIN32
-        int bytes_sent = send(socket, buffer + total_sent, remaining, 0);
+        const auto bytes_sent = send(socket, buffer + total_sent, socket_io_length(remaining), 0);
 #else
-        int bytes_sent = send(socket, buffer + total_sent, remaining, MSG_NOSIGNAL);
+        const auto bytes_sent = send(socket, buffer + total_sent, remaining, MSG_NOSIGNAL);
 #endif
         if (bytes_sent == RATS_SOCKET_ERROR) {
             int error = get_last_socket_error();
@@ -714,8 +719,8 @@ int send_tcp_data(socket_t socket, const std::vector<uint8_t>& data) {
             return -1;
         }
 
-        total_sent += bytes_sent;
-        remaining -= bytes_sent;
+        total_sent += static_cast<size_t>(bytes_sent);
+        remaining -= static_cast<size_t>(bytes_sent);
         LOG_SOCKET_DEBUG("Sent " << bytes_sent << " bytes, " << remaining << " remaining");
     }
 
@@ -781,7 +786,8 @@ std::vector<uint8_t> receive_tcp_data(socket_t socket, size_t buffer_size, int t
 
     std::vector<uint8_t> buffer(buffer_size);
 
-    int bytes_received = recv(socket, reinterpret_cast<char*>(buffer.data()), buffer_size, 0);
+    const auto bytes_received =
+        recv(socket, reinterpret_cast<char*>(buffer.data()), socket_io_length(buffer_size), 0);
     if (bytes_received == RATS_SOCKET_ERROR) {
         int error = get_last_socket_error();
 #ifdef _WIN32
@@ -803,7 +809,7 @@ std::vector<uint8_t> receive_tcp_data(socket_t socket, size_t buffer_size, int t
     }
 
     LOG_SOCKET_DEBUG("Received " << bytes_received << " bytes from TCP socket " << socket);
-    buffer.resize(bytes_received);
+    buffer.resize(static_cast<size_t>(bytes_received));
     return buffer;
 }
 
@@ -839,7 +845,8 @@ static std::vector<uint8_t> receive_exact_bytes(socket_t socket, size_t num_byte
     size_t total_received = 0;
     while (total_received < num_bytes) {
         std::vector<uint8_t> buffer(num_bytes - total_received);
-        int bytes_received = recv(socket, reinterpret_cast<char*>(buffer.data()), buffer.size(), 0);
+        const auto bytes_received =
+            recv(socket, reinterpret_cast<char*>(buffer.data()), socket_io_length(buffer.size()), 0);
 
         if (bytes_received == RATS_SOCKET_ERROR) {
             int error = get_last_socket_error();
@@ -865,7 +872,7 @@ static std::vector<uint8_t> receive_exact_bytes(socket_t socket, size_t num_byte
         }
 
         result.insert(result.end(), buffer.begin(), buffer.begin() + bytes_received);
-        total_received += bytes_received;
+        total_received += static_cast<size_t>(bytes_received);
     }
 
     LOG_SOCKET_DEBUG("Successfully received " << total_received << " exact bytes from socket " << socket);
@@ -968,7 +975,7 @@ socket_t create_udp_socket(int port, const std::string& bind_address, AddressFam
     if (port != 0 && mode == UdpPortMode::Shared) {
         int opt = 1;
         if (setsockopt(udp_socket, SOL_SOCKET, SO_REUSEADDR,
-                       (char*)&opt, sizeof(opt)) == RATS_SOCKET_ERROR) {
+                       reinterpret_cast<char*>(&opt), sizeof(opt)) == RATS_SOCKET_ERROR) {
             LOG_SOCKET_ERROR("Failed to set " << af_label << " UDP socket options (error: "
                              << socket_error_string(get_last_socket_error()) << ")");
             close_socket(udp_socket);
@@ -981,7 +988,7 @@ socket_t create_udp_socket(int port, const std::string& bind_address, AddressFam
         // is the half that matters for a socket opened after the one it clashes with.
         int opt = 1;
         if (setsockopt(udp_socket, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
-                       (char*)&opt, sizeof(opt)) == RATS_SOCKET_ERROR) {
+                       reinterpret_cast<char*>(&opt), sizeof(opt)) == RATS_SOCKET_ERROR) {
             LOG_SOCKET_DEBUG("SO_EXCLUSIVEADDRUSE unavailable on " << af_label
                              << " UDP socket (error: "
                              << socket_error_string(get_last_socket_error()) << ")");
@@ -993,7 +1000,7 @@ socket_t create_udp_socket(int port, const std::string& bind_address, AddressFam
     if (family == AF_INET6) {
         int ipv6_only = (af == AddressFamily::IPv6) ? 1 : 0;
         if (setsockopt(udp_socket, IPPROTO_IPV6, IPV6_V6ONLY,
-                       (char*)&ipv6_only, sizeof(ipv6_only)) == RATS_SOCKET_ERROR) {
+                       reinterpret_cast<char*>(&ipv6_only), sizeof(ipv6_only)) == RATS_SOCKET_ERROR) {
             if (af == AddressFamily::DualStack) {
                 LOG_SOCKET_WARN("Failed to disable IPv6-only mode, will be IPv6 only (error: "
                                 << socket_error_string(get_last_socket_error()) << ")");
@@ -1006,7 +1013,7 @@ socket_t create_udp_socket(int port, const std::string& bind_address, AddressFam
         sockaddr_in addr;
         memset(&addr, 0, sizeof(addr));
         addr.sin_family = AF_INET;
-        addr.sin_port = htons(port);
+        addr.sin_port = htons(static_cast<uint16_t>(port));
 
         if (bind_address.empty()) {
             addr.sin_addr.s_addr = INADDR_ANY;
@@ -1036,7 +1043,7 @@ socket_t create_udp_socket(int port, const std::string& bind_address, AddressFam
         sockaddr_in6 addr;
         memset(&addr, 0, sizeof(addr));
         addr.sin6_family = AF_INET6;
-        addr.sin6_port = htons(port);
+        addr.sin6_port = htons(static_cast<uint16_t>(port));
 
         if (bind_address.empty()) {
             addr.sin6_addr = in6addr_any;
@@ -1101,7 +1108,7 @@ static bool build_udp_dest_addr(const std::string& host, int port, AddressFamily
     if (!ipv6_host.empty()) {
         auto* a6 = reinterpret_cast<sockaddr_in6*>(&addr);
         a6->sin6_family = AF_INET6;
-        a6->sin6_port = htons(port);
+        a6->sin6_port = htons(static_cast<uint16_t>(port));
         if (inet_pton(AF_INET6, ipv6_host.c_str(), &a6->sin6_addr) <= 0) {
             LOG_SOCKET_ERROR("Invalid IPv6 address: " << ipv6_host);
             return false;
@@ -1121,7 +1128,7 @@ static bool build_udp_dest_addr(const std::string& host, int port, AddressFamily
         // Pure IPv4 socket
         auto* a4 = reinterpret_cast<sockaddr_in*>(&addr);
         a4->sin_family = AF_INET;
-        a4->sin_port = htons(port);
+        a4->sin_port = htons(static_cast<uint16_t>(port));
         if (inet_pton(AF_INET, resolved_ip.c_str(), &a4->sin_addr) <= 0) {
             LOG_SOCKET_ERROR("Invalid IPv4 address: " << resolved_ip);
             return false;
@@ -1131,7 +1138,7 @@ static bool build_udp_dest_addr(const std::string& host, int port, AddressFamily
         // DualStack / IPv6 → IPv4-mapped IPv6 address (::ffff:x.x.x.x)
         auto* a6 = reinterpret_cast<sockaddr_in6*>(&addr);
         a6->sin6_family = AF_INET6;
-        a6->sin6_port = htons(port);
+        a6->sin6_port = htons(static_cast<uint16_t>(port));
 
         struct in_addr ipv4_addr;
         if (inet_pton(AF_INET, resolved_ip.c_str(), &ipv4_addr) <= 0) {
@@ -1156,8 +1163,9 @@ int send_udp_data(socket_t socket, const std::vector<uint8_t>& data,
         return -1;
     }
 
-    int bytes_sent = sendto(socket, (char*)data.data(), data.size(), 0,
-                            reinterpret_cast<sockaddr*>(&dest_addr), addr_len);
+    const auto bytes_sent =
+        sendto(socket, reinterpret_cast<const char*>(data.data()), socket_io_length(data.size()), 0,
+               reinterpret_cast<sockaddr*>(&dest_addr), addr_len);
     if (bytes_sent == RATS_SOCKET_ERROR) {
         LOG_SOCKET_ERROR("Failed to send UDP data to " << host << ":" << port
                          << " (error: " << socket_error_string(get_last_socket_error()) << ")");
@@ -1165,7 +1173,7 @@ int send_udp_data(socket_t socket, const std::vector<uint8_t>& data,
     }
 
     LOG_SOCKET_DEBUG("Successfully sent " << bytes_sent << " bytes to " << host << ":" << port);
-    return bytes_sent;
+    return static_cast<int>(bytes_sent);  // one datagram: at most 64 KiB
 }
 
 // Build a UDP destination sockaddr straight from a numeric Address — no hostname
@@ -1209,14 +1217,15 @@ int send_udp_data(socket_t socket, const std::vector<uint8_t>& data,
     socklen_t addr_len;
     if (!build_udp_dest_addr(dest.ip, dest.port, af, dest_addr, addr_len)) return -1;
 
-    int bytes_sent = sendto(socket, (char*)data.data(), data.size(), 0,
-                            reinterpret_cast<sockaddr*>(&dest_addr), addr_len);
+    const auto bytes_sent =
+        sendto(socket, reinterpret_cast<const char*>(data.data()), socket_io_length(data.size()), 0,
+               reinterpret_cast<sockaddr*>(&dest_addr), addr_len);
     if (bytes_sent == RATS_SOCKET_ERROR) {
         LOG_SOCKET_ERROR("Failed to send UDP data to " << dest.to_string()
                          << " (error: " << socket_error_string(get_last_socket_error()) << ")");
         return -1;
     }
-    return bytes_sent;
+    return static_cast<int>(bytes_sent);  // one datagram: at most 64 KiB
 }
 
 bool set_socket_buffer_sizes(socket_t socket, int recv_bytes, int send_bytes) {
@@ -1267,8 +1276,8 @@ std::ptrdiff_t send_udp_to(socket_t socket, const void* data, size_t len,
     socklen_t addr_len;
     if (!build_udp_dest_addr(dest.ip, dest.port, af, dest_addr, addr_len)) return -1;
 
-    const int sent = sendto(socket, static_cast<const char*>(data), static_cast<int>(len), 0,
-                            reinterpret_cast<sockaddr*>(&dest_addr), addr_len);
+    const auto sent = sendto(socket, static_cast<const char*>(data), socket_io_length(len), 0,
+                             reinterpret_cast<sockaddr*>(&dest_addr), addr_len);
     if (sent != RATS_SOCKET_ERROR) return sent;
 
     const int error = get_last_socket_error();
@@ -1290,8 +1299,8 @@ std::ptrdiff_t recv_udp_from(socket_t socket, void* buffer, size_t len, Address&
     sockaddr_storage sender_addr;
     socklen_t sender_addr_len = sizeof(sender_addr);
 
-    const int received = recvfrom(socket, static_cast<char*>(buffer), static_cast<int>(len), 0,
-                                  reinterpret_cast<sockaddr*>(&sender_addr), &sender_addr_len);
+    const auto received = recvfrom(socket, static_cast<char*>(buffer), socket_io_length(len), 0,
+                                   reinterpret_cast<sockaddr*>(&sender_addr), &sender_addr_len);
     if (received != RATS_SOCKET_ERROR) {
         extract_sender_peer(sender_addr, from);
         return received;
@@ -1380,8 +1389,9 @@ std::vector<uint8_t> receive_udp_data(socket_t socket, size_t buffer_size, Addre
     sockaddr_storage sender_addr;
     socklen_t sender_addr_len = sizeof(sender_addr);
 
-    int bytes_received = recvfrom(socket, (char*)buffer.data(), buffer_size, 0,
-                                 reinterpret_cast<sockaddr*>(&sender_addr), &sender_addr_len);
+    const auto bytes_received =
+        recvfrom(socket, reinterpret_cast<char*>(buffer.data()), socket_io_length(buffer_size), 0,
+                 reinterpret_cast<sockaddr*>(&sender_addr), &sender_addr_len);
 
     if (bytes_received == RATS_SOCKET_ERROR) {
         int error = get_last_socket_error();
@@ -1419,7 +1429,7 @@ std::vector<uint8_t> receive_udp_data(socket_t socket, size_t buffer_size, Addre
 
     LOG_SOCKET_DEBUG("Received " << bytes_received << " bytes from " << sender_peer.to_string());
 
-    buffer.resize(bytes_received);
+    buffer.resize(static_cast<size_t>(bytes_received));
     return buffer;
 }
 
@@ -1434,7 +1444,7 @@ void close_socket(socket_t socket, bool force) {
             lin.l_onoff = 1;
             lin.l_linger = 0;
             setsockopt(socket, SOL_SOCKET, SO_LINGER,
-                       (const char*)&lin, sizeof(lin));
+                       reinterpret_cast<const char*>(&lin), sizeof(lin));
 
             LOG_SOCKET_DEBUG("Performing shutdown for TCP socket " << socket);
 #ifdef _WIN32
@@ -1459,7 +1469,7 @@ bool is_valid_socket(socket_t socket) {
 bool set_socket_nonblocking(socket_t socket) {
 #ifdef _WIN32
     unsigned long mode = 1;
-    if (ioctlsocket(socket, FIONBIO, &mode) != 0) {
+    if (ioctlsocket(socket, static_cast<long>(FIONBIO), &mode) != 0) {
         LOG_SOCKET_ERROR("Failed to set socket to non-blocking mode (error: "
                          << socket_error_string(get_last_socket_error()) << ")");
         return false;
@@ -1486,7 +1496,7 @@ bool set_socket_nonblocking(socket_t socket) {
 bool set_socket_blocking(socket_t socket) {
 #ifdef _WIN32
     unsigned long mode = 0;
-    if (ioctlsocket(socket, FIONBIO, &mode) != 0) {
+    if (ioctlsocket(socket, static_cast<long>(FIONBIO), &mode) != 0) {
         LOG_SOCKET_ERROR("Failed to set socket to blocking mode (error: "
                          << socket_error_string(get_last_socket_error()) << ")");
         return false;

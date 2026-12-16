@@ -74,7 +74,7 @@ bool generate_node_id_from_ip(const IpAddress& ip, NodeId& out, std::mt19937& rn
     id[0] = prefix[0];
     id[1] = prefix[1];
     id[2] = static_cast<uint8_t>(prefix[2] | (byte(rng) & 0x7));  // low 3 bits random
-    for (int i = 3; i < 19; ++i) id[i] = static_cast<uint8_t>(byte(rng));
+    for (std::size_t i = 3; i < 19; ++i) id[i] = static_cast<uint8_t>(byte(rng));
     id[19] = seed;
     out = id;
     return true;

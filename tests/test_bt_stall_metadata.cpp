@@ -8,6 +8,8 @@
 #include "librats/crypto/sha1.h"
 #include "librats/core/socket.h"
 
+#include <cstring>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -52,16 +54,15 @@ Bytes build_info(const Bytes& data, std::uint32_t plen) {
 
 // ---- raw BitTorrent wire helpers (this is a hand-rolled fake peer) ----
 
+// The 68-byte BitTorrent handshake, written in place (push_back() + insert() trips GCC 14
+// -Wstringop-overflow false positives at -O2): pstrlen, pstr, 8 reserved bytes, info-hash, peer id.
 Bytes make_handshake(const InfoHash& ih, bool extensions) {
-    Bytes h;
-    h.push_back(19);
-    const char proto[] = "BitTorrent protocol";
-    h.insert(h.end(), proto, proto + 19);
-    std::uint8_t reserved[8] = {0};
-    if (extensions) reserved[5] |= 0x10;
-    h.insert(h.end(), reserved, reserved + 8);
-    h.insert(h.end(), ih.begin(), ih.end());
-    for (int i = 0; i < 20; ++i) h.push_back(std::uint8_t('A' + (i % 26)));  // arbitrary peer id
+    Bytes h(68, 0);
+    h[0] = 19;
+    std::memcpy(h.data() + 1, "BitTorrent protocol", 19);
+    if (extensions) h[20 + 5] |= 0x10;
+    std::copy(ih.begin(), ih.end(), h.begin() + 28);
+    for (std::size_t i = 0; i < 20; ++i) h[48 + i] = static_cast<std::uint8_t>('A' + i);  // arbitrary peer id
     return h;
 }
 

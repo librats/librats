@@ -628,7 +628,7 @@ to run it at the top. To use one in your own project, copy it and change
 from a clone:
 
 ```bash
-git clone https://github.com/DEgITx/librats.git
+git clone --recursive https://github.com/DEgITx/librats.git
 cd librats/nodejs
 npm install
 node examples/basic_client.js 8080                    # one terminal

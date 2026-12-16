@@ -51,6 +51,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive   # degitx common, in external/common
 
       - name: Stamp version and license
         shell: bash

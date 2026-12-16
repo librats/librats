@@ -123,6 +123,11 @@ private:
         std::vector<NodeEntry> replacements;  // standbys, up to kBucketSize
     };
 
+    // buckets_ by index. Bucket indices are ints throughout (shared-prefix lengths, and
+    // the walks in closest() step below zero), so the one conversion lives here.
+    Bucket& bucket_at(int index) { return buckets_[static_cast<std::size_t>(index)]; }
+    const Bucket& bucket_at(int index) const { return buckets_[static_cast<std::size_t>(index)]; }
+
     // The bucket `id` belongs to: its shared-prefix length with us, capped to the
     // last (catch-all) bucket. buckets_ is never empty, so this is always valid.
     int bucket_index(const NodeId& id) const noexcept;
@@ -140,7 +145,7 @@ private:
     // Enforces the two rules above for public IPs only; a same-endpoint contact that
     // has quietly changed its id is evicted here as a poisoning signal. Non-public
     // addresses are always admissible. Rare collision handling lives in this one place.
-    bool passes_ip_diversity(Bucket& b, int idx, const NodeEntry& e);
+    bool passes_ip_diversity(Bucket& b, const NodeEntry& e);
 
     // Locate the contact currently at endpoint `ep` (ip+port) anywhere in the table.
     // Only walked on a public-IP collision, so the O(table) cost is off the hot path.

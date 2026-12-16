@@ -571,7 +571,7 @@ TEST(DhtDiscoveryTest, ItsOwnAddressesAreToldFromOthers) {
     ASSERT_TRUE(stun.start());
 
     Node a(listening_config());
-    a.add_subsystem(std::make_unique<FakePortMapping>(40001));  // the router's 1.2.3.4:40001
+    a.add_subsystem(std::make_unique<FakePortMapping>(uint16_t{40001}));  // the router's 1.2.3.4:40001
     auto cfg = disc_config({});
     cfg.discover_external_ip = true;
     cfg.stun_servers = {HostEndpoint("127.0.0.1", stun.port())};

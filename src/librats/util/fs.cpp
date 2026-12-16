@@ -1,5 +1,7 @@
 #include "librats/util/fs.h"
 #include "librats/util/logger.h"
+#include <climits>
+#include <cstdint>
 #include <cstring>
 #include <cstdlib>
 #include <sys/stat.h>
@@ -127,7 +129,12 @@ char* read_file_text(const char* path, size_t* size_out) {
         return nullptr;
     }
 
-    size_t file_size = st.st_size;
+    // off_t is 64-bit; on a 32-bit target a file of 4 GiB or more would wrap here.
+    if (st.st_size < 0 || static_cast<uint64_t>(st.st_size) >= SIZE_MAX) {
+        LOG_ERROR("FS", "File too large to read into memory: " << path);
+        return nullptr;
+    }
+    const auto file_size = static_cast<size_t>(st.st_size);
     
     FILE* file = fopen(path, "rb");
     if (!file) {
@@ -178,7 +185,7 @@ void* read_file_binary(const char* path, size_t* size_out) {
     }
     
     // Allocate buffer
-    void* buffer = malloc(file_size);
+    void* buffer = malloc(static_cast<size_t>(file_size));
     if (!buffer) {
         LOG_ERROR("FS", "Failed to allocate memory for binary file: " << path);
         fclose(file);
@@ -186,7 +193,7 @@ void* read_file_binary(const char* path, size_t* size_out) {
     }
     
     // Read file
-    size_t bytes_read = fread(buffer, 1, file_size, file);
+    size_t bytes_read = fread(buffer, 1, static_cast<size_t>(file_size), file);
     fclose(file);
     
     *size_out = bytes_read;
@@ -356,7 +363,12 @@ void free_file_buffer(void* buffer) {
 bool get_current_directory(char* buffer, size_t buffer_size) {
     if (!buffer || buffer_size == 0) return false;
     
+#ifdef _WIN32
+    // _getcwd takes an int length.
+    return getcwd(buffer, static_cast<int>((std::min)(buffer_size, static_cast<size_t>(INT_MAX)))) != nullptr;
+#else
     return getcwd(buffer, buffer_size) != nullptr;
+#endif
 }
 
 bool set_current_directory(const char* path) {
@@ -659,11 +671,11 @@ bool list_directory(const char* path, std::vector<DirectoryEntry>& entries) {
         
         // Convert Windows FILETIME to Unix timestamp
         FILETIME ft = find_data.ftLastWriteTime;
-        LARGE_INTEGER li;
+        ULARGE_INTEGER li;
         li.LowPart = ft.dwLowDateTime;
         li.HighPart = ft.dwHighDateTime;
         // Convert from 100ns intervals since 1601 to seconds since 1970
-        entry.modified_time = (li.QuadPart - 116444736000000000LL) / 10000000LL;
+        entry.modified_time = (li.QuadPart - 116444736000000000ULL) / 10000000ULL;
         
         entries.push_back(entry);
         

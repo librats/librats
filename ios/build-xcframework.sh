@@ -10,6 +10,11 @@
 # matches -- the problem an XCFramework exists to solve. The macOS slice is what
 # lets `swift test` run the package's tests on the Mac itself.
 #
+# Each slice's library is ONE archive: librats plus the degitx common archives it
+# needs (the external/common submodule), merged with libtool, so a consumer of the
+# XCFramework links a single library as before. The list is the Libs line of the
+# rats.pc the slice installs, which the librats build derives from its link graph.
+#
 # --zip also writes CLibrats.xcframework.zip and prints its SwiftPM checksum, the
 # two things a release needs to publish the package as a remote binaryTarget.
 # --no-macos skips the macOS slice, for a consumer that only ships to iOS (the
@@ -41,20 +46,36 @@ CMAKE="${CMAKE:-$(command -v cmake || true)}"
 mkdir -p "${OUT_DIR}"
 OUT_DIR="$(cd "${OUT_DIR}" && pwd)"
 
-# configure + build + install one slice into ${OUT_DIR}/stage-<name>
+# configure + build + install one slice into ${OUT_DIR}/stage-<name>, then merge
+# its archives into ${OUT_DIR}/lib-<name>/librats.a
 build_slice() {
     local name="$1"; shift
     local build="${OUT_DIR}/build-${name}" stage="${OUT_DIR}/stage-${name}"
+    local merged="${OUT_DIR}/lib-${name}"
     local log="${OUT_DIR}/${name}.log"
     echo "==> ${name}"
-    rm -rf "${stage}"
+    rm -rf "${stage}" "${merged}"
     {
         "${CMAKE}" -S "${IOS_DIR}" -B "${build}" -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_INSTALL_PREFIX="${stage}" "$@" &&
         "${CMAKE}" --build "${build}" --parallel "${JOBS}" &&
         "${CMAKE}" --install "${build}"
     } > "${log}" 2>&1 || { echo "${name} failed, see ${log}:" >&2; tail -40 "${log}" >&2; exit 1; }
-    echo "    $(lipo -archs "${stage}/lib/librats.a")"
+
+    # Every -l<name> of rats.pc that is an archive in the prefix. The rest are
+    # system libraries and frameworks, which an Apple link resolves by itself
+    # today; one that it does not would also need a linkerSetting in Package.swift.
+    local archives=() flag
+    for flag in $(sed -n 's/^Libs://p' "${stage}/lib/pkgconfig/rats.pc"); do
+        case "${flag}" in
+            -l*) [[ -f "${stage}/lib/lib${flag#-l}.a" ]] && archives+=("${stage}/lib/lib${flag#-l}.a") ;;
+        esac
+    done
+    [[ ${#archives[@]} -gt 0 ]] || { echo "${name}: no archives listed in rats.pc" >&2; exit 1; }
+    mkdir -p "${merged}"
+    libtool -static -no_warning_for_no_symbols -o "${merged}/librats.a" "${archives[@]}" \
+        >> "${log}" 2>&1 || { echo "${name}: libtool failed, see ${log}" >&2; exit 1; }
+    echo "    $(lipo -archs "${merged}/librats.a"): $(basename -a "${archives[@]}" | tr '\n' ' ')"
 }
 
 build_slice ios-device \
@@ -75,7 +96,7 @@ rm -rf "${XCF}"
 echo "==> $(basename "${XCF}")"
 args=()
 for s in "${SLICES[@]}"; do
-    args+=(-library "${OUT_DIR}/stage-${s}/lib/librats.a" -headers "${OUT_DIR}/stage-${s}/include")
+    args+=(-library "${OUT_DIR}/lib-${s}/librats.a" -headers "${OUT_DIR}/stage-${s}/include")
 done
 xcodebuild -create-xcframework "${args[@]}" -output "${XCF}" > "${OUT_DIR}/xcframework.log" 2>&1 \
     || { tail -20 "${OUT_DIR}/xcframework.log" >&2; exit 1; }

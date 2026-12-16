@@ -21,6 +21,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive   # degitx common, in external/common
 
       - name: GCC 14 (Linux)
         if: runner.os == 'Linux'

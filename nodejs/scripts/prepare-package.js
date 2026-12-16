@@ -118,6 +118,23 @@ if (fs.existsSync(path.join(projectRoot, 'cmake'))) {
     );
 }
 
+// Copy degitx common (the external/common submodule): its build files, sources
+// and license. Its tests, benchmarks and docs are not built as a subproject.
+const commonRoot = path.join(projectRoot, 'external', 'common');
+if (!fs.existsSync(path.join(commonRoot, 'CMakeLists.txt'))) {
+    console.error('\n❌ ERROR: degitx common is missing from external/common.');
+    console.error('It is a git submodule: run `git submodule update --init` in the librats repository.');
+    process.exit(1);
+}
+console.log('  Copying external/common (degitx common)...');
+const commonDest = path.join(nativeSrcDir, 'external', 'common');
+for (const file of ['CMakeLists.txt', 'LICENSE', 'THIRD_PARTY_NOTICES.md']) {
+    copyFile(path.join(commonRoot, file), path.join(commonDest, file));
+}
+for (const dir of ['cmake', 'src']) {
+    copyDir(path.join(commonRoot, dir), path.join(commonDest, dir));
+}
+
 // Count copied files
 let cppCount = 0;
 let hCount = 0;
@@ -152,6 +169,7 @@ const criticalFiles = [
     { path: path.join(nativeSrcDir, 'src', 'librats', 'node', 'node.h'), desc: 'Librats node header (copied)' },
     { path: path.join(nativeSrcDir, 'src', 'librats', 'bindings', 'rats.cpp'), desc: 'Librats C ABI (copied)' },
     { path: path.join(nativeSrcDir, 'src', 'librats', 'bindings', 'rats.h'), desc: 'Librats C ABI header (copied)' },
+    { path: path.join(nativeSrcDir, 'external', 'common', 'CMakeLists.txt'), desc: 'degitx common (copied)' },
 ];
 
 let allFilesPresent = true;

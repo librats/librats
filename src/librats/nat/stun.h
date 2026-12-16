@@ -220,7 +220,7 @@ struct StunAttribute {
     
     size_t padded_length() const {
         // STUN attributes are padded to 4-byte boundary
-        return (value.size() + 3) & ~3;
+        return (value.size() + 3) & ~static_cast<size_t>(3);
     }
 };
 

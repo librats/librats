@@ -159,7 +159,6 @@ void rats_hkdf_sha256_expand(
     
     counter = 1;
     while (okm_len > 0) {
-        uint8_t outer_result[RATS_SHA256_HASH_SIZE];
         uint8_t k_pad_outer[RATS_SHA256_BLOCK_SIZE];
         
         /* Inner hash: H(K XOR ipad || T || info || counter) */

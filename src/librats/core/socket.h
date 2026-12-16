@@ -7,6 +7,8 @@
 #include <functional>
 #include <optional>
 #include <vector>
+#include <algorithm>
+#include <climits>
 #include <cstddef>
 #include <cstdint>
 
@@ -451,6 +453,20 @@ void close_socket(socket_t socket, bool force = false);
  * @return true if valid, false otherwise
  */
 bool is_valid_socket(socket_t socket);
+
+/**
+ * The length argument of one send() / recv() / sendto() / recvfrom() call: an `int` in
+ * Winsock, a `size_t` elsewhere. Clamps to what one call accepts; every caller of these
+ * calls already handles a short transfer. Keep the result in `auto`: the calls return `int`
+ * on Windows and `ssize_t` elsewhere.
+ */
+#ifdef _WIN32
+inline int socket_io_length(size_t n) {
+    return static_cast<int>((std::min)(n, static_cast<size_t>(INT_MAX)));
+}
+#else
+inline size_t socket_io_length(size_t n) { return n; }
+#endif
 
 /**
  * Set socket to non-blocking mode

@@ -139,9 +139,10 @@ try {
         '-DRATS_BUILD_EXAMPLES=OFF',
         '-DRATS_STATIC_LIBRARY=ON',
         '-DRATS_BINDINGS=ON',
-        // The bindings only need the static archive; install/package-config rules
-        // (find_package support) are unnecessary here and pull in cmake/ratsConfig.cmake.in.
-        '-DRATS_INSTALL=OFF',
+        // The addon links an install prefix (build-native/stage/<config>): the
+        // archives of librats and degitx common, their headers, and rats.pc, which
+        // binding.gyp reads the link line from (scripts/librats-link.js).
+        '-DRATS_INSTALL=ON',
         '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL'
     ];
 
@@ -171,23 +172,19 @@ try {
             cmakeArgs.push(`-G "${generator}"`);
             cmakeArgs.push('-A x64');
         }
-    } else if (isMac) {
-        // Use Unix Makefiles on macOS
+    } else {
+        // Single-configuration Makefiles: the build type is chosen here, and left
+        // unset it would be an unoptimised build.
         cmakeArgs.push('-G "Unix Makefiles"');
-    } else if (isLinux) {
-        // Use Unix Makefiles on Linux
-        cmakeArgs.push('-G "Unix Makefiles"');
+        cmakeArgs.push('-DCMAKE_BUILD_TYPE=Release');
     }
+
+    // Remove what an earlier build installed, so the check after building can
+    // only find a package this run produced.
+    const stageDir = path.join(buildDir, 'stage');
+    fs.rmSync(stageDir, { recursive: true, force: true });
 
     // Calculate the relative path from build directory to source root
-    // Remove what an earlier build left, so the check after building can only
-    // find libraries this run produced.
-    for (const stale of [path.join(buildDir, 'lib', 'Debug', 'rats.lib'),
-                         path.join(buildDir, 'lib', 'Release', 'rats.lib'),
-                         path.join(buildDir, 'lib', 'librats.a')]) {
-        fs.rmSync(stale, { force: true });
-    }
-
     const relativePath = path.relative(buildDir, projectRoot);
     const cmakeConfigCmd = `cmake ${cmakeArgs.join(' ')} "${relativePath}"`;
     exec(cmakeConfigCmd);
@@ -195,42 +192,29 @@ try {
     // Build the library
     console.log('\nBuilding librats library...');
     
-    if (isWindows) {
-        // Build both Debug and Release configurations on Windows
-        exec('cmake --build . --config Debug --parallel');
-        exec('cmake --build . --config Release --parallel');
-        console.log('\nLibrats built successfully (Debug and Release)');
-    } else {
-        exec('cmake --build . -- -j4');
-        console.log('\nLibrats built successfully');
+    // Windows builds both configurations binding.gyp can link (node-gyp's
+    // Debug and Release); a Makefile build is the one Release configuration.
+    // Each is installed into its own prefix: the two have the same file names.
+    const configs = isWindows ? ['Debug', 'Release'] : ['Release'];
+    for (const config of configs) {
+        if (isWindows) {
+            exec(`cmake --build . --config ${config} --parallel`);
+        } else {
+            exec('cmake --build . -- -j4');
+        }
+        exec(`cmake --install . --config ${config} --prefix "${path.join(stageDir, config)}"`);
     }
-
-    // Verify the library was built
-    const expectedLibPaths = isWindows 
-        ? [
-            path.join(buildDir, 'lib', 'Debug', 'rats.lib'),
-            path.join(buildDir, 'lib', 'Release', 'rats.lib')
-        ]
-        : [
-            path.join(buildDir, 'lib', 'librats.a')
-        ];
-    
+    console.log(`\nLibrats built successfully (${configs.join(' and ')})`);
     console.log('\nBuild directory:', buildDir);
 
-    let foundLib = false;
-    for (const libPath of expectedLibPaths) {
-        if (fs.existsSync(libPath)) {
-            console.log(`✓ Found library: ${libPath}`);
-            foundLib = true;
+    // binding.gyp reads the link line from rats.pc; without it there is nothing
+    // to link, so stop here rather than fail later in node-gyp.
+    for (const config of configs) {
+        const pc = path.join(stageDir, config, 'lib', 'pkgconfig', 'rats.pc');
+        if (!fs.existsSync(pc)) {
+            throw new Error(`the build installed no ${pc}`);
         }
-    }
-
-    if (!foundLib) {
-        console.warn('WARNING: Could not find built library files.');
-        console.warn('Expected paths:');
-        expectedLibPaths.forEach(p => console.warn(`  - ${p}`));
-        console.warn('The build may have failed. Check the output above.');
-        // Don't exit with error - let node-gyp try anyway
+        console.log(`✓ Installed: ${path.join(stageDir, config)}`);
     }
 
     console.log('\n✓ Librats build completed successfully!\n');

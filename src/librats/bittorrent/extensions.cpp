@@ -73,8 +73,11 @@ std::size_t bencode_value_length(const std::uint8_t* d, std::size_t n, std::size
         while (colon < n && d[colon] != ':') ++colon;
         if (colon >= n) return 0;
         std::uint64_t len = 0;
-        for (std::size_t i = pos; i < colon; ++i) len = len * 10 + std::uint64_t(d[i] - '0');
-        const std::size_t total = (colon + 1 - pos) + len;
+        for (std::size_t i = pos; i < colon; ++i) {
+            len = len * 10 + std::uint64_t(d[i] - '0');
+            if (len > n) return 0;  // longer than the whole buffer (and no overflow below)
+        }
+        const std::size_t total = (colon + 1 - pos) + static_cast<std::size_t>(len);
         return (pos + total <= n) ? total : 0;
     }
     return 0;

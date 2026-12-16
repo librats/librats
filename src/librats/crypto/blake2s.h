@@ -42,7 +42,7 @@ typedef uint32_t RatsBlakeVectorUInt32 __attribute__((ext_vector_type(4)));
 typedef uint32_t RatsBlakeVectorUInt32 __attribute__((__vector_size__(16)));
 #endif
 #else
-#undef RATS_BLAKE2S_USE_VECTOR_MATH
+#define RATS_BLAKE2S_USE_VECTOR_MATH 0
 #endif
 
 typedef struct

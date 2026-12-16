@@ -8,16 +8,11 @@
       ],
       "include_dirs": [
         "<!@(node -p \"require('node-addon-api').include\")",
-        # librats headers. "librats/bindings/rats.h" is the canonical C ABI; it
-        # pulls in librats/util/rats_export.h. These paths are the include ROOT
-        # (the parent of librats/), matching CMakeLists.txt. ../src is the
-        # repository's own tree and comes first, so a stale native-src/ snapshot
-        # can never shadow it; native-src/src is what an npm install has.
-        "../src",
-        "native-src/src",
-        # Generated headers (version.h, features.h) produced by the CMake build into
-        # build-native/src/. Mirrors PROJECT_BINARY_DIR/src in CMakeLists.txt.
-        "build-native/src"
+        # The headers scripts/build-librats.js installed, generated ones included,
+        # from whichever tree it built (the repository, or native-src/ in an npm
+        # install). Both configurations install the same headers; Release always
+        # exists.
+        "build-native/stage/Release/include"
       ],
       "dependencies": [
         "<!(node -p \"require('node-addon-api').gyp\")"
@@ -44,9 +39,9 @@
       "defines": [ "NAPI_DISABLE_CPP_EXCEPTIONS", "NODE_API_SWALLOW_UNTHROWABLE_EXCEPTIONS" ],
       "conditions": [
         ["OS=='win'", {
-          # Link the prebuilt static archive produced by scripts/build-librats.js
-          # (CMake builds rats.lib with RATS_BINDINGS=ON, so the rats_* C ABI is
-          # already inside). Plus the platform networking/crypto libs.
+          # Link what scripts/build-librats.js installed: rats.lib (built with
+          # RATS_BINDINGS=ON, so the rats_* C ABI is inside), degitx common's
+          # libraries and the system libraries, as rats.pc lists them.
           "configurations": {
             "Debug": {
               "msvs_settings": {
@@ -55,10 +50,7 @@
                 },
                 "VCLinkerTool": {
                   "AdditionalDependencies": [
-                    "<(module_root_dir)/build-native/lib/Debug/rats.lib",
-                    "ws2_32.lib",
-                    "iphlpapi.lib",
-                    "bcrypt.lib"
+                    "<!@(node scripts/librats-link.js Debug)"
                   ]
                 }
               }
@@ -70,10 +62,7 @@
                 },
                 "VCLinkerTool": {
                   "AdditionalDependencies": [
-                    "<(module_root_dir)/build-native/lib/Release/rats.lib",
-                    "ws2_32.lib",
-                    "iphlpapi.lib",
-                    "bcrypt.lib"
+                    "<!@(node scripts/librats-link.js Release)"
                   ]
                 }
               }
@@ -85,8 +74,10 @@
           ]
         }],
         ["OS=='linux'", {
+          # librats, degitx common and the system libraries, in link order, as
+          # rats.pc lists them (see scripts/librats-link.js).
           "libraries": [
-            "<(module_root_dir)/build-native/lib/librats.a"
+            "<!@(node scripts/librats-link.js Release)"
           ],
           "libraries!": [
             "-undefined dynamic_lookup"
@@ -99,7 +90,7 @@
         }],
         ["OS=='mac'", {
           "libraries": [
-            "<(module_root_dir)/build-native/lib/librats.a"
+            "<!@(node scripts/librats-link.js Release)"
           ],
           "link_settings": {
             "libraries": [

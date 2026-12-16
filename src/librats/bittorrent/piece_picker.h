@@ -148,8 +148,7 @@ private:
         return priority_[piece] != PiecePriority::DontDownload && !have_.get(piece);
     }
     DownloadingPiece& downloading_for(std::uint32_t piece);
-    void append_free_blocks(std::uint32_t piece, int count, const void* peer,
-                            std::vector<PieceBlock>& out) const;
+    void append_free_blocks(std::uint32_t piece, int count, std::vector<PieceBlock>& out) const;
 
     // ---- incremental rarest-first index ----
     // Every wanted & not-yet-have piece sits in a bucket addressed directly by
@@ -158,8 +157,8 @@ private:
     // allocation. pick_blocks() walks the buckets best-first (High priority first,
     // then ascending availability = rarest). availability is bounded by the peer
     // count (seeds live in seeds_, not here), so the inner dimension stays small.
-    static constexpr int kNumPrio = 2;  ///< High (idx 0, picked first) and Normal (idx 1)
-    static int prio_idx(PiecePriority p) noexcept {
+    static constexpr std::size_t kNumPrio = 2;  ///< High (idx 0, picked first) and Normal (idx 1)
+    static std::size_t prio_idx(PiecePriority p) noexcept {
         return p == PiecePriority::High ? 0 : 1;  // DontDownload is never bucketed
     }
     void order_insert(std::uint32_t piece);   ///< add piece to its bucket (if wanted & absent)

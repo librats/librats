@@ -177,10 +177,10 @@ bool DhtClient::start() {
     if (!impl_->data_directory.empty() && impl_->data_directory != ".") {
         impl_->runner->set_periodic(kAutosaveInterval, [this] {
             if (!impl_->node) return;
-            const auto contacts = impl_->node->routing_table().good_contacts();
+            const auto snapshot = impl_->node->routing_table().good_contacts();
             write_routing_table(routing_table_file_path(), impl_->data_directory,
-                                impl_->node->self(), contacts);
-            LOG_DEBUG("dht", "autosaved " << contacts.size() << " contact(s)");
+                                impl_->node->self(), snapshot);
+            LOG_DEBUG("dht", "autosaved " << snapshot.size() << " contact(s)");
         });
     }
 

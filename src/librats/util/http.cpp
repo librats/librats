@@ -36,7 +36,8 @@ constexpr std::size_t kMaxHeaderBytes = 32 * 1024;
 constexpr int kCancelSliceMs = 200;
 
 std::string to_lower(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return std::tolower(c); });
+    std::transform(s.begin(), s.end(), s.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return s;
 }
 
@@ -230,7 +231,8 @@ bool read_chunked(Reader& r, std::size_t pos, const Options& opt, Response& out)
             if (f == Reader::Fill::Aborted && r.stop() != Stop::Timeout) return false;
             // Truncated mid-chunk: keep whatever of it did arrive.
             const std::size_t available = r.buf().size() - pos;
-            out.body.append(r.buf(), pos, std::min<std::size_t>(available, size));
+            out.body.append(r.buf(), pos, static_cast<std::size_t>((std::min)(
+                static_cast<unsigned long long>(available), size)));
             out.truncated = true;
             return true;
         }

@@ -105,7 +105,7 @@ public:
         if (blackout) { ++d.drops; return; }
 
         const auto serial = std::chrono::nanoseconds(
-            static_cast<long long>((bytes.size() + 28) * 8 * 1e9 / d.rate_bps));
+            static_cast<long long>(static_cast<double>(bytes.size() + 28) * 8 * 1e9 / d.rate_bps));
         const auto full = std::chrono::nanoseconds(
             static_cast<long long>((udp::kMaxDatagram + 28) * 8 * 1e9 / d.rate_bps));
         const auto backlog = d.busy_until > now_ ? d.busy_until - now_ : Clock::duration::zero();
@@ -205,7 +205,7 @@ struct Flow {
 
     UdpConnection& sender() { return *tx.conn; }
     UdpConnection& receiver() { return *rx.conn; }
-    size_t delivered() const { return rx.bytes_in; }
+    size_t delivered() const { return static_cast<size_t>(rx.bytes_in); }
 
     PlaintextSecurity tx_sec, rx_sec;
     End    tx, rx;
@@ -220,9 +220,9 @@ struct Flow {
 
 /// The path, its flows, and the clock.
 struct Sim {
-    explicit Sim(double mbps, Clock::duration rtt, size_t queue_pkts, double fwd_loss = 0.0,
+    explicit Sim(double mbps, Clock::duration path_rtt, size_t queue_pkts, double fwd_loss = 0.0,
                  uint32_t seed = 1)
-        : path(mbps, rtt, queue_pkts, fwd_loss, seed), rtt(rtt) {}
+        : path(mbps, path_rtt, queue_pkts, fwd_loss, seed), rtt(path_rtt) {}
 
     /// `receive` is the receiver's: how far its window may grow.
     Flow& add(CongestionAlgorithm algo, UdpConnectionConfig receive = {}) {
@@ -261,7 +261,7 @@ struct Sim {
             if (!c.send_message(FrameHeader{MessageType::App, 0, 0}, ByteView(chunk.data(), n))) break;
             queued = true;
             if (f.to_send != SIZE_MAX) f.to_send -= n;
-            if (f.app_rate > 0) { f.app_credit -= n; allowance -= n; }
+            if (f.app_rate > 0) { f.app_credit -= static_cast<double>(n); allowance -= n; }
         }
         if (queued) c.flush(now);
     }
@@ -296,7 +296,7 @@ double payload_rate(double mbps) {
 }
 
 double mbps_of(size_t bytes, Clock::duration over) {
-    return bytes * 8.0 / std::chrono::duration<double>(over).count() / 1e6;
+    return static_cast<double>(bytes) * 8.0 / std::chrono::duration<double>(over).count() / 1e6;
 }
 
 /// The App stream frames of a forward datagram (plaintext: nothing is masked or
@@ -734,7 +734,7 @@ TEST(UdpLossRecoveryTest, APacketAcknowledgedAfterItWasGivenUpOnWidensTheReorder
     }
     h.now = h.now - 10ms + 60ms;   // packet 0 answered after 60 ms
     h.ack(pn[0]);
-    for (int i = 2; i <= 5; ++i) {
+    for (size_t i = 2; i <= 5; ++i) {
         h.now += 1ms;
         h.ack(pn[i]);
     }
@@ -749,13 +749,13 @@ TEST(UdpLossRecoveryTest, APacketAcknowledgedAfterItWasGivenUpOnWidensTheReorder
     EXPECT_EQ(h.r.path_lost(), 0u) << "reordering counted as the path's loss";
     EXPECT_FALSE(h.r.counts_packets());
     EXPECT_EQ(h.r.reorder_window(), base_window + 14ms);
-    for (int i = 6; i < 10; ++i) h.ack(pn[i]);
+    for (size_t i = 6; i < 10; ++i) h.ack(pn[i]);
 
     // Overtaken by five, a packet is now given its window.
     std::vector<uint64_t> next;
     for (int i = 0; i < 7; ++i) next.push_back(h.send());
     h.now += 60ms;
-    for (int i = 1; i <= 5; ++i) h.ack(next[i]);
+    for (size_t i = 1; i <= 5; ++i) h.ack(next[i]);
     EXPECT_EQ(h.r.retransmits(), 1u) << "the count still decided";
 
     h.r.set_impatient(true);
@@ -1074,7 +1074,7 @@ TEST(UdpCoarseClockTest, APacedSenderKeepsItsRateWhenTheHostWakesLate) {
             const size_t at = f.delivered();
             sim.run(4s, wake);
 
-            const double util = (f.delivered() - at) / 4.0 / payload_rate(100);
+            const double util = static_cast<double>(f.delivered() - at) / 4.0 / payload_rate(100);
             EXPECT_GT(util, 0.8) << to_string(algo) << " used " << util * 100
                                  << "% of the path on a host that wakes every "
                                  << std::chrono::duration_cast<std::chrono::milliseconds>(wake).count() << " ms";
@@ -1195,7 +1195,7 @@ TEST(BbrTest, FindsTheBottleneckAndKeepsTheQueueShort) {
         sim.on_step = [&] { rtts.push_back(f.sender().recovery().rtt().latest); };
         sim.run(6s);
         sim.on_step = nullptr;
-        util = (f.delivered() - start) / 6.0 / payload_rate(20);
+        util = static_cast<double>(f.delivered() - start) / 6.0 / payload_rate(20);
         out  = &f;
         std::sort(rtts.begin(), rtts.end());
         return rtts[rtts.size() / 2] - sim.rtt;
@@ -1233,7 +1233,7 @@ TEST(BbrTest, HoldsItsRateUnderRandomLoss) {
     };
     const size_t bbr_bytes  = run(CongestionAlgorithm::Bbr);
     const size_t reno_bytes = run(CongestionAlgorithm::Reno);
-    EXPECT_GT(bbr_bytes / 20.0, 0.5 * payload_rate(10)) << "under half the path at 1% loss";
+    EXPECT_GT(static_cast<double>(bbr_bytes) / 20.0, 0.5 * payload_rate(10)) << "under half the path at 1% loss";
     EXPECT_GT(bbr_bytes, 3 * reno_bytes) << "BBR held no more of a lossy path than Reno";
 }
 
@@ -1306,7 +1306,7 @@ TEST(BbrTest, RecoversFromAnOutage) {
 
     EXPECT_FALSE(f.sender().dead());
     EXPECT_GT(f.sender().recovery().congestion_events(), events) << "the outage went unnoticed";
-    EXPECT_GT((f.delivered() - start) / 3.0, 0.8 * payload_rate(20)) << "the rate never came back";
+    EXPECT_GT(static_cast<double>(f.delivered() - start) / 3.0, 0.8 * payload_rate(20)) << "the rate never came back";
 }
 
 // The same outage under Reno. A timeout collapses the window to one packet, and
@@ -1331,7 +1331,7 @@ TEST(UdpLossRecoveryTest, RenoSlowStartsOutOfATimeout) {
     EXPECT_FALSE(f.sender().dead());
     EXPECT_GT(f.sender().recovery().congestion_events(), events) << "the outage went unnoticed";
     EXPECT_FALSE(f.sender().recovery().in_recovery()) << "still repairing the outage";
-    EXPECT_GT((f.delivered() - start) / 2.0, 0.7 * payload_rate(20)) << "the rate never came back";
+    EXPECT_GT(static_cast<double>(f.delivered() - start) / 2.0, 0.7 * payload_rate(20)) << "the rate never came back";
 }
 
 // The timeouts that follow the first one while a path stays down each find a
@@ -1435,7 +1435,7 @@ TEST(BbrTest, AShallowBufferEndsStartupOnLoss) {
         << "loss above the threshold never set a long-term bound";
     const size_t start = f.delivered();
     sim.run(10s);
-    EXPECT_GT((f.delivered() - start) / 10.0, 0.6 * payload_rate(10));
+    EXPECT_GT(static_cast<double>(f.delivered() - start) / 10.0, 0.6 * payload_rate(10));
 }
 
 // Startup only raises its pacing rate, and an app-limited flow that never queues
@@ -1451,7 +1451,7 @@ TEST(BbrTest, AnAppLimitedFlowIsPacedFromTheMeasuredRoundTrip) {
         sim.run(33ms);
     }
     const PathStats st = f.sender().path_stats();
-    EXPECT_LT(st.pacing_bps, 4 * 10e6) << "pacing at " << st.pacing_bps / 1e6 << " Mbit/s on a 10 Mbit/s path";
+    EXPECT_LT(static_cast<double>(st.pacing_bps), 4 * 10e6) << "pacing at " << static_cast<double>(st.pacing_bps) / 1e6 << " Mbit/s on a 10 Mbit/s path";
     EXPECT_GT(st.pacing_bps, 10e6) << "Startup paces above the estimate, not below it";
 }
 
@@ -1666,7 +1666,7 @@ TEST(BbrTest, ACallOnARadioThatHoldsPacketsInOrderGetsItsRate) {
         sim.run(500ms);
         Video video{sim, f, 1, 150ms};
         for (int i = 0; i < 80; ++i) {   // 8 s, retargeted every 100 ms
-            const double estimate = f.sender().path_stats().bandwidth_bps / 1e6;
+            const double estimate = static_cast<double>(f.sender().path_stats().bandwidth_bps) / 1e6;
             video.mbps = (std::max)(1.0, (std::min)(0.9 * estimate, 8.0));
             video.play(100ms);
         }
@@ -1701,7 +1701,7 @@ TEST(BbrTest, AVerificationThatFindsTheQueueOursIsBelievedForAWhile) {
         sim.run(500ms);
         Video video{sim, f, 0.15, 120ms};
         for (int i = 0; i < 200; ++i) {   // 20 s, retargeted every 100 ms
-            const double estimate = f.sender().path_stats().bandwidth_bps / 1e6;
+            const double estimate = static_cast<double>(f.sender().path_stats().bandwidth_bps) / 1e6;
             video.mbps = (std::max)(0.15, (std::min)(0.9 * estimate, 0.9));
             video.play(100ms);
         }
@@ -1734,7 +1734,7 @@ TEST(BbrTest, AVerificationOverADeepBufferDoesNotFeedOnItsOwnQueue) {
         sim.run(500ms);
         Video video{sim, f, 1, 150ms};
         for (int i = 0; i < 200; ++i) {   // 20 s, retargeted every 100 ms
-            const double estimate = f.sender().path_stats().bandwidth_bps / 1e6;
+            const double estimate = static_cast<double>(f.sender().path_stats().bandwidth_bps) / 1e6;
             video.mbps = (std::max)(1.0, (std::min)(0.9 * estimate, 8.0));
             video.play(100ms);
         }
@@ -1821,7 +1821,7 @@ TEST(BbrTest, AVerificationPadsOnlyWhatItsVerdictNeeds) {
         sim.run(500ms);
         Video video{sim, f, 1, 150ms};
         for (int i = 0; i < 300; ++i) {   // 30 s, retargeted every 100 ms
-            const double estimate = f.sender().path_stats().bandwidth_bps / 1e6;
+            const double estimate = static_cast<double>(f.sender().path_stats().bandwidth_bps) / 1e6;
             video.mbps = (std::max)(1.0, (std::min)(0.9 * estimate, 8.0));
             video.play(100ms);
         }
@@ -1878,7 +1878,7 @@ TEST(BbrTest, JitterDoesNotHoldDownACallSizedToTheEstimate) {
         sim.run(500ms);
         Video video{sim, f, 1};
         for (int i = 0; i < 100; ++i) {
-            const double estimate = f.sender().path_stats().bandwidth_bps / 1e6;
+            const double estimate = static_cast<double>(f.sender().path_stats().bandwidth_bps) / 1e6;
             video.mbps = (std::max)(0.15, (std::min)(0.9 * estimate, 8.0));
             video.play(100ms);
         }
@@ -1907,7 +1907,7 @@ TEST(BbrTest, AProbeOnAJitteryPathFindsALinkThatWidened) {
         Video video{sim, f, 1, 120ms};
         const auto follow = [&](Clock::duration d) {
             for (auto t = Clock::duration::zero(); t < d; t += 100ms) {
-                const double estimate = f.sender().path_stats().bandwidth_bps / 1e6;
+                const double estimate = static_cast<double>(f.sender().path_stats().bandwidth_bps) / 1e6;
                 video.mbps = (std::max)(0.15, (std::min)(0.9 * estimate, 8.0));
                 video.play(100ms);
             }
@@ -1965,7 +1965,7 @@ TEST(UdpLossRecoveryTest, RepairSymbolsDoNotOverloadALinkTheVideoNearlyFills) {
         Video video{sim, f, 0.15, 120ms};
         const auto follow = [&](Clock::duration d) {
             for (auto t = Clock::duration::zero(); t < d; t += 100ms) {
-                const double estimate = f.sender().path_stats().bandwidth_bps / 1e6;
+                const double estimate = static_cast<double>(f.sender().path_stats().bandwidth_bps) / 1e6;
                 video.mbps = (std::max)(0.15, (std::min)(0.9 * estimate, 0.9));
                 video.play(100ms);
             }
@@ -2117,7 +2117,7 @@ TEST(BbrTest, RandomLossOnALongPathLeavesASenderThatRunsDryItsWindow) {
     const double dropped = double(after.live_expired - before.live_expired) /
                            double(after.live_sent - before.live_sent);
     EXPECT_LT(dropped, 0.02) << "frames given up: " << dropped * 100 << "%, estimate "
-                             << bbr(f.sender()).bw() * 8e-6 << " Mbit/s";
+                             << static_cast<double>(bbr(f.sender()).bw()) * 8e-6 << " Mbit/s";
 }
 
 // BBRv3 reads 2% of loss as a probe gone too far whatever the path, so on a
@@ -2132,7 +2132,7 @@ TEST(BbrTest, AProbeIsJudgedByTheLossThePathDoesNotHaveByItself) {
     f.to_send = SIZE_MAX;
     sim.run(20s);
     EXPECT_FALSE(f.sender().dead());
-    EXPECT_GT(f.delivered() / 20.0, 0.72 * payload_rate(10))
+    EXPECT_GT(static_cast<double>(f.delivered()) / 20.0, 0.72 * payload_rate(10))
         << mbps_of(f.delivered(), 20s) << " Mbit/s of a 10 Mbit/s path that loses 5%";
 }
 
@@ -2333,7 +2333,7 @@ TEST(BbrTest, TheEstimateFollowsTheLinkDownUnderASourceItCannotCarry) {
     sim.path.fwd().rate_bps = 3e6;
     video.play(12s);
     EXPECT_LT(bbr(f.sender()).max_bw(), 1.3 * 3e6 / 8)
-        << "estimate " << bbr(f.sender()).max_bw() * 8 / 1e6 << " Mbit/s on a 3 Mbit/s link";
+        << "estimate " << static_cast<double>(bbr(f.sender()).max_bw()) * 8 / 1e6 << " Mbit/s on a 3 Mbit/s link";
 }
 
 // After an outage the first acknowledgement says the path is back. The window goes

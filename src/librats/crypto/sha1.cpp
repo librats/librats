@@ -60,11 +60,11 @@ void SHA1::process_block() {
     uint32_t w[80];
     
     // Break chunk into sixteen 32-bit big-endian words
-    for (int i = 0; i < 16; i++) {
-        w[i] = (buffer[i * 4] << 24) | 
-               (buffer[i * 4 + 1] << 16) | 
-               (buffer[i * 4 + 2] << 8) | 
-               (buffer[i * 4 + 3]);
+    for (size_t i = 0; i < 16; i++) {
+        w[i] = (static_cast<uint32_t>(buffer[i * 4]) << 24) |
+               (static_cast<uint32_t>(buffer[i * 4 + 1]) << 16) |
+               (static_cast<uint32_t>(buffer[i * 4 + 2]) << 8) |
+               static_cast<uint32_t>(buffer[i * 4 + 3]);
     }
     
     // Extend the sixteen 32-bit words into eighty 32-bit words
@@ -165,7 +165,7 @@ std::array<uint8_t, 20> SHA1::finalize_bytes() {
 
     std::array<uint8_t, 20> out{};
     const uint32_t h[5] = {h0, h1, h2, h3, h4};
-    for (int i = 0; i < 5; i++) {
+    for (size_t i = 0; i < 5; i++) {
         out[i * 4]     = static_cast<uint8_t>(h[i] >> 24);
         out[i * 4 + 1] = static_cast<uint8_t>(h[i] >> 16);
         out[i * 4 + 2] = static_cast<uint8_t>(h[i] >> 8);

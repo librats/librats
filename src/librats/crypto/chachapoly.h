@@ -20,7 +20,7 @@ extern "C" {
 /* Sentinel returned by the decrypt functions on authentication failure.
  * A successful decryption returns the plaintext length, which may legitimately
  * be 0 (an empty-but-authenticated message), so failure needs a distinct value. */
-#define RATS_CHACHAPOLY_DECRYPT_FAILED ((size_t)-1)
+#define RATS_CHACHAPOLY_DECRYPT_FAILED SIZE_MAX
 
 /**
  * Encrypt plaintext with ChaCha20-Poly1305 AEAD

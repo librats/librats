@@ -479,13 +479,13 @@ void LiveSender::release_memory() noexcept {
 bool LiveReceiver::is_done(uint64_t id) const noexcept {
     if (done_.empty()) return false;
     const uint64_t slot = id % kWindow;
-    return (done_[slot / 64] >> (slot % 64)) & 1;
+    return (done_[static_cast<std::size_t>(slot / 64)] >> (slot % 64)) & 1;
 }
 
 void LiveReceiver::mark_done(uint64_t id) {
     if (done_.empty()) done_.assign(kWindow / 64, 0);
     const uint64_t slot = id % kWindow;
-    done_[slot / 64] |= uint64_t{1} << (slot % 64);
+    done_[static_cast<std::size_t>(slot / 64)] |= uint64_t{1} << (slot % 64);
 }
 
 void LiveReceiver::advance(uint64_t floor, HoldAccount& account) {
@@ -498,7 +498,7 @@ void LiveReceiver::advance(uint64_t floor, HoldAccount& account) {
     } else {
         for (uint64_t id = floor_; id < floor; ++id) {
             const uint64_t slot = id % kWindow;
-            done_[slot / 64] &= ~(uint64_t{1} << (slot % 64));
+            done_[static_cast<std::size_t>(slot / 64)] &= ~(uint64_t{1} << (slot % 64));
         }
     }
     floor_ = floor;

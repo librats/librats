@@ -4,6 +4,7 @@
 #include "librats/util/os.h"
 #include "librats/core/socket.h"
 #include <algorithm>
+#include <cctype>
 #include <random>
 #include <sstream>
 #include <iomanip>
@@ -650,7 +651,6 @@ void MdnsClient::extract_service_from_response(const DnsMessage& response, const
     
     bool has_ptr = false;
     bool has_srv = false;
-    bool has_txt = false;
     
     // Process all answer records
     for (const auto& record : response.answers) {
@@ -680,7 +680,6 @@ void MdnsClient::extract_service_from_response(const DnsMessage& response, const
         else if (record.type == DnsRecordType::TXT) {
             // TXT records don't use DNS compression, use data directly
             service.txt_records = decode_txt_record(record.data);
-            has_txt = true;
             LOG_MDNS_DEBUG("Found TXT record with " << service.txt_records.size() << " entries");
         }
     }
@@ -718,8 +717,9 @@ bool MdnsClient::same_dns_name(std::string a, std::string b) {
     // DNS names compare case-insensitively, with or without the root's trailing dot.
     while (!a.empty() && a.back() == '.') a.pop_back();
     while (!b.empty() && b.back() == '.') b.pop_back();
-    std::transform(a.begin(), a.end(), a.begin(), ::tolower);
-    std::transform(b.begin(), b.end(), b.begin(), ::tolower);
+    const auto lower = [](unsigned char c) { return static_cast<char>(std::tolower(c)); };
+    std::transform(a.begin(), a.end(), a.begin(), lower);
+    std::transform(b.begin(), b.end(), b.begin(), lower);
     return a == b;
 }
 
@@ -804,7 +804,7 @@ DnsMessage MdnsClient::create_announcement_message() {
     return announcement;
 }
 
-DnsMessage MdnsClient::create_response_message(const DnsQuestion& question) {
+DnsMessage MdnsClient::create_response_message(const DnsQuestion& /*question*/) {
     return create_announcement_message(); // Same as announcement for simplicity
 }
 
@@ -919,7 +919,8 @@ bool MdnsClient::read_resource_records(const std::vector<uint8_t>& data, size_t&
         
         // Store offset for DNS compression resolution
         record.data_offset_in_packet = offset;
-        record.data.assign(data.begin() + offset, data.begin() + offset + data_length);
+        record.data.assign(data.begin() + static_cast<std::ptrdiff_t>(offset),
+                           data.begin() + static_cast<std::ptrdiff_t>(offset + data_length));
         offset += data_length;
         
         records.push_back(std::move(record));
@@ -1024,7 +1025,7 @@ std::string MdnsClient::read_dns_name(const std::vector<uint8_t>& buffer, size_t
                 jumped = true;
             }
             
-            uint16_t pointer = ((length & 0x3F) << 8) | buffer[offset++];
+            const auto pointer = static_cast<uint16_t>(((length & 0x3F) << 8) | buffer[offset++]);
             
             // Validate pointer doesn't point beyond buffer or forward (potential loop)
             if (pointer >= buffer.size()) {
@@ -1084,7 +1085,7 @@ uint16_t MdnsClient::read_uint16(const std::vector<uint8_t>& buffer, size_t& off
         throw std::out_of_range("Buffer too small for uint16");
     }
     
-    uint16_t value = (static_cast<uint16_t>(buffer[offset]) << 8) | buffer[offset + 1];
+    const auto value = static_cast<uint16_t>((buffer[offset] << 8) | buffer[offset + 1]);
     offset += 2;
     return value;
 }
@@ -1257,8 +1258,9 @@ bool MdnsClient::send_multicast_packet(const std::vector<uint8_t>& packet) {
     inet_pton(AF_INET, MDNS_MULTICAST_IPv4.c_str(), &dest_addr.sin_addr);
     dest_addr.sin_port = htons(MDNS_PORT);
     
-    int sent = sendto(multicast_socket_, reinterpret_cast<const char*>(packet.data()), 
-                      static_cast<int>(packet.size()), 0, reinterpret_cast<sockaddr*>(&dest_addr), sizeof(dest_addr));
+    const auto sent = sendto(multicast_socket_, reinterpret_cast<const char*>(packet.data()),
+                             socket_io_length(packet.size()), 0,
+                             reinterpret_cast<sockaddr*>(&dest_addr), sizeof(dest_addr));
     
     if (sent < 0 || static_cast<size_t>(sent) != packet.size()) {
 #ifdef _WIN32

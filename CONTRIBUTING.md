@@ -43,7 +43,7 @@ Before contributing, ensure you have:
 1. Fork the repository on GitHub
 2. Clone your fork locally:
    ```bash
-   git clone https://github.com/YOUR_USERNAME/librats.git
+   git clone --recursive https://github.com/YOUR_USERNAME/librats.git
    cd librats
    ```
 3. Add the upstream repository:
@@ -78,6 +78,7 @@ ctest --output-on-failure
 | `RATS_BUILD_EXAMPLES` | `OFF` | Build the `examples/` programs |
 | `RATS_ENABLE_ASAN` | `OFF` | Enable AddressSanitizer |
 | `RATS_ENABLE_TSAN` | `OFF` | Enable ThreadSanitizer (mutually exclusive with ASAN) |
+| `RATS_WARNINGS_AS_ERRORS` | `OFF` | Treat compiler warnings as errors (CI turns it on) |
 | `RATS_BINDINGS` | `ON` | Enable C API bindings |
 | `RATS_INSTALL` | `ON` | Generate install/export targets (`find_package(rats)`) |
 | `RATS_CROSSCOMPILING` | `OFF` | Force cross-compilation flags |
@@ -301,7 +302,10 @@ Ensure your changes work on all platforms by checking CI results.
    ctest --output-on-failure
    ```
 
-6. **Check for compiler warnings**: Build with `-Wall -Wextra`
+6. **Check for compiler warnings**: configure with `-DRATS_WARNINGS_AS_ERRORS=ON`, as CI does.
+   librats is built with degitx common's warning set (`cmake/RatsWarnings.cmake`: `/W4` on MSVC,
+   `-Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow -Wold-style-cast …`
+   elsewhere), and the 32-bit Android ABIs see conversions a 64-bit build does not
 
 ### Submitting a PR
 

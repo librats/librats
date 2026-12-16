@@ -36,7 +36,7 @@ struct RATS_API Address {
     uint16_t  port = 0;
 
     Address() = default;
-    Address(IpAddress ip, uint16_t port) : ip(ip), port(port) {}
+    Address(IpAddress ip_address, uint16_t port_number) : ip(ip_address), port(port_number) {}
 
     /// Build from a numeric IP literal + port. The literal MUST be a valid
     /// IPv4/IPv6 address (hostnames belong in a HostEndpoint); an invalid literal

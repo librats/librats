@@ -1,0 +1,10 @@
+prefix=@RATS_PC_PREFIX@
+libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
+includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+
+Name: librats
+Description: Peer-to-peer networking library
+URL: https://github.com/DEgITx/librats
+Version: @PROJECT_VERSION@
+Cflags: -I${includedir}
+Libs: -L${libdir} @RATS_PC_LIBS@

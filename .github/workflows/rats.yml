@@ -27,6 +27,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive   # degitx common, in external/common
       
       - name: Set architecture (Unix)
         if: runner.os != 'Windows'
@@ -67,7 +69,7 @@ jobs:
       
       - name: Configure CMake
         run: |
-          cmake -B build -DCMAKE_BUILD_TYPE=${{ matrix.build-type }} -DRATS_BUILD_TESTS=ON -DRATS_BUILD_CLIENT=ON -DRATS_BUILD_EXAMPLES=ON -DRATS_BITTORRENT=${{ matrix.build-type == 'Debug' && 'ON' || 'OFF' }} -DRATS_DHT_SPIDER=${{ matrix.build-type == 'Debug' && 'ON' || 'OFF' }}
+          cmake -B build -DCMAKE_BUILD_TYPE=${{ matrix.build-type }} -DRATS_WARNINGS_AS_ERRORS=ON -DRATS_BUILD_TESTS=ON -DRATS_BUILD_CLIENT=ON -DRATS_BUILD_EXAMPLES=ON -DRATS_BITTORRENT=${{ matrix.build-type == 'Debug' && 'ON' || 'OFF' }} -DRATS_DHT_SPIDER=${{ matrix.build-type == 'Debug' && 'ON' || 'OFF' }}
       
       - name: Build
         run: |
@@ -79,16 +81,30 @@ jobs:
         working-directory: build
         run: |
           ctest --output-on-failure -C ${{ matrix.build-type }}
+
+      # What a find_package(rats) consumer gets: the installed package must find
+      # degitx common on its own and link (test_package links every exported class).
+      - name: Check the installed package
+        if: matrix.build-type == 'Release'
+        shell: bash
+        run: |
+          cmake --install build --config Release --prefix stage
+          cmake -S test_package -B build-test-package -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_PREFIX_PATH="${{ github.workspace }}/stage"
+          cmake --build build-test-package --config Release
+          if [ -f build-test-package/Release/test_package.exe ]; then
+            build-test-package/Release/test_package.exe
+          else
+            build-test-package/test_package
+          fi
       
       - name: Prepare artifacts (Linux)
         if: runner.os == 'Linux' && matrix.build-type == 'Release'
         run: |
-          mkdir -p artifacts/linux/include
+          # An install prefix: librats and degitx common's archives, the headers of
+          # both (generated ones included), the CMake packages and rats.pc.
+          cmake --install build --config Release --prefix artifacts/linux
           cp build/bin/rats-client artifacts/linux/
-          cp build/lib/librats.a artifacts/linux/
-          # Headers live under src/<subsystem>/ and are included as "core/...", "node/..."
-          # etc., so preserve the directory tree (src/*.h matches nothing post-refactor).
-          rsync -am --include='*/' --include='*.h' --exclude='*' src/ artifacts/linux/include/
           cd artifacts
           if [ "${{ github.event_name }}" == "release" ]; then
             VERSION=${{ github.ref_name }}
@@ -100,17 +116,10 @@ jobs:
       - name: Prepare artifacts (Windows)
         if: runner.os == 'Windows' && matrix.build-type == 'Release'
         run: |
-          mkdir -p artifacts/windows/include
+          # An install prefix: librats and degitx common's libraries, the headers of
+          # both (generated ones included), the CMake packages and rats.pc.
+          cmake --install build --config Release --prefix artifacts/windows
           cp build/bin/Release/rats-client.exe artifacts/windows/
-          cp build/lib/Release/rats.lib artifacts/windows/
-          # Headers live under src/<subsystem>/ and are included as "core/...", "node/..."
-          # etc., so preserve the directory tree (src/*.h matches nothing post-refactor).
-          $src = (Resolve-Path src).Path
-          Get-ChildItem -Path src -Recurse -Filter *.h | ForEach-Object {
-            $dest = Join-Path artifacts/windows/include $_.FullName.Substring($src.Length + 1)
-            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dest) | Out-Null
-            Copy-Item $_.FullName -Destination $dest
-          }
           cd artifacts
           if ("${{ github.event_name }}" -eq "release") {
             $VERSION = "${{ github.ref_name }}"
@@ -122,12 +131,10 @@ jobs:
       - name: Prepare artifacts (macOS)
         if: runner.os == 'macOS' && matrix.build-type == 'Release'
         run: |
-          mkdir -p artifacts/macos/include
+          # An install prefix: librats and degitx common's archives, the headers of
+          # both (generated ones included), the CMake packages and rats.pc.
+          cmake --install build --config Release --prefix artifacts/macos
           cp build/bin/rats-client artifacts/macos/
-          cp build/lib/librats.a artifacts/macos/
-          # Headers live under src/<subsystem>/ and are included as "core/...", "node/..."
-          # etc., so preserve the directory tree (src/*.h matches nothing post-refactor).
-          rsync -am --include='*/' --include='*.h' --exclude='*' src/ artifacts/macos/include/
           cd artifacts
           if [ "${{ github.event_name }}" == "release" ]; then
             VERSION=${{ github.ref_name }}

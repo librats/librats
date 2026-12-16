@@ -695,7 +695,7 @@ TEST(UdpMuxTest, ARelayedConnectionThatEndsEndsItsCircuit) {
 /// rebind() is the NAT handing the inside a new mapping: another outside port,
 /// the old one gone.
 struct UserspaceNat {
-    explicit UserspaceNat(const Address& target) : target(target) {
+    explicit UserspaceNat(const Address& outside_target) : target(outside_target) {
         inside  = loopback_socket();
         outside = loopback_socket();
         inside_addr = Address{"127.0.0.1", static_cast<uint16_t>(get_bound_port(inside))};
@@ -1295,7 +1295,7 @@ TEST(TransportUdpTest, TwoNodesConnectOverUdp) {
 
     std::mutex               mutex;
     std::vector<std::string> received;
-    server.on("echo", [&](Peer peer, ByteView payload) {
+    server.on("echo", [&](Peer /*peer*/, ByteView payload) {
         std::lock_guard<std::mutex> lock(mutex);
         received.emplace_back(reinterpret_cast<const char*>(payload.data()), payload.size());
     });
@@ -1662,4 +1662,4 @@ TEST_P(NodeLiveTest, ArrivesOnTheChannelsHandlerAndIsCounted) {
 }
 
 INSTANTIATE_TEST_SUITE_P(BothWires, NodeLiveTest, ::testing::Values(TransportKind::Udp, TransportKind::Tcp),
-                         [](const auto& info) { return std::string(to_string(info.param)); });
+                         [](const auto& param_info) { return std::string(to_string(param_info.param)); });

@@ -786,7 +786,7 @@ TEST(UdpConnectionTest, AStatelessResetEndsTheConnection) {
     Bytes reset(udp::kMinShortPacket + 4, 0x33);
     reset[0] = 0x41;
     const udp::Cid to = p.a.conn->local_cid();
-    for (int i = 0; i < 8; ++i) reset[1 + i] = static_cast<uint8_t>(to >> (56 - 8 * i));
+    for (size_t i = 0; i < 8; ++i) reset[1 + i] = static_cast<uint8_t>(to >> (56 - 8 * i));
     Bytes wrong = reset;
     p.b.reset_token(p.b.conn->local_cid(), reset.data() + reset.size() - udp::kResetTokenSize);
 
@@ -1088,7 +1088,7 @@ TEST(UdpConnectionTest, AStatelessResetFromANewAddressEndsTheConnection) {
     Bytes reset(udp::kMinShortPacket + 4, 0x33);
     reset[0] = 0x41;
     const udp::Cid to = p.a.conn->local_cid();
-    for (int i = 0; i < 8; ++i) reset[1 + i] = static_cast<uint8_t>(to >> (56 - 8 * i));
+    for (size_t i = 0; i < 8; ++i) reset[1 + i] = static_cast<uint8_t>(to >> (56 - 8 * i));
     p.b.reset_token(p.b.conn->local_cid(), reset.data() + reset.size() - udp::kResetTokenSize);
     p.net.inject(kForger, p.a.addr(), reset);
     ASSERT_TRUE(p.run_until([&] { return p.a.conn->dead(); }, 100ms));

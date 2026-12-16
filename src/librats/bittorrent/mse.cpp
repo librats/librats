@@ -51,7 +51,7 @@ std::size_t random_pad_len() {
 // read off the wire anyway (the info-hash travels in the clear in step 1 of the
 // plaintext handshake we would otherwise have sent).
 
-constexpr int kLimbs = 24;  // 24 * 32 = 768 bits
+constexpr std::size_t kLimbs = 24;  // 24 * 32 = 768 bits
 using Num = std::array<std::uint32_t, kLimbs>;
 
 /// P, big-endian. Note the top 64 bits are all ones, so 2^767 < P < 2^768 —
@@ -83,7 +83,7 @@ void to_be(const Num& n, std::uint8_t* out) {
 }
 
 int cmp(const Num& a, const Num& b) {
-    for (int i = kLimbs - 1; i >= 0; --i) {
+    for (std::size_t i = kLimbs; i-- > 0;) {
         if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
     }
     return 0;
@@ -92,7 +92,7 @@ int cmp(const Num& a, const Num& b) {
 /// a += b, returning the carry out of the top limb.
 std::uint32_t add_in_place(Num& a, const Num& b) {
     std::uint64_t carry = 0;
-    for (int i = 0; i < kLimbs; ++i) {
+    for (std::size_t i = 0; i < kLimbs; ++i) {
         const std::uint64_t s = std::uint64_t(a[i]) + b[i] + carry;
         a[i]  = std::uint32_t(s);
         carry = s >> 32;
@@ -103,7 +103,7 @@ std::uint32_t add_in_place(Num& a, const Num& b) {
 /// a -= b, returning the borrow out of the top limb.
 std::uint32_t sub_in_place(Num& a, const Num& b) {
     std::uint64_t borrow = 0;
-    for (int i = 0; i < kLimbs; ++i) {
+    for (std::size_t i = 0; i < kLimbs; ++i) {
         const std::uint64_t d = std::uint64_t(a[i]) - b[i] - borrow;
         a[i]   = std::uint32_t(d);
         borrow = (d >> 32) & 1;
@@ -156,9 +156,9 @@ void mont_mul(const Num& a, const Num& b, Num& out) {
     const Group& g = group();
     std::uint32_t t[kLimbs + 2] = {0};
 
-    for (int i = 0; i < kLimbs; ++i) {
+    for (std::size_t i = 0; i < kLimbs; ++i) {
         std::uint64_t carry = 0;
-        for (int j = 0; j < kLimbs; ++j) {
+        for (std::size_t j = 0; j < kLimbs; ++j) {
             const std::uint64_t s = std::uint64_t(t[j]) + std::uint64_t(a[j]) * b[i] + carry;
             t[j]  = std::uint32_t(s);
             carry = s >> 32;
@@ -172,7 +172,7 @@ void mont_mul(const Num& a, const Num& b, Num& out) {
         // t += m * P, which zeroes t[0]; the result is shifted down one limb as it
         // is written, which is the division by 2^32 the Montgomery step needs.
         carry = (std::uint64_t(t[0]) + std::uint64_t(m) * g.p[0]) >> 32;
-        for (int j = 1; j < kLimbs; ++j) {
+        for (std::size_t j = 1; j < kLimbs; ++j) {
             const std::uint64_t s2 = std::uint64_t(t[j]) + std::uint64_t(m) * g.p[j] + carry;
             t[j - 1] = std::uint32_t(s2);
             carry    = s2 >> 32;
@@ -182,7 +182,7 @@ void mont_mul(const Num& a, const Num& b, Num& out) {
         t[kLimbs]     = t[kLimbs + 1] + std::uint32_t(s >> 32);
     }
 
-    for (int i = 0; i < kLimbs; ++i) out[i] = t[i];
+    for (std::size_t i = 0; i < kLimbs; ++i) out[i] = t[i];
     if (t[kLimbs] != 0 || cmp(out, g.p) >= 0) sub_in_place(out, g.p);
 }
 

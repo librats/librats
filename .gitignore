@@ -13,6 +13,8 @@ cmake_install.cmake
 Makefile
 *.cmake
 !CMakeLists.txt
+# CMake modules of the project itself
+!/cmake/*.cmake
 
 # C++ artifacts
 *.o

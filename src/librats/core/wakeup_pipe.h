@@ -72,7 +72,7 @@ public:
         socklen_t len;
         for (;;) {
             len = sizeof(from);
-            const int n = recvfrom(sock_, reinterpret_cast<char*>(buf), sizeof(buf), 0,
+            const auto n = recvfrom(sock_, reinterpret_cast<char*>(buf), sizeof(buf), 0,
                                    reinterpret_cast<sockaddr*>(&from), &len);
             if (n <= 0) break;  // EWOULDBLOCK / drained (socket is non-blocking)
         }

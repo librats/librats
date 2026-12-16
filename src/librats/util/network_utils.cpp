@@ -76,7 +76,7 @@ std::vector<std::string> get_local_interface_addresses_v4() {
     PIP_ADAPTER_UNICAST_ADDRESS pUnicast = nullptr;
     
     do {
-        pAddresses = (IP_ADAPTER_ADDRESSES*)malloc(outBufLen);
+        pAddresses = static_cast<IP_ADAPTER_ADDRESSES*>(malloc(outBufLen));
         if (pAddresses == nullptr) {
             LOG_NETUTILS_ERROR("Memory allocation failed for GetAdaptersAddresses");
             return addresses;
@@ -98,7 +98,7 @@ std::vector<std::string> get_local_interface_addresses_v4() {
             pUnicast = pCurrAddresses->FirstUnicastAddress;
             while (pUnicast != nullptr) {
                 if (pUnicast->Address.lpSockaddr->sa_family == AF_INET) {
-                    sockaddr_in* sockaddr_ipv4 = (sockaddr_in*)pUnicast->Address.lpSockaddr;
+                    sockaddr_in* sockaddr_ipv4 = reinterpret_cast<sockaddr_in*>(pUnicast->Address.lpSockaddr);
                     char ip_str[INET_ADDRSTRLEN];
                     inet_ntop(AF_INET, &sockaddr_ipv4->sin_addr, ip_str, INET_ADDRSTRLEN);
                     std::string ip_address(ip_str);
@@ -130,8 +130,9 @@ std::vector<std::string> get_local_interface_addresses_v4() {
         
         if (ifa->ifa_addr->sa_family == AF_INET) {
             char ip_str[INET_ADDRSTRLEN];
-            struct sockaddr_in* addr_in = (struct sockaddr_in*)ifa->ifa_addr;
-            inet_ntop(AF_INET, &addr_in->sin_addr, ip_str, INET_ADDRSTRLEN);
+            sockaddr_in addr_in{};  // copied: a sockaddr* promises less alignment
+            std::memcpy(&addr_in, ifa->ifa_addr, sizeof(addr_in));
+            inet_ntop(AF_INET, &addr_in.sin_addr, ip_str, INET_ADDRSTRLEN);
             std::string ip_address(ip_str);
             addresses.push_back(ip_address);
             LOG_NETUTILS_DEBUG("Found local IPv4 address: " << ip_address << " on interface " << ifa->ifa_name);
@@ -160,7 +161,7 @@ std::vector<std::string> get_local_interface_addresses_v6() {
     PIP_ADAPTER_UNICAST_ADDRESS pUnicast = nullptr;
     
     do {
-        pAddresses = (IP_ADAPTER_ADDRESSES*)malloc(outBufLen);
+        pAddresses = static_cast<IP_ADAPTER_ADDRESSES*>(malloc(outBufLen));
         if (pAddresses == nullptr) {
             LOG_NETUTILS_ERROR("Memory allocation failed for GetAdaptersAddresses");
             return addresses;
@@ -182,7 +183,7 @@ std::vector<std::string> get_local_interface_addresses_v6() {
             pUnicast = pCurrAddresses->FirstUnicastAddress;
             while (pUnicast != nullptr) {
                 if (pUnicast->Address.lpSockaddr->sa_family == AF_INET6) {
-                    sockaddr_in6* sockaddr_ipv6 = (sockaddr_in6*)pUnicast->Address.lpSockaddr;
+                    sockaddr_in6* sockaddr_ipv6 = reinterpret_cast<sockaddr_in6*>(pUnicast->Address.lpSockaddr);
                     char ip_str[INET6_ADDRSTRLEN];
                     inet_ntop(AF_INET6, &sockaddr_ipv6->sin6_addr, ip_str, INET6_ADDRSTRLEN);
                     std::string ip_address(ip_str);
@@ -214,8 +215,9 @@ std::vector<std::string> get_local_interface_addresses_v6() {
         
         if (ifa->ifa_addr->sa_family == AF_INET6) {
             char ip_str[INET6_ADDRSTRLEN];
-            struct sockaddr_in6* addr_in6 = (struct sockaddr_in6*)ifa->ifa_addr;
-            inet_ntop(AF_INET6, &addr_in6->sin6_addr, ip_str, INET6_ADDRSTRLEN);
+            sockaddr_in6 addr_in6{};  // copied: a sockaddr* promises less alignment
+            std::memcpy(&addr_in6, ifa->ifa_addr, sizeof(addr_in6));
+            inet_ntop(AF_INET6, &addr_in6.sin6_addr, ip_str, INET6_ADDRSTRLEN);
             std::string ip_address(ip_str);
             addresses.push_back(ip_address);
             LOG_NETUTILS_DEBUG("Found local IPv6 address: " << ip_address << " on interface " << ifa->ifa_name);
@@ -262,8 +264,9 @@ std::string resolve_hostname(const std::string& hostname) {
     }
     
     char ip_str[INET_ADDRSTRLEN];
-    struct sockaddr_in* addr_in = (struct sockaddr_in*)result->ai_addr;
-    inet_ntop(AF_INET, &addr_in->sin_addr, ip_str, INET_ADDRSTRLEN);
+    sockaddr_in addr_in{};  // copied: a sockaddr* promises less alignment
+    std::memcpy(&addr_in, result->ai_addr, sizeof(addr_in));
+    inet_ntop(AF_INET, &addr_in.sin_addr, ip_str, INET_ADDRSTRLEN);
     
     freeaddrinfo(result);
     
@@ -311,8 +314,9 @@ std::string resolve_hostname_v6(const std::string& hostname) {
     }
     
     char ip_str[INET6_ADDRSTRLEN];
-    struct sockaddr_in6* addr_in6 = (struct sockaddr_in6*)result->ai_addr;
-    inet_ntop(AF_INET6, &addr_in6->sin6_addr, ip_str, INET6_ADDRSTRLEN);
+    sockaddr_in6 addr_in6{};  // copied: a sockaddr* promises less alignment
+    std::memcpy(&addr_in6, result->ai_addr, sizeof(addr_in6));
+    inet_ntop(AF_INET6, &addr_in6.sin6_addr, ip_str, INET6_ADDRSTRLEN);
     
     freeaddrinfo(result);
     

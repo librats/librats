@@ -760,7 +760,7 @@ void Torrent::promote_to_downloading() {
 
 // ---- peer exchange (BEP 11) ----
 
-void Torrent::handle_pex(PeerConnection& pc, ByteView payload) {
+void Torrent::handle_pex(PeerConnection& /*pc*/, ByteView payload) {
     auto msg = ext::decode_pex(payload);
     if (!msg) return;
     bool added_any = false;

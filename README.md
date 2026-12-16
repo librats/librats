@@ -849,12 +849,15 @@ Need another language? Anything with a C FFI (Rust, Go, C#, Zig, …) binds [`ra
     `g++-14` and configure with `CC=gcc-14 CXX=g++-14`
   - Clang 19+ (Linux), Xcode 16+ (macOS), Android NDK r28+
   - Visual Studio 2022 17.14+ (Windows)
-- **Git** (for dependency management)
+- **Git**. librats is built on [degitx common](https://github.com/DEgITx/common), a
+  library of shared C++20 primitives, which is the `external/common` git submodule:
+  clone with `--recursive`, or run `git submodule update --init` in an existing
+  checkout. A copy of the sources without it stops at configure time and says so.
 
 ### Building on Linux/macOS
 
 ```bash
-git clone https://github.com/DEgITx/librats.git
+git clone --recursive https://github.com/DEgITx/librats.git
 cd librats
 mkdir build && cd build
 cmake .. -DCMAKE_BUILD_TYPE=Release
@@ -864,7 +867,7 @@ make -j$(nproc)
 ### Building on Windows
 
 ```powershell
-git clone https://github.com/DEgITx/librats.git
+git clone --recursive https://github.com/DEgITx/librats.git
 cd librats
 mkdir build && cd build
 cmake .. -DCMAKE_BUILD_TYPE=Release
@@ -893,6 +896,7 @@ cmake .. -DCMAKE_BUILD_TYPE=Release
 | `RATS_BUILD_EXAMPLES` | `OFF` | Build the `examples/` programs |
 | `RATS_ENABLE_ASAN` | `OFF` | Enable AddressSanitizer for memory debugging |
 | `RATS_ENABLE_TSAN` | `OFF` | Enable ThreadSanitizer for data-race debugging |
+| `RATS_WARNINGS_AS_ERRORS` | `OFF` | Treat compiler warnings as errors in librats and the embedded degitx common (CI turns it on) |
 | `RATS_BINDINGS` | `ON` | Build the C API bindings for FFI support |
 | `RATS_CROSSCOMPILING` | `OFF` | Force cross-compilation flags |
 | `RATS_SHARED_LIBRARY` | `OFF` | Build as shared library (.dll/.so/.dylib) |
@@ -900,7 +904,8 @@ cmake .. -DCMAKE_BUILD_TYPE=Release
 | `RATS_BITTORRENT` | `OFF` | Enable the BitTorrent client: the `Bittorrent` subsystem and `rats_bt_*` in the C API |
 | `RATS_DHT_SPIDER` | `OFF` | Enable DHT spider mode, an info-hash crawler (`DhtClient::set_spider_mode` and the rest of the `spider_*` calls) |
 | `RATS_STORAGE` | `OFF` | Enable the distributed key-value storage subsystem |
-| `RATS_INSTALL` | `ON` | Generate `install()` rules and the `rats::rats` CMake package |
+| `RATS_INSTALL` | `ON` | Generate `install()` rules, the `rats::rats` CMake package and `rats.pc`; a static build installs degitx common's package with it |
+| `RATS_COMMON_SOURCE_DIR` | `external/common` | Where degitx common's sources are, if not in the submodule (another checkout, or a copy a package manager fetched) |
 
 **Examples:**
 
@@ -960,8 +965,9 @@ target_link_libraries(my_p2p_app PRIVATE rats)
 #### Method 2: CMake add_subdirectory
 
 ```bash
-# As a git submodule
+# As a git submodule (--init --recursive also fetches librats' own submodule)
 git submodule add https://github.com/DEgITx/librats.git external/librats
+git submodule update --init --recursive
 ```
 
 ```cmake
@@ -974,6 +980,12 @@ add_executable(my_p2p_app main.cpp)
 target_link_libraries(my_p2p_app PRIVATE rats)
 # Include directories are propagated automatically (use #include <librats/node/node.h>).
 ```
+
+If your application uses degitx common itself, make it available **before** adding
+librats (`find_package(degitx)` or `add_subdirectory` of your copy): librats then
+builds on that copy instead of its own. A program must contain one common. Two
+copies link without an error, so `Node` checks at construction that the common
+it runs on is the one it was compiled against, and aborts with a message if not.
 
 #### Method 3: vcpkg
 
@@ -992,6 +1004,20 @@ target_link_libraries(my_p2p_app PRIVATE rats::rats)
 
 (The port lives in [`ports/librats/`](ports/librats) in this repository and can also be used as an
 overlay port with `vcpkg install librats --overlay-ports=<path-to-librats>/ports`.)
+
+#### Without CMake: `rats.pc`
+
+`cmake --install` also writes `<prefix>/lib/pkgconfig/rats.pc`. A static librats is
+not one archive: it needs degitx common's archives and the system libraries both
+use, in a fixed order, and the `Libs` line lists exactly that, derived from the
+build's own link graph:
+
+```bash
+c++ -std=c++20 app.cpp $(pkg-config --cflags --libs rats)
+```
+
+The Node.js addon and the Rust crate read it the same way; the Apple build merges
+the archives it lists into the one library of each XCFramework slice.
 
 #### Method 4: Conan
 
@@ -1141,7 +1167,7 @@ We welcome contributions! Please see our [Contributing Guide](CONTRIBUTING.md) f
 ### Quick Start for Contributors
 
 ```bash
-git clone https://github.com/DEgITx/librats.git
+git clone --recursive https://github.com/DEgITx/librats.git
 cd librats
 mkdir build && cd build
 cmake .. -DCMAKE_BUILD_TYPE=Debug -DRATS_BUILD_TESTS=ON

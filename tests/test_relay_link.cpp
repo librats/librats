@@ -209,7 +209,7 @@ TEST(CircuitTest, CarrierBackpressureStopsTheCircuitWithoutLosingBytes) {
     f.circuit->want_write(true);
     f.carrier->has_room = true;
     EXPECT_EQ(f.circuit->on_carrier_writable(), static_cast<uint32_t>(PollOut));
-    EXPECT_EQ(write_all(*f.circuit, Bytes(payload.begin() + written, payload.end())),
+    EXPECT_EQ(write_all(*f.circuit, Bytes(payload.begin() + static_cast<std::ptrdiff_t>(written), payload.end())),
               payload.size() - written);
 }
 

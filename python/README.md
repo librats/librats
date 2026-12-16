@@ -649,7 +649,7 @@ CMake 3.25 or newer and a C++20 compiler: Visual Studio 2022 17.14+, GCC 14+,
 Clang 19+ or Xcode 16+.
 
 ```bash
-git clone https://github.com/librats/librats.git
+git clone --recursive https://github.com/librats/librats.git
 cd librats/python
 python build.py --build-native   # builds the shared library, copies it next to the package
 pip install -e .

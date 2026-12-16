@@ -228,6 +228,18 @@ void NetworkMonitor::backend_stop() {
 // ============================================================================
 #elif defined(__linux__)
 
+namespace {
+
+// NLMSG_NEXT without its (char*) -> (nlmsghdr*) cast, which Clang flags (-Wcast-align): the
+// kernel keeps every message NLMSG_ALIGNTO-aligned in a buffer that is aligned for nlmsghdr.
+nlmsghdr* next_netlink_message(nlmsghdr* nh, long long& rest) {
+    const auto step = NLMSG_ALIGN(nh->nlmsg_len);
+    rest -= static_cast<long long>(step);
+    return static_cast<nlmsghdr*>(static_cast<void*>(reinterpret_cast<char*>(nh) + step));
+}
+
+} // namespace
+
 bool NetworkMonitor::backend_start() {
     int fd = ::socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
     if (fd < 0) {
@@ -252,7 +264,7 @@ bool NetworkMonitor::backend_start() {
     impl_->fd = fd;
 
     impl_->reader = std::thread([this]() {
-        char buf[4096];
+        alignas(nlmsghdr) char buf[4096];
         struct pollfd fds[2];
         fds[0].fd = impl_->fd;        fds[0].events = POLLIN;
         fds[1].fd = impl_->stop_pipe[0]; fds[1].events = POLLIN;
@@ -278,8 +290,8 @@ bool NetworkMonitor::backend_start() {
             // NLMSG_OK compares the u32 nlmsg_len with this count, which must be
             // wider than 32 bits for that to be well-signed on 32-bit targets too.
             long long rest = len;
-            for (auto* nh = reinterpret_cast<nlmsghdr*>(buf);
-                 NLMSG_OK(nh, rest); nh = NLMSG_NEXT(nh, rest)) {
+            for (auto* nh = static_cast<nlmsghdr*>(static_cast<void*>(buf));
+                 NLMSG_OK(nh, rest); nh = next_netlink_message(nh, rest)) {
                 switch (nh->nlmsg_type) {
                     case RTM_NEWADDR: case RTM_DELADDR:
                     case RTM_NEWLINK: case RTM_DELLINK:

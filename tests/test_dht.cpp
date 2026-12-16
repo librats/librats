@@ -54,8 +54,8 @@ TEST_F(DhtTest, DhtClientBasicTest) {
 
     // Test that node ID is not all zeros
     bool all_zeros = true;
-    for (uint8_t byte : id) {
-        if (byte != 0) {
+    for (uint8_t b : id) {
+        if (b != 0) {
             all_zeros = false;
             break;
         }
@@ -125,7 +125,7 @@ TEST_F(DhtTest, PeerDiscoveryBasicTest) {
     InfoHash test_hash = create_test_info_hash(0xAA);
 
     // Test find_peers - should not crash
-    client.find_peers(test_hash, [&](const std::vector<Address>& peers, const InfoHash& info_hash) {
+    client.find_peers(test_hash, [&](const std::vector<Address>& /*peers*/, const InfoHash& /*info_hash*/) {
         // For basic test, we don't expect to find peers immediately
         // This is mainly testing that the function doesn't crash
     });
@@ -266,12 +266,12 @@ TEST_F(DhtTest, ConcurrentOperationsTest) {
             hash.fill(static_cast<uint8_t>(i));
 
             // Test find_peers from multiple threads
-            client.find_peers(hash, [](const std::vector<Address>& peers, const InfoHash& info_hash) {
+            client.find_peers(hash, [](const std::vector<Address>& /*peers*/, const InfoHash& /*info_hash*/) {
                 // Just a dummy callback
             });
 
             // Test announce_peer from multiple threads
-            client.announce_peer(hash, 8080 + i);
+            client.announce_peer(hash, static_cast<uint16_t>(8080 + i));
         });
     }
 
@@ -292,7 +292,7 @@ TEST_F(DhtTest, MemoryManagementTest) {
 
         // Do some operations - just test the API, don't wait for timeouts
         InfoHash hash = create_test_info_hash(static_cast<uint8_t>(i));
-        client.find_peers(hash, [](const std::vector<Address>& peers, const InfoHash& info_hash) {});
+        client.find_peers(hash, [](const std::vector<Address>& /*peers*/, const InfoHash& /*info_hash*/) {});
         client.announce_peer(hash, 8080);
 
         client.stop();
@@ -310,7 +310,7 @@ TEST_F(DhtTest, EdgeCasesTest) {
     client.find_peers(hash, nullptr);
 
     // Test with callback that throws (should not crash the client)
-    client.find_peers(hash, [](const std::vector<Address>& peers, const InfoHash& info_hash) {
+    client.find_peers(hash, [](const std::vector<Address>& /*peers*/, const InfoHash& /*info_hash*/) {
         throw std::runtime_error("Test exception");
     });
 

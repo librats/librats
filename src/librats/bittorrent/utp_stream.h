@@ -205,7 +205,7 @@ public:
         /// The connection died on its own: reset, timeout, protocol error. An
         /// orderly close by the peer is *not* reported here — it surfaces as Eof
         /// from read(), exactly as a TCP recv() of 0 would.
-        virtual void on_utp_error(const std::string& why) {}
+        virtual void on_utp_error(const std::string& /*why*/) {}
     };
 
     Stream(Host& host, std::uint16_t recv_id, std::uint16_t send_id);

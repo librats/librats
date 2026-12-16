@@ -3,10 +3,10 @@ name: Rust
 on:
   push:
     branches: [main, master]
-    paths: ['rust/**', 'src/**', 'cmake/**', 'CMakeLists.txt', '.github/workflows/rust.yml']
+    paths: ['rust/**', 'src/**', 'cmake/**', 'external/**', 'CMakeLists.txt', '.github/workflows/rust.yml']
   pull_request:
     branches: [main, master]
-    paths: ['rust/**', 'src/**', 'cmake/**', 'CMakeLists.txt', '.github/workflows/rust.yml']
+    paths: ['rust/**', 'src/**', 'cmake/**', 'external/**', 'CMakeLists.txt', '.github/workflows/rust.yml']
 
 jobs:
   test:
@@ -22,6 +22,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive   # degitx common, in external/common
 
       - name: GCC 14 (Linux)
         if: runner.os == 'Linux'

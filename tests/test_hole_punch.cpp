@@ -5,6 +5,7 @@
 #include "librats/subsystems/hole_punch.h"
 #include "librats/wire/frame.h"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <memory>
@@ -43,12 +44,12 @@ PeerId id_with(uint8_t first_byte) {
 // Spelled out here rather than reached through the subsystem so the test pins the
 // format the two ends agree on, not just the code that happens to produce it.
 Bytes relay_envelope(const PeerId& dst, const Bytes& inner) {
-    Bytes out;
-    out.push_back(1);  // version
-    out.push_back(0);  // op = Relay
     const auto& id = dst.bytes();
-    out.insert(out.end(), id.begin(), id.end());
-    out.insert(out.end(), inner.begin(), inner.end());
+    Bytes out(2 + id.size() + inner.size());  // in place: see envelope() in hole_punch.cpp
+    out[0] = 1;  // version
+    out[1] = 0;  // op = Relay
+    std::copy(id.begin(), id.end(), out.begin() + 2);
+    std::copy(inner.begin(), inner.end(), out.begin() + 2 + static_cast<std::ptrdiff_t>(id.size()));
     return out;
 }
 

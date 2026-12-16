@@ -238,7 +238,7 @@ protected:
 
 INSTANTIATE_TEST_SUITE_P(RelayE2E, RelayForms,
                          ::testing::Values(TransportKind::Udp, TransportKind::Tcp),
-                         [](const auto& info) { return std::string(to_string(info.param)); });
+                         [](const auto& param_info) { return std::string(to_string(param_info.param)); });
 
 TEST_P(RelayForms, CarriesAPayloadLargerThanTheWindow) {
     Trio trio(serving(), Relay::Config(), wire(), wire());
@@ -953,7 +953,7 @@ TEST(RelayE2E, ATargetThatDoesNotTakeDatagramsGetsAByteStream) {
     EXPECT_EQ(relay_hub->forwarded_circuits(), 1u);
 
     Bytes accept = relay_message(kOpAccept, incoming.load());
-    for (uint8_t byte : {0, 1, 0, 0}) accept.push_back(byte);   // a 64 KiB window, and no id
+    for (uint8_t b : {uint8_t{0}, uint8_t{1}, uint8_t{0}, uint8_t{0}}) accept.push_back(b);   // a 64 KiB window, and no id
     target.send(hub.local_id(), MessageType::Relay, ByteView(accept));
 
     EXPECT_TRUE(wait_for([&] { return relay_hub->forwarded_circuits() == 0u; }, 3s))

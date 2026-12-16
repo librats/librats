@@ -23,7 +23,10 @@ enum : uint8_t {
 
 constexpr size_t kIdSize = PeerId::kSize + 8;  // origin(32) || seqno(u64) = 40 bytes
 
-void put_u16(Bytes& b, uint16_t v) { b.push_back(v >> 8); b.push_back(v & 0xFF); }
+void put_u16(Bytes& b, uint16_t v) {
+    b.push_back(static_cast<uint8_t>(v >> 8));
+    b.push_back(static_cast<uint8_t>(v & 0xFF));
+}
 void put_u64(Bytes& b, uint64_t v) { for (int i = 7; i >= 0; --i) b.push_back((v >> (i * 8)) & 0xFF); }
 void put_topic(Bytes& b, const std::string& t) {
     put_u16(b, static_cast<uint16_t>(t.size()));
@@ -44,7 +47,7 @@ struct Reader {
     bool ok = true;
 
     uint8_t  u8()  { if (p >= end) { ok = false; return 0; } return *p++; }
-    uint16_t u16() { if (end - p < 2) { ok = false; return 0; } uint16_t v = (uint16_t(p[0]) << 8) | p[1]; p += 2; return v; }
+    uint16_t u16() { if (end - p < 2) { ok = false; return 0; } const auto v = static_cast<uint16_t>((p[0] << 8) | p[1]); p += 2; return v; }
     uint64_t u64() { if (end - p < 8) { ok = false; return 0; } uint64_t v = 0; for (int i = 0; i < 8; ++i) v = (v << 8) | *p++; return v; }
     ByteView bytes(size_t n) { if (size_t(end - p) < n) { ok = false; return {}; } ByteView v(p, n); p += n; return v; }
     ByteView rest() { ByteView v(p, size_t(end - p)); p = end; return v; }
@@ -390,7 +393,7 @@ void PubSub::do_heartbeat() {
         std::lock_guard<std::mutex> lock(mcache_mutex_);
         const int windows = std::min<int>(config_.history_gossip, static_cast<int>(history_.size()));
         for (int i = 0; i < windows; ++i)
-            for (const std::string& id : history_[i]) {
+            for (const std::string& id : history_[static_cast<std::size_t>(i)]) {
                 auto it = mcache_.find(id);
                 if (it != mcache_.end()) gossip_by_topic[it->second.topic].push_back(id);
             }
@@ -531,7 +534,7 @@ std::vector<PeerId> PubSub::random_sample(std::vector<PeerId> in, int n) {
     if (static_cast<int>(in.size()) <= n) return in;
     std::lock_guard<std::mutex> lock(rng_mutex_);
     std::shuffle(in.begin(), in.end(), rng_);
-    in.resize(n);
+    in.resize(static_cast<std::size_t>(n));
     return in;
 }
 

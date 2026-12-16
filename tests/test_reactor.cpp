@@ -281,7 +281,8 @@ TEST_F(ReactorTest, EchoesManyFramesInOrder) {
 
     std::lock_guard<std::mutex> lock(collect.mutex_);
     ASSERT_EQ(collect.received_.size(), static_cast<size_t>(kCount));
-    for (int i = 0; i < kCount; ++i) EXPECT_EQ(collect.received_[i], std::to_string(i));
+    for (int i = 0; i < kCount; ++i)
+        EXPECT_EQ(collect.received_[static_cast<size_t>(i)], std::to_string(i));
 
     client.stop();
     server.stop();

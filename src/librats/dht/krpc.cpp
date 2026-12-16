@@ -455,7 +455,7 @@ NodeId KrpcProtocol::string_to_node_id(const std::string& str) {
     if (str.size() >= 20) {
         std::copy_n(str.begin(), 20, id.begin());
     } else {
-        std::fill(id.begin(), id.end(), 0);
+        std::fill(id.begin(), id.end(), uint8_t{0});
         std::copy(str.begin(), str.end(), id.begin());
     }
     return id;
@@ -531,9 +531,9 @@ std::vector<Address> KrpcProtocol::parse_compact_peer_info(const std::string& co
     for (size_t i = 0; i + record_size <= compact_info.size(); i += record_size) {
         IpAddress ip = read_compact_ip(compact_info, i, addr_len);
 
-        uint16_t port = 0;
-        port |= (static_cast<uint8_t>(compact_info[i + addr_len]) << 8);
-        port |= static_cast<uint8_t>(compact_info[i + addr_len + 1]);
+        const auto port = static_cast<uint16_t>(
+            (static_cast<uint8_t>(compact_info[i + addr_len]) << 8) |
+            static_cast<uint8_t>(compact_info[i + addr_len + 1]));
 
         peers.emplace_back(ip, port);
     }
@@ -556,15 +556,15 @@ std::vector<KrpcNode> KrpcProtocol::parse_compact_node_info(const std::string& c
     for (size_t i = 0; i < compact_info.size(); i += record_size) {
         // Extract node ID (20 bytes)
         NodeId node_id;
-        std::copy_n(compact_info.begin() + i, 20, node_id.begin());
+        std::copy_n(compact_info.begin() + static_cast<std::ptrdiff_t>(i), 20, node_id.begin());
 
         // Extract IP address (4 or 16 bytes)
         IpAddress ip = read_compact_ip(compact_info, i + 20, addr_len);
 
         // Extract port (2 bytes)
-        uint16_t port = 0;
-        port |= (static_cast<uint8_t>(compact_info[i + 20 + addr_len]) << 8);
-        port |= static_cast<uint8_t>(compact_info[i + 20 + addr_len + 1]);
+        const auto port = static_cast<uint16_t>(
+            (static_cast<uint8_t>(compact_info[i + 20 + addr_len]) << 8) |
+            static_cast<uint8_t>(compact_info[i + 20 + addr_len + 1]));
 
         nodes.emplace_back(node_id, ip, port);
     }

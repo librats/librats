@@ -190,7 +190,7 @@ std::string identify_client(const PeerId& id) {
     }
 
     bool first_12_zero = true;
-    for (int i = 0; i < 12; ++i) if (id[i] != 0) { first_12_zero = false; break; }
+    for (std::size_t i = 0; i < 12; ++i) if (id[i] != 0) { first_12_zero = false; break; }
     if (first_12_zero) {
         if (id[12] == 0x97) return "Experimental 3.2.1b2";
         if (id[12] == 0x00) return "Experimental 3.1";

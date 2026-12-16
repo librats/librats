@@ -297,7 +297,7 @@ public:
     /// One end of a forward: where it is, and our own connection to it — its leg,
     /// whose moves the forward follows (0: none, the end stays where it is).
     struct ForwardEnd {
-        ForwardEnd(const Address& at, udp::Cid leg = 0) : at(at), leg(leg) {}   // NOLINT: an address is an end
+        ForwardEnd(const Address& where, udp::Cid via = 0) : at(where), leg(via) {}   // NOLINT: an address is an end
         Address  at;
         udp::Cid leg;
     };

@@ -121,7 +121,7 @@ TEST_F(Curve25519Test, DeterministicOutput) {
     
     // Create a test private key
     for (int i = 0; i < 32; i++) {
-        private_key[i] = (uint8_t)(i + 1);
+        private_key[i] = static_cast<uint8_t>(i + 1);
     }
     
     // Generate public key twice

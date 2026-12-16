@@ -192,7 +192,7 @@ bool PiecePicker::is_interesting(const Bitfield& peer_have) const {
 
 // ---- picking ----
 
-void PiecePicker::append_free_blocks(std::uint32_t piece, int count, const void* peer,
+void PiecePicker::append_free_blocks(std::uint32_t piece, int count,
                                      std::vector<PieceBlock>& out) const {
     const std::uint32_t nblocks = blocks_in_piece(piece);
     auto it = downloading_.find(piece);
@@ -252,7 +252,7 @@ std::vector<PieceBlock> PiecePicker::pick_blocks(const Bitfield& peer_have, int 
     auto take_partial = [&](std::uint32_t piece) {
         if (int(result.size()) >= count) return;
         if (!wanted(piece) || !peer_has(piece)) return;
-        append_free_blocks(piece, count, peer, result);
+        append_free_blocks(piece, count, result);
     };
     if (mode_ == PickMode::Sequential) {
         std::vector<std::uint32_t> partials;
@@ -274,7 +274,7 @@ std::vector<PieceBlock> PiecePicker::pick_blocks(const Bitfield& peer_have, int 
     // 2) Start new pieces, ordered by the active strategy.
     auto try_new_piece = [&](std::uint32_t p) {
         if (!wanted(p) || !peer_has(p) || downloading_.count(p)) return;
-        append_free_blocks(p, count, peer, result);
+        append_free_blocks(p, count, result);
     };
     switch (mode_) {
         case PickMode::Sequential:
@@ -309,7 +309,7 @@ std::vector<PieceBlock> PiecePicker::pick_blocks(const Bitfield& peer_have, int 
             // piece is equally good, so start at a random offset and wrap around:
             // this spreads concurrent peers across the rarest pieces instead of all
             // converging on the same one — without any sorting here.
-            for (int pi = 0; pi < kNumPrio && int(result.size()) < count; ++pi) {
+            for (std::size_t pi = 0; pi < kNumPrio && int(result.size()) < count; ++pi) {
                 std::vector<std::vector<std::uint32_t>>& col = buckets_[pi];
                 for (std::uint32_t av = 0; av < col.size() && int(result.size()) < count; ++av) {
                     std::vector<std::uint32_t>& bucket = col[av];

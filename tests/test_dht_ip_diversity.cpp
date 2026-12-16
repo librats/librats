@@ -33,8 +33,9 @@ const NodeId kZeroSelf{};
 // all-zero self), varied by `salt` in a lower byte so ids stay distinct in one bucket.
 NodeId id_in_bucket(int bucket, uint8_t salt) {
     NodeId id{};
-    id[bucket / 8] = static_cast<uint8_t>(1u << (7 - bucket % 8));
-    if (bucket / 8 + 1 < static_cast<int>(kIdSize)) id[bucket / 8 + 1] = salt;
+    const auto byte = static_cast<std::size_t>(bucket / 8);
+    id[byte] = static_cast<uint8_t>(1u << (7 - bucket % 8));
+    if (byte + 1 < kIdSize) id[byte + 1] = salt;
     return id;
 }
 

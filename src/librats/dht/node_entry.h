@@ -39,8 +39,8 @@ struct NodeEntry {
     bool     verified   = false;
 
     NodeEntry() = default;
-    NodeEntry(const NodeId& id, Address endpoint)
-        : id(id), endpoint(std::move(endpoint)) {}
+    NodeEntry(const NodeId& node_id, Address node_endpoint)
+        : id(node_id), endpoint(std::move(node_endpoint)) {}
 
     // Have we ever had a reply from this node (vs only heard it mentioned)?
     bool pinged() const noexcept { return fail_count != kNeverPinged; }

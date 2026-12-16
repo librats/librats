@@ -311,7 +311,7 @@ TEST_F(IOPollerTest, DetectsReadableAfterSend) {
     
     // Read the data
     char buf[64];
-    int received = recv(pair.server, buf, sizeof(buf), 0);
+    const auto received = recv(pair.server, buf, sizeof(buf), 0);
     EXPECT_EQ(received, static_cast<int>(sizeof(msg)));
     
     poller_->remove(pair.server);
@@ -334,7 +334,6 @@ TEST_F(IOPollerTest, DetectsReadableMultipleSockets) {
     PollResult results[8];
     
     // May need multiple waits if events come separately
-    int total = 0;
     bool found1 = false, found2 = false;
     
     for (int attempt = 0; attempt < 5 && !(found1 && found2); ++attempt) {
@@ -343,7 +342,6 @@ TEST_F(IOPollerTest, DetectsReadableMultipleSockets) {
             if (results[i].fd == pair1.server && (results[i].events & PollIn)) found1 = true;
             if (results[i].fd == pair2.server && (results[i].events & PollIn)) found2 = true;
         }
-        total += n;
     }
     
     EXPECT_TRUE(found1) << "pair1.server should be readable";
@@ -508,7 +506,7 @@ TEST_F(IOPollerTest, AFullSendBufferIsNotReportedWritableUntilThereIsRoom) {
     const auto fill = [&] {
         size_t taken = 0;
         for (;;) {
-            const int n = send(pair.client, chunk.data(), static_cast<int>(chunk.size()), 0);
+            const auto n = send(pair.client, chunk.data(), socket_io_length(chunk.size()), 0);
             if (n <= 0) return taken;
             taken += static_cast<size_t>(n);
         }
@@ -535,7 +533,7 @@ TEST_F(IOPollerTest, AFullSendBufferIsNotReportedWritableUntilThereIsRoom) {
     size_t written = 0;
     const auto drain_start = clock_t_::now();
     while (written == 0 && ms_since(drain_start) < 2000) {
-        while (recv(pair.server, sink.data(), static_cast<int>(sink.size()), 0) > 0) {}
+        while (recv(pair.server, sink.data(), socket_io_length(sink.size()), 0) > 0) {}
         const int n = poller_->wait(results, 8, 20);
         for (int i = 0; i < n; ++i)
             if (results[i].fd == pair.client && (results[i].events & PollOut)) written += fill();
@@ -561,7 +559,7 @@ TEST_F(IOPollerTest, AFilteredCompletionDoesNotLeaveItsSocketUnwatched) {
     setsockopt(a.client, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&buffer_bytes), sizeof buffer_bytes);
     setsockopt(a.server, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&buffer_bytes), sizeof buffer_bytes);
     std::vector<char> chunk(64 * 1024, 'x');
-    while (send(a.client, chunk.data(), static_cast<int>(chunk.size()), 0) > 0) {}
+    while (send(a.client, chunk.data(), socket_io_length(chunk.size()), 0) > 0) {}
     ASSERT_TRUE(poller_->add(a.client, PollIn));
     PollResult results[8];
     poller_->wait(results, 8, 0);
@@ -759,7 +757,7 @@ TEST_F(IOPollerTest, DatagramReadinessRepeatsAcrossDatagrams) {
 
     for (int round = 0; round < 5; ++round) {
         const std::vector<uint8_t> payload =
-            make_payload(static_cast<uint8_t>(round), 200u + round * 100u);
+            make_payload(static_cast<uint8_t>(round), 200u + static_cast<unsigned>(round) * 100u);
         ASSERT_EQ(send_udp_data(tx, payload, "127.0.0.1", port, AddressFamily::IPv4),
                   static_cast<int>(payload.size()))
             << "round " << round;
@@ -1044,11 +1042,11 @@ TEST_F(IOPollerTest, MultipleListenSocketsAllReport) {
 //=============================================================================
 
 TEST_F(IOPollerTest, MultipleSockets) {
-    const int NUM_PAIRS = 10;
+    const size_t NUM_PAIRS = 10;
     std::vector<SocketPair> pairs;
     
     // Create many connected pairs
-    for (int i = 0; i < NUM_PAIRS; ++i) {
+    for (size_t i = 0; i < NUM_PAIRS; ++i) {
         pairs.push_back(create_connected_pair());
         EXPECT_TRUE(poller_->add(pairs.back().server, PollIn));
     }
@@ -1066,7 +1064,7 @@ TEST_F(IOPollerTest, MultipleSockets) {
     for (int attempt = 0; attempt < 20; ++attempt) {
         int n = poller_->wait(results, 64, 100);
         for (int i = 0; i < n; ++i) {
-            for (int j = 0; j < NUM_PAIRS; ++j) {
+            for (size_t j = 0; j < NUM_PAIRS; ++j) {
                 if (results[i].fd == pairs[j].server && (results[i].events & PollIn)) {
                     got_event[j] = true;
                 }
@@ -1078,7 +1076,7 @@ TEST_F(IOPollerTest, MultipleSockets) {
         if (all) break;
     }
     
-    for (int i = 0; i < NUM_PAIRS; ++i) {
+    for (size_t i = 0; i < NUM_PAIRS; ++i) {
         EXPECT_TRUE(got_event[i]) << "Socket pair " << i << " should have been readable";
     }
     
@@ -1092,10 +1090,10 @@ TEST_F(IOPollerTest, MultipleSockets) {
 }
 
 TEST_F(IOPollerTest, AddRemoveManyRapidly) {
-    const int NUM = 20;
+    const size_t NUM = 20;
     std::vector<SocketPair> pairs;
     
-    for (int i = 0; i < NUM; ++i) {
+    for (size_t i = 0; i < NUM; ++i) {
         pairs.push_back(create_connected_pair());
     }
     
@@ -1115,13 +1113,13 @@ TEST_F(IOPollerTest, AddRemoveManyRapidly) {
     EXPECT_EQ(n, 0);
     
     // Add some back
-    for (int i = 0; i < NUM / 2; ++i) {
+    for (size_t i = 0; i < NUM / 2; ++i) {
         EXPECT_TRUE(poller_->add(pairs[i].server, PollIn));
     }
     
     // Send data to those
     const char msg[] = "x";
-    for (int i = 0; i < NUM / 2; ++i) {
+    for (size_t i = 0; i < NUM / 2; ++i) {
         send(pairs[i].client, msg, sizeof(msg), 0);
     }
     
@@ -1130,7 +1128,7 @@ TEST_F(IOPollerTest, AddRemoveManyRapidly) {
     for (int attempt = 0; attempt < 10; ++attempt) {
         n = poller_->wait(results, 8, 100);
         for (int j = 0; j < n; ++j) {
-            for (int i = 0; i < NUM / 2; ++i) {
+            for (size_t i = 0; i < NUM / 2; ++i) {
                 if (results[j].fd == pairs[i].server && (results[j].events & PollIn)) {
                     got_event[i] = true;
                 }
@@ -1141,12 +1139,12 @@ TEST_F(IOPollerTest, AddRemoveManyRapidly) {
         if (all) break;
     }
     
-    for (int i = 0; i < NUM / 2; ++i) {
+    for (size_t i = 0; i < NUM / 2; ++i) {
         EXPECT_TRUE(got_event[i]) << "Re-added socket " << i << " should be readable";
     }
     
     // Cleanup
-    for (int i = 0; i < NUM / 2; ++i) {
+    for (size_t i = 0; i < NUM / 2; ++i) {
         poller_->remove(pairs[i].server);
     }
     for (auto& p : pairs) {
@@ -1654,7 +1652,7 @@ TEST_F(IOPollerTest, FullDataTransferRoundtrip) {
     
     // Send data
     const char request[] = "GET / HTTP/1.0\r\n\r\n";
-    int sent = send(pair.client, request, sizeof(request), 0);
+    auto sent = send(pair.client, request, sizeof(request), 0);
     EXPECT_GT(sent, 0);
     
     // Client done writing — switch to read
@@ -1674,7 +1672,7 @@ TEST_F(IOPollerTest, FullDataTransferRoundtrip) {
     
     // Read and echo back
     char buf[256];
-    int received = recv(pair.server, buf, sizeof(buf), 0);
+    auto received = recv(pair.server, buf, sizeof(buf), 0);
     EXPECT_EQ(received, static_cast<int>(sizeof(request)));
     
     // Server sends response
@@ -1709,7 +1707,7 @@ TEST_F(IOPollerTest, FullDataTransferRoundtrip) {
     
     received = recv(pair.client, buf, sizeof(buf), 0);
     EXPECT_EQ(received, static_cast<int>(sizeof(response)));
-    EXPECT_EQ(std::string(buf, received), std::string(response, sizeof(response)));
+    EXPECT_EQ(std::string(buf, static_cast<size_t>(received)), std::string(response, sizeof(response)));
     
     poller_->remove(pair.client);
     poller_->remove(pair.server);

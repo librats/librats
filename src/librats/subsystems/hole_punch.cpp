@@ -113,13 +113,14 @@ std::optional<ConnectBody> decode_connect(ByteView body) {
 }
 
 Bytes envelope(uint8_t op, const PeerId& id, const Bytes& inner) {
-    Bytes out;
-    out.reserve(2 + PeerId::kSize + inner.size());
-    out.push_back(kVersion);
-    out.push_back(op);
+    // Sized up front and written in place: reserve() + push_back() + insert() trips GCC 14's
+    // -Wfree-nonheap-object / -Wstringop-overflow at -O2 (false positives in libstdc++).
+    Bytes out(2 + PeerId::kSize + inner.size());
+    out[0] = kVersion;
+    out[1] = op;
     const auto& bytes = id.bytes();
-    out.insert(out.end(), bytes.begin(), bytes.end());
-    out.insert(out.end(), inner.begin(), inner.end());
+    std::copy(bytes.begin(), bytes.end(), out.begin() + 2);
+    std::copy(inner.begin(), inner.end(), out.begin() + 2 + static_cast<std::ptrdiff_t>(PeerId::kSize));
     return out;
 }
 

@@ -154,7 +154,7 @@ bool recover(const Layout& l, uint32_t block, uint8_t* data, const uint8_t* know
     if (!invert(a, inv, n)) return false;
     std::vector<uint8_t> sym(S);
     for (size_t u = 0; u < n; ++u) {
-        std::fill(sym.begin(), sym.end(), 0);
+        std::fill(sym.begin(), sym.end(), uint8_t{0});
         for (size_t t = 0; t < n; ++t) muladd(sym.data(), rest.data() + t * S, S, inv[u * n + t]);
         std::memcpy(data + l.offset(missing[u]), sym.data(), l.length(missing[u]));
     }

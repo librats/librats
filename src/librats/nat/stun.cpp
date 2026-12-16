@@ -656,7 +656,7 @@ std::optional<StunMappedAddress> StunMessage::get_xor_mapped_address() const {
     addr.family = static_cast<StunAddressFamily>(attr->value[1]);
     
     // XOR port
-    uint16_t xport = (static_cast<uint16_t>(attr->value[2]) << 8) | attr->value[3];
+    auto xport = static_cast<uint16_t>((attr->value[2] << 8) | attr->value[3]);
     addr.port = xport ^ static_cast<uint16_t>(STUN_MAGIC_COOKIE >> 16);
     
     if (addr.family == StunAddressFamily::IPv4) {
@@ -683,8 +683,8 @@ std::optional<StunMappedAddress> StunMessage::get_xor_mapped_address() const {
         memcpy(&xor_key[4], transaction_id.data(), 12);
         
         struct in6_addr in6;
-        for (int i = 0; i < 16; i++) {
-            in6.s6_addr[i] = attr->value[4 + i] ^ xor_key[i];
+        for (size_t i = 0; i < 16; i++) {
+            in6.s6_addr[i] = static_cast<uint8_t>(attr->value[4 + i] ^ xor_key[i]);
         }
         
         char buf[INET6_ADDRSTRLEN];
@@ -704,7 +704,7 @@ std::optional<StunMappedAddress> StunMessage::get_mapped_address() const {
     
     StunMappedAddress addr;
     addr.family = static_cast<StunAddressFamily>(attr->value[1]);
-    addr.port = (static_cast<uint16_t>(attr->value[2]) << 8) | attr->value[3];
+    addr.port = static_cast<uint16_t>((attr->value[2] << 8) | attr->value[3]);
     
     if (addr.family == StunAddressFamily::IPv4) {
         addr.address = std::to_string(attr->value[4]) + "." +
@@ -908,7 +908,7 @@ std::optional<StunMessage> StunMessage::deserialize(const std::vector<uint8_t>& 
         (static_cast<uint16_t>(data[0]) << 8) | data[1]);
     
     // Parse length
-    uint16_t length = (static_cast<uint16_t>(data[2]) << 8) | data[3];
+    const auto length = static_cast<uint16_t>((data[2] << 8) | data[3]);
     
     if (data.size() < STUN_HEADER_SIZE + length) {
         return std::nullopt;
@@ -920,8 +920,8 @@ std::optional<StunMessage> StunMessage::deserialize(const std::vector<uint8_t>& 
     // Parse attributes
     size_t offset = STUN_HEADER_SIZE;
     while (offset + 4 <= STUN_HEADER_SIZE + length) {
-        uint16_t attr_type = (static_cast<uint16_t>(data[offset]) << 8) | data[offset + 1];
-        uint16_t attr_length = (static_cast<uint16_t>(data[offset + 2]) << 8) | data[offset + 3];
+        const auto attr_type = static_cast<uint16_t>((data[offset] << 8) | data[offset + 1]);
+        const auto attr_length = static_cast<uint16_t>((data[offset + 2] << 8) | data[offset + 3]);
         offset += 4;
         
         if (offset + attr_length > data.size()) {
@@ -930,7 +930,8 @@ std::optional<StunMessage> StunMessage::deserialize(const std::vector<uint8_t>& 
         
         StunAttribute attr;
         attr.type = static_cast<StunAttributeType>(attr_type);
-        attr.value.assign(data.begin() + offset, data.begin() + offset + attr_length);
+        attr.value.assign(data.begin() + static_cast<std::ptrdiff_t>(offset),
+                          data.begin() + static_cast<std::ptrdiff_t>(offset + attr_length));
         msg.attributes.push_back(std::move(attr));
         
         // Move to next attribute (with padding)
@@ -1100,22 +1101,40 @@ StunMappedAddress stun_xor_address(const StunMappedAddress& addr,
                          std::to_string((ip >> 16) & 0xFF) + "." +
                          std::to_string((ip >> 8) & 0xFF) + "." +
                          std::to_string(ip & 0xFF);
+    } else if (addr.family == StunAddressFamily::IPv6) {
+        // RFC 5389 §15.2: the 128-bit address is XORed with the magic cookie followed by
+        // the 96-bit transaction ID.
+        in6_addr in6{};
+        if (inet_pton(AF_INET6, addr.address.c_str(), &in6) == 1) {
+            uint8_t xor_key[16];
+            xor_key[0] = static_cast<uint8_t>(STUN_MAGIC_COOKIE >> 24);
+            xor_key[1] = static_cast<uint8_t>(STUN_MAGIC_COOKIE >> 16);
+            xor_key[2] = static_cast<uint8_t>(STUN_MAGIC_COOKIE >> 8);
+            xor_key[3] = static_cast<uint8_t>(STUN_MAGIC_COOKIE);
+            memcpy(&xor_key[4], transaction_id.data(), 12);
+            for (size_t i = 0; i < 16; ++i) {
+                in6.s6_addr[i] = static_cast<uint8_t>(in6.s6_addr[i] ^ xor_key[i]);
+            }
+            char text[INET6_ADDRSTRLEN];
+            if (inet_ntop(AF_INET6, &in6, text, sizeof(text)) != nullptr) {
+                result.address = text;
+            }
+        }
     }
-    // IPv6 XOR with magic cookie + transaction ID would be implemented similarly
-    
+
     return result;
 }
 
 std::vector<std::pair<std::string, uint16_t>> get_public_stun_servers() {
     return {
-        {"stun.l.google.com", 19302},
-        {"stun1.l.google.com", 19302},
-        {"stun2.l.google.com", 19302},
-        {"stun3.l.google.com", 19302},
-        {"stun4.l.google.com", 19302},
-        {"stun.stunprotocol.org", 3478},
-        {"stun.voip.blackberry.com", 3478},
-        {"stun.sipgate.net", 3478}
+        {"stun.l.google.com", uint16_t{19302}},
+        {"stun1.l.google.com", uint16_t{19302}},
+        {"stun2.l.google.com", uint16_t{19302}},
+        {"stun3.l.google.com", uint16_t{19302}},
+        {"stun4.l.google.com", uint16_t{19302}},
+        {"stun.stunprotocol.org", uint16_t{3478}},
+        {"stun.voip.blackberry.com", uint16_t{3478}},
+        {"stun.sipgate.net", uint16_t{3478}}
     };
 }
 

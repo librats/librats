@@ -57,8 +57,8 @@ TEST(BtReactor, SocketReadableCallback) {
         ::recv(a, buf, sizeof(buf), 0);
     });
 
-    const std::uint8_t byte = 42;
-    ::send(b, reinterpret_cast<const char*>(&byte), 1, 0);
+    const std::uint8_t one = 42;
+    ::send(b, reinterpret_cast<const char*>(&one), 1, 0);
 
     for (int i = 0; i < 100 && !readable; ++i) r.run_one(10);
     EXPECT_TRUE(readable);

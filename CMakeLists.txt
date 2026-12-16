@@ -106,18 +106,9 @@ if(CMAKE_OSX_DEPLOYMENT_TARGET)
     unset(_rats_apple_floor)
 endif()
 
-# Flags
-# Compiler warnings configuration
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    # additional checks by compiler to found errors ealy on
-    add_compile_options(-Wall -Wextra -Wpedantic)
-    # not show unused stuff, useful for development
-    add_compile_options(-Wno-unused-parameter -Wno-unused-variable -Wno-unused-but-set-variable)
-elseif(MSVC)
-    # CMake no longer puts /W3 into the default flags (policy CMP0092); keep the
-    # level librats has always been built at.
-    add_compile_options(/W3)
-endif()
+# Compiler warnings: degitx common's set, applied per target by rats_target_options()
+# (never globally, so common, GoogleTest and an embedding project keep their own flags).
+include(${PROJECT_SOURCE_DIR}/cmake/RatsWarnings.cmake)
 
 # Options
 option(RATS_BUILD_CLIENT "Build the rats-client reference application" ON)
@@ -132,6 +123,9 @@ option(RATS_STATIC_LIBRARY "Build as static library" ON)
 option(RATS_BITTORRENT "Build the BitTorrent client (src/librats/bittorrent, the Bittorrent subsystem, rats_bt_* in the C API)" OFF)
 option(RATS_DHT_SPIDER "Build DHT spider mode: an info-hash crawler inside the DHT" OFF)
 option(RATS_STORAGE "Enable distributed storage module" OFF)
+# Off by default, so a newer compiler's new warning never breaks a consumer's build; CI turns
+# it on. The embedded degitx common follows it.
+option(RATS_WARNINGS_AS_ERRORS "Treat compiler warnings in librats' own targets as errors" OFF)
 
 # RATS_SEARCH_FEATURES used to switch on BitTorrent and the DHT spider together.
 # It is gone; say so instead of quietly building without what it used to bring.
@@ -192,6 +186,67 @@ if(WIN32)
         ${PROJECT_BINARY_DIR}/version.rc
         @ONLY
     )
+endif()
+
+# Install rules and the find_package(rats) package. Declared here, ahead of the
+# install section at the end, because it also decides whether degitx common
+# installs itself (below).
+option(RATS_INSTALL "Generate install rules and package config" ON)
+
+# -----------------------------------------------------------------------------
+# degitx common: the shared primitives librats is built on (COMMON_MIGRATION.md)
+# -----------------------------------------------------------------------------
+# One copy of common per binary. Two copies link without a complaint (each symbol
+# resolves to whichever archive the linker met first), and code compiled against
+# one version then runs on the other. So common is added only when nobody has
+# provided it yet: a project that uses common itself calls find_package(degitx) or
+# add_subdirectory(common) BEFORE adding librats, and librats builds on that copy.
+#
+# RATS_COMMON_SOURCE_DIR points at another checkout of common, e.g. one being
+# developed alongside librats, or the copy a package manager fetched separately
+# (a GitHub source tarball does not contain submodules).
+set(RATS_COMMON_SOURCE_DIR "${PROJECT_SOURCE_DIR}/external/common" CACHE PATH
+    "degitx common sources (default: the external/common submodule)")
+if(NOT TARGET degitx::core)
+    if(NOT EXISTS "${RATS_COMMON_SOURCE_DIR}/CMakeLists.txt")
+        message(FATAL_ERROR
+            "librats: degitx common was not found at ${RATS_COMMON_SOURCE_DIR}. It is a git "
+            "submodule: clone with `git clone --recursive`, or in an existing checkout run "
+            "`git submodule update --init`. To use another checkout of common, set "
+            "RATS_COMMON_SOURCE_DIR.")
+    endif()
+
+    # A static librats installs a package whose `rats` target links common's
+    # targets, so common's package is installed with it (ADR 0019 in common). A
+    # shared librats carries its copy of common inside the library and exports
+    # nothing that refers to it.
+    if(RATS_INSTALL AND NOT RATS_SHARED_LIBRARY)
+        set(DEGITX_INSTALL ON)
+    else()
+        set(DEGITX_INSTALL OFF)
+    endif()
+
+    # common applies sanitizers per target and never reads the global flags that
+    # RATS_ENABLE_ASAN / RATS_ENABLE_TSAN set further down, so pass the choice on.
+    # MSVC refuses to link instrumented and uninstrumented objects together.
+    if(RATS_ENABLE_ASAN)
+        set(DEGITX_SANITIZE address)
+    elseif(RATS_ENABLE_TSAN)
+        set(DEGITX_SANITIZE thread)
+    endif()
+
+    set(DEGITX_WARNINGS_AS_ERRORS ${RATS_WARNINGS_AS_ERRORS})
+
+    set(_rats_added_common ON)
+
+    # Without install rules only what `rats` links gets built; with them, all of
+    # common is installed, so all of it has to be built.
+    if(DEGITX_INSTALL)
+        add_subdirectory("${RATS_COMMON_SOURCE_DIR}" "${PROJECT_BINARY_DIR}/external/common")
+    else()
+        add_subdirectory("${RATS_COMMON_SOURCE_DIR}" "${PROJECT_BINARY_DIR}/external/common"
+                         EXCLUDE_FROM_ALL)
+    endif()
 endif()
 
 # Define library sources, grouped by subsystem (mirrors the src/librats/ layout)
@@ -536,6 +591,7 @@ endif()
 
 # Consumers compile librats' headers, so they need C++20 too.
 target_compile_features(rats PUBLIC cxx_std_20)
+rats_target_options(rats)
 
 # Enable Position Independent Code for static library (required for linking into shared objects)
 set_target_properties(rats PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -564,7 +620,29 @@ target_include_directories(rats
 
 # Find and link threading support
 find_package(Threads REQUIRED)
-target_link_libraries(rats Threads::Threads)
+target_link_libraries(rats PUBLIC Threads::Threads)
+
+# degitx common. Only the components librats uses, so an embedding build compiles
+# no more of common than it needs; the installed ratsConfig.cmake asks for the same
+# list. PUBLIC for the static library, whose consumers link common themselves;
+# PRIVATE for the shared one, which contains its copy.
+set(RATS_DEGITX_COMPONENTS core)
+list(TRANSFORM RATS_DEGITX_COMPONENTS PREPEND "degitx::" OUTPUT_VARIABLE _rats_degitx_targets)
+if(RATS_SHARED_LIBRARY)
+    target_link_libraries(rats PRIVATE ${_rats_degitx_targets})
+else()
+    target_link_libraries(rats PUBLIC ${_rats_degitx_targets})
+endif()
+unset(_rats_degitx_targets)
+
+# The common version this build compiles against, for ratsConfig.cmake. It comes
+# from common's own project() when librats added it, or from find_package(degitx).
+if(DEFINED degitx_VERSION)
+    set(RATS_DEGITX_VERSION "${degitx_VERSION}")
+elseif(_rats_added_common)
+    get_directory_property(RATS_DEGITX_VERSION DIRECTORY "${RATS_COMMON_SOURCE_DIR}"
+                           DEFINITION degitx_common_VERSION)
+endif()
 
 # 64-bit atomics: on 32-bit targets (e.g. ppc, armv7, x86, mips) an 8-byte
 # std::atomic is not lock-free in hardware, so the compiler lowers it to
@@ -580,12 +658,12 @@ int main() { x.fetch_add(1); x.store(2); return (int)x.load(); }
 " HAVE_BUILTIN_ATOMIC64)
 unset(CMAKE_REQUIRED_FLAGS)
 if(NOT HAVE_BUILTIN_ATOMIC64)
-    target_link_libraries(rats atomic)
+    target_link_libraries(rats PUBLIC atomic)
 endif()
 
 # Link networking libraries
 if(WIN32)
-    target_link_libraries(rats ws2_32 iphlpapi bcrypt advapi32)
+    target_link_libraries(rats PUBLIC ws2_32 iphlpapi bcrypt advapi32)
 endif()
 
 # Android can be built two ways, and only one of them sets CMake's ANDROID variable:
@@ -613,9 +691,9 @@ if(RATS_TARGET_IS_ANDROID)
     # resolve -llog out of its own sysroot instead.
     if(ANDROID)
         find_library(log-lib log)
-        target_link_libraries(rats ${log-lib})
+        target_link_libraries(rats PUBLIC ${log-lib})
     else()
-        target_link_libraries(rats log)
+        target_link_libraries(rats PUBLIC log)
     endif()
 
     # API 24 is the floor (bionic's getifaddrs() and _FILE_OFFSET_BITS=64 start
@@ -652,6 +730,7 @@ endif(RATS_STORAGE)
 if(RATS_BUILD_CLIENT)
     add_executable(rats-client src/main.cpp)
     target_link_libraries(rats-client rats)
+    rats_target_options(rats-client)
 
     # Add version information to help reduce false positives (Windows only)
     if(WIN32 AND EXISTS "${PROJECT_SOURCE_DIR}/version.rc.in")
@@ -731,7 +810,10 @@ if(RATS_BUILD_TESTS)
         
         # For Windows: Prevent overriding the parent project's compiler/linker settings
         set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
-        
+        # A test dependency: `cmake --install` must not put GoogleTest into the
+        # librats prefix.
+        set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
+
         FetchContent_MakeAvailable(googletest)
     endif()
     
@@ -879,6 +961,7 @@ if(RATS_BUILD_TESTS)
     
     # Create test executable
     add_executable(librats_tests ${TEST_SOURCES})
+    rats_target_options(librats_tests)
     
     # Link with GoogleTest and our library
     target_link_libraries(librats_tests 
@@ -912,8 +995,7 @@ endif()
 # -----------------------------------------------------------------------------
 # Install / export configuration (consumed by vcpkg, Conan, and find_package)
 # -----------------------------------------------------------------------------
-option(RATS_INSTALL "Generate install rules and package config" ON)
-
+# RATS_INSTALL is declared next to degitx common, near the top.
 if(RATS_INSTALL)
     include(CMakePackageConfigHelpers)
 
@@ -954,6 +1036,14 @@ if(RATS_INSTALL)
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/rats
     )
 
+    # ratsConfig.cmake finds the degitx package that a static `rats` links, at the
+    # version this build compiled against (common is 0.x: one minor version
+    # matches). A shared `rats` contains common and needs nothing.
+    if(RATS_SHARED_LIBRARY)
+        set(RATS_PACKAGE_DEGITX_COMPONENTS "")
+    else()
+        set(RATS_PACKAGE_DEGITX_COMPONENTS "${RATS_DEGITX_COMPONENTS}")
+    endif()
     configure_package_config_file(
         ${PROJECT_SOURCE_DIR}/cmake/ratsConfig.cmake.in
         ${PROJECT_BINARY_DIR}/cmake/ratsConfig.cmake
@@ -969,4 +1059,8 @@ if(RATS_INSTALL)
         ${PROJECT_BINARY_DIR}/cmake/ratsConfigVersion.cmake
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/rats
     )
+
+    # <libdir>/pkgconfig/rats.pc, for consumers that do not use CMake.
+    include(${PROJECT_SOURCE_DIR}/cmake/RatsPkgConfig.cmake)
+    rats_write_pkg_config(rats)
 endif()

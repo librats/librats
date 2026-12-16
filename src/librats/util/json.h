@@ -427,7 +427,7 @@ std::ostream& operator<<(std::ostream& os, const Json& j);
 template <bool Const>
 inline const std::string& Json::Iterator<Const>::key() const {
     if (owner_->type_ == Type::Object) {
-        return (owner_->obj_->begin() + idx_)->first;
+        return (owner_->obj_->begin() + static_cast<std::ptrdiff_t>(idx_))->first;
     }
     // Arrays: synthesise a decimal index string on demand (thread-local cache).
     static thread_local std::string idx_str;
@@ -438,7 +438,7 @@ inline const std::string& Json::Iterator<Const>::key() const {
 template <bool Const>
 inline typename Json::Iterator<Const>::JsonRef Json::Iterator<Const>::value() const {
     if (owner_->type_ == Type::Object) {
-        return (owner_->obj_->begin() + idx_)->second;
+        return (owner_->obj_->begin() + static_cast<std::ptrdiff_t>(idx_))->second;
     }
     if (owner_->type_ == Type::Array) {
         return (*owner_->arr_)[idx_];

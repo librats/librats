@@ -5,7 +5,7 @@
 
 namespace librats {
 
-Address::Address(std::string_view numeric_ip, uint16_t port) : port(port) {
+Address::Address(std::string_view numeric_ip, uint16_t port_number) : port(port_number) {
     if (auto a = IpAddress::parse(numeric_ip)) {
         ip = *a;
     } else {

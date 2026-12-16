@@ -3,6 +3,7 @@
 #include "librats/bittorrent/mse.h"
 #include "librats/crypto/sha1.h"
 
+#include <algorithm>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -19,15 +20,15 @@ InfoHash make_hash(std::uint8_t seed) {
     return ih;
 }
 
+// The 68-byte BitTorrent handshake, written in place (push_back() + insert() trips GCC 14
+// -Wstringop-overflow false positives at -O2): pstrlen, pstr, 8 reserved bytes, info-hash, peer id.
 Bytes bt_handshake(const InfoHash& ih) {
-    Bytes h;
-    h.push_back(19);
-    const char proto[] = "BitTorrent protocol";
-    h.insert(h.end(), proto, proto + 19);
-    h.insert(h.end(), 8, 0);
-    h.insert(h.end(), ih.begin(), ih.end());
+    Bytes h(68, 0);
+    h[0] = 19;
+    std::memcpy(h.data() + 1, "BitTorrent protocol", 19);
+    std::copy(ih.begin(), ih.end(), h.begin() + 28);
     const std::string id = "-LR0001-0123456789ab";
-    h.insert(h.end(), id.begin(), id.end());
+    std::copy(id.begin(), id.end(), h.begin() + 48);
     return h;
 }
 

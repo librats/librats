@@ -354,7 +354,7 @@ TEST(LiveSenderTest, RepairSymbolsGoAfterEveryMessagesData) {
     ASSERT_EQ(pieces.size(), 6u);
     EXPECT_EQ(pieces[0].id, 1u);
     EXPECT_FALSE(pieces[0].parity);
-    for (int i = 1; i < 4; ++i) EXPECT_FALSE(pieces[i].parity) << i;
+    for (size_t i = 1; i < 4; ++i) EXPECT_FALSE(pieces[i].parity) << i;
     EXPECT_TRUE(pieces[4].parity);
     EXPECT_EQ(pieces[4].id, 1u) << "the nearer deadline's repair first";
     EXPECT_EQ(pieces[4].data.size(), 500u) << "a one-symbol message's repair is its own size";
@@ -1093,7 +1093,8 @@ TEST(UdpLiveTest, AConnectionNobodyReadsHoldsNoLiveMessages) {
 namespace {
 
 struct LossyLongPath {
-    size_t sent = 0, arrived = 0, expired = 0;
+    size_t sent = 0, arrived = 0;
+    uint64_t expired = 0;  // a PathStats counter
     uint64_t repair_bytes = 0;
 };
 
@@ -1186,7 +1187,7 @@ TEST(UdpLiveTest, AProtectedMessageGoesOutWholeASymbolToAFrame) {
     for (const udp::Frame& f : frames)
         if (f.type == udp::kLive) {
             EXPECT_EQ(f.live.offset % 1155, 0u);
-            EXPECT_EQ(f.live.data.size(), (std::min<size_t>)(1155, f.live.size - f.live.offset));
+            EXPECT_EQ(f.live.data.size(), (std::min<size_t>)(1155, static_cast<size_t>(f.live.size - f.live.offset)));
         }
 }
 

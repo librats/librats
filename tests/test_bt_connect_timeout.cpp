@@ -7,6 +7,8 @@
 #include "librats/crypto/sha1.h"
 #include "librats/core/socket.h"
 
+#include <cstring>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -47,16 +49,15 @@ Bytes build_info(std::uint32_t plen, std::uint32_t pieces) {
     return info.encode();
 }
 
+// The 68-byte BitTorrent handshake, written in place (push_back() + insert() trips GCC 14
+// -Wstringop-overflow false positives at -O2): pstrlen, pstr, 8 reserved bytes, info-hash, peer id.
 Bytes make_handshake(const InfoHash& ih) {
-    Bytes h;
-    h.push_back(19);
-    const char proto[] = "BitTorrent protocol";
-    h.insert(h.end(), proto, proto + 19);
-    const std::uint8_t reserved[8] = {0};
-    h.insert(h.end(), reserved, reserved + 8);
-    h.insert(h.end(), ih.begin(), ih.end());
+    Bytes h(68, 0);
+    h[0] = 19;
+    std::memcpy(h.data() + 1, "BitTorrent protocol", 19);
+    std::copy(ih.begin(), ih.end(), h.begin() + 28);
     const std::string id = "-XX0000-abcdefghijkl";
-    h.insert(h.end(), id.begin(), id.end());
+    std::copy(id.begin(), id.end(), h.begin() + 48);
     return h;
 }
 

@@ -33,12 +33,13 @@ void MessageJson::off(const std::string& type) {
 
 Bytes MessageJson::encode(const std::string& type, const librats::Json& data) {
     const std::string body = data.dump();
-    Bytes out;
-    out.reserve(2 + type.size() + body.size());
-    out.push_back(static_cast<uint8_t>((type.size() >> 8) & 0xFF));
-    out.push_back(static_cast<uint8_t>(type.size() & 0xFF));
-    out.insert(out.end(), type.begin(), type.end());
-    out.insert(out.end(), body.begin(), body.end());
+    // Sized up front and written in place: reserve() + push_back() + insert() trips GCC 14's
+    // -Wfree-nonheap-object at -O2 (a false positive in libstdc++).
+    Bytes out(2 + type.size() + body.size());
+    out[0] = static_cast<uint8_t>((type.size() >> 8) & 0xFF);
+    out[1] = static_cast<uint8_t>(type.size() & 0xFF);
+    std::copy(type.begin(), type.end(), out.begin() + 2);
+    std::copy(body.begin(), body.end(), out.begin() + 2 + static_cast<std::ptrdiff_t>(type.size()));
     return out;
 }
 

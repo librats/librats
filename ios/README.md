@@ -59,7 +59,9 @@ Package Dependencies → Add Local…* and pick `ios/`, or in another package wr
 `.package(path: "../librats/ios")`.
 
 The core is linked **statically** into the app, so there is no dylib to sign or
-embed. `ios/CMakeLists.txt` follows the same rule as the Android module: it does
+embed. Each slice holds one archive: librats merged with the archives of degitx
+common (the library of primitives librats is built on, the `external/common`
+submodule) that the slice's `rats.pc` lists. `ios/CMakeLists.txt` follows the same rule as the Android module: it does
 not list the sources itself. It configures the root `CMakeLists.txt` for the
 platform and includes it.
 

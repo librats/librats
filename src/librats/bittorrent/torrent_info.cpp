@@ -37,8 +37,9 @@ bool read_bstring(const std::uint8_t* d, std::size_t n, std::size_t& pos, std::s
     }
     const std::size_t start = colon + 1;
     if (start + len > n) return false;
-    out.assign(reinterpret_cast<const char*>(d + start), len);
-    pos = start + len;
+    const auto length = static_cast<std::size_t>(len);  // <= n, checked above
+    out.assign(reinterpret_cast<const char*>(d + start), length);
+    pos = start + length;
     return true;
 }
 
@@ -295,7 +296,8 @@ std::string TorrentInfo::to_magnet_uri(bool include_trackers) const {
     if (!name_.empty()) {
         uri += "&dn=";
         // Percent-encode anything that isn't an unreserved URI character.
-        for (unsigned char c : name_) {
+        for (const char ch : name_) {
+            const auto c = static_cast<unsigned char>(ch);
             if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') {
                 uri += char(c);
             } else {

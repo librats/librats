@@ -1670,7 +1670,7 @@ PathStats UdpConnection::path_stats() const noexcept {
     s.valid = established();
     const auto per_second = [](uint64_t bytes, Clock::duration per) -> uint64_t {
         const auto ns = duration_cast<nanoseconds>(per).count();
-        return ns > 0 ? static_cast<uint64_t>(bytes * 8.0 * 1e9 / static_cast<double>(ns)) : 0;
+        return ns > 0 ? static_cast<uint64_t>(static_cast<double>(bytes) * 8.0 * 1e9 / static_cast<double>(ns)) : 0;
     };
     const cc::RttEstimate& rtt = recovery_.rtt();
     if (rtt.have_rtt) {

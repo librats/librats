@@ -164,21 +164,21 @@ void Dialer::arm_fallback(const std::shared_ptr<Target>& target, Reactor& reacto
 
     r->execute([this, r, weak, delay] {
         r->schedule(delay, [this, weak] {
-            auto target = weak.lock();
-            if (!target) return;
+            auto live = weak.lock();
+            if (!live) return;
 
             bool        failed = false;
             std::string host;
             uint16_t    port = 0;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
-                if (stopped_ || target->won || target->pending.empty()) return;
+                if (stopped_ || live->won || live->pending.empty()) return;
                 LOG_DEBUG("dialer", "Racing the fallback transport for "
-                          << target->host << ":" << target->port);
-                if (!start_next(target) && target->routes.empty()) {
+                          << live->host << ":" << live->port);
+                if (!start_next(live) && live->routes.empty()) {
                     failed = true;
-                    host   = target->host;
-                    port   = target->port;
+                    host   = live->host;
+                    port   = live->port;
                 }
             }
             if (failed) on_failed_(host, port);

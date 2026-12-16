@@ -73,12 +73,12 @@ bool Bitfield::none_set() const noexcept {
 }
 
 void Bitfield::set_all() noexcept {
-    std::fill(bytes_.begin(), bytes_.end(), 0xFFu);
+    std::fill(bytes_.begin(), bytes_.end(), std::uint8_t{0xFF});
     clear_trailing_bits();
 }
 
 void Bitfield::clear_all() noexcept {
-    std::fill(bytes_.begin(), bytes_.end(), 0x00u);
+    std::fill(bytes_.begin(), bytes_.end(), std::uint8_t{0});
 }
 
 std::size_t Bitfield::find_first_unset() const noexcept {

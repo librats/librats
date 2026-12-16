@@ -44,6 +44,13 @@ class LibratsConan(ConanFile):
         "examples/*",
         "version.rc.in",
         "LICENSE",
+        # degitx common, the external/common submodule: what a subproject build
+        # of it reads. Its tests, benchmarks and docs are not built then.
+        "external/common/CMakeLists.txt",
+        "external/common/LICENSE",
+        "external/common/THIRD_PARTY_NOTICES.md",
+        "external/common/cmake/*",
+        "external/common/src/*",
     )
 
     def config_options(self):
@@ -97,11 +104,15 @@ class LibratsConan(ConanFile):
         copy(self, "LICENSE",
              src=self.source_folder,
              dst=os.path.join(self.package_folder, "licenses"))
+        # A static librats ships degitx common's libraries, so its license too.
+        copy(self, "LICENSE",
+             src=os.path.join(self.source_folder, "external", "common"),
+             dst=os.path.join(self.package_folder, "licenses", "degitx-common"))
 
     def package_info(self):
         self.cpp_info.set_property("cmake_file_name", "rats")
         self.cpp_info.set_property("cmake_target_name", "rats::rats")
-        self.cpp_info.libs = ["rats"]
+        self.cpp_info.libs, self.cpp_info.system_libs = self._link_line()
         # One root: headers spell their own path in full ("librats/node/node.h"),
         # so include/ alone is enough and nothing generic lands on the consumer's
         # include path. Mirrors INSTALL_INTERFACE in CMakeLists.txt.
@@ -116,10 +127,33 @@ class LibratsConan(ConanFile):
         # declared only in CMakeLists.txt would otherwise have to be mirrored here
         # and kept in sync by hand.
 
-        if self.settings.os in ("Linux", "FreeBSD"):
-            self.cpp_info.system_libs = ["pthread"]
-        elif self.settings.os == "Windows":
-            self.cpp_info.system_libs = ["ws2_32", "iphlpapi", "bcrypt", "advapi32"]
-        elif self.settings.os == "Android":
-            # Android NDK provides log/dl; threading is in libc.
-            self.cpp_info.system_libs = ["log"]
+        if self.settings.os in ("Linux", "FreeBSD") and "pthread" not in self.cpp_info.system_libs:
+            self.cpp_info.system_libs.append("pthread")
+
+    def _link_line(self):
+        """Libraries in the package and system libraries, in link order.
+
+        A static librats needs degitx common's archives and the system libraries
+        both link. The build lists them in the rats.pc it installs, derived from
+        its own link graph (cmake/RatsPkgConfig.cmake), so they are read from
+        there instead of being repeated here. A shared librats lists only itself.
+        """
+        libdir = os.path.join(self.package_folder, "lib")
+        pc = os.path.join(libdir, "pkgconfig", "rats.pc")
+        with open(pc, encoding="utf-8") as f:
+            tokens = next(line for line in f if line.startswith("Libs:"))[5:].split()
+
+        packaged = os.listdir(libdir)
+        libs, system_libs = [], []
+        for token in tokens:
+            if token.startswith("-l"):
+                name = token[2:]
+            elif os.path.isabs(token):
+                # A system library by full path (liblog.so on Android).
+                name = os.path.splitext(os.path.basename(token))[0]
+                name = name[3:] if name.startswith("lib") else name
+            else:
+                continue  # -L${libdir}, and flags such as -pthread
+            in_package = any(f == f"{name}.lib" or f.startswith(f"lib{name}.") for f in packaged)
+            (libs if in_package else system_libs).append(name)
+        return libs, system_libs

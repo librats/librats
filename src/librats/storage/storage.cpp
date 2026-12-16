@@ -1044,8 +1044,8 @@ void StorageManager::on_peer_writable(const PeerId& peer_id) {
 
 std::vector<uint8_t> StorageManager::serialize_value(int64_t value) const {
     std::vector<uint8_t> data(8);
-    for (int i = 7; i >= 0; i--) {
-        data[7 - i] = static_cast<uint8_t>((value >> (i * 8)) & 0xFF);
+    for (size_t i = 0; i < 8; i++) {
+        data[i] = static_cast<uint8_t>((value >> ((7 - i) * 8)) & 0xFF);
     }
     return data;
 }
@@ -1054,8 +1054,8 @@ std::vector<uint8_t> StorageManager::serialize_value(double value) const {
     std::vector<uint8_t> data(8);
     uint64_t bits;
     std::memcpy(&bits, &value, sizeof(double));
-    for (int i = 7; i >= 0; i--) {
-        data[7 - i] = static_cast<uint8_t>((bits >> (i * 8)) & 0xFF);
+    for (size_t i = 0; i < 8; i++) {
+        data[i] = static_cast<uint8_t>((bits >> ((7 - i) * 8)) & 0xFF);
     }
     return data;
 }
@@ -1068,7 +1068,7 @@ int64_t StorageManager::deserialize_int64(const std::vector<uint8_t>& data) cons
     if (data.size() < 8) return 0;
 
     int64_t value = 0;
-    for (int i = 0; i < 8; i++) {
+    for (size_t i = 0; i < 8; i++) {
         value = (value << 8) | data[i];
     }
     return value;
@@ -1078,7 +1078,7 @@ double StorageManager::deserialize_double(const std::vector<uint8_t>& data) cons
     if (data.size() < 8) return 0.0;
 
     uint64_t bits = 0;
-    for (int i = 0; i < 8; i++) {
+    for (size_t i = 0; i < 8; i++) {
         bits = (bits << 8) | data[i];
     }
 
@@ -1098,9 +1098,10 @@ std::string StorageManager::deserialize_string(const std::vector<uint8_t>& data)
 void StorageManager::replicate_entry(const StorageEntry& entry, const PeerId* except) {
     if (!network_ || !config_.enable_sync) return;
 
-    std::vector<uint8_t> msg;
+    // The op byte by construction, not reserve() + push_back(): GCC 14 at -O2 reports a false
+    // -Wfree-nonheap-object on that sequence.
+    std::vector<uint8_t> msg(1, OP_ENTRY);
     msg.reserve(1 + entry.serialized_size());
-    msg.push_back(OP_ENTRY);
     entry.serialize_into(msg);
     const ByteView view(msg);
 
@@ -1252,11 +1253,11 @@ StorageManager::ChunkResult StorageManager::stream_snapshot_chunk(const PeerId& 
         started = it->second.started;
     }
 
-    std::vector<uint8_t> msg;
+    // op, flags and count (both filled in below) by construction, not reserve() + push_back():
+    // GCC 14 at -O2 reports a false -Wfree-nonheap-object on that sequence.
+    std::vector<uint8_t> msg(6, 0);
+    msg[0] = OP_SYNC_CHUNK;
     msg.reserve(batch_bytes_ + 64);
-    msg.push_back(OP_SYNC_CHUNK);
-    msg.push_back(0);        // flags, filled in below
-    put_u32(msg, 0);         // count, filled in below
 
     uint32_t    count = 0;
     std::string last  = cursor;
@@ -1511,7 +1512,8 @@ bool StorageManager::read_data_file() {
 uint64_t StorageManager::get_current_timestamp_ms() const {
     auto now = std::chrono::system_clock::now();
     auto duration = now.time_since_epoch();
-    return std::chrono::duration_cast<std::chrono::milliseconds>(duration).count();
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(duration).count());
 }
 
 std::string StorageManager::get_our_peer_id() const {

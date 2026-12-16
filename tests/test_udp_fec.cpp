@@ -41,7 +41,8 @@ bool round_trip(const fec::Layout& l, uint32_t rows, const std::vector<uint8_t>&
         for (uint32_t i = 0; i < lost_per_block && i < cols.size(); ++i) {
             const uint32_t j = cols[i] * l.blocks + b;
             known[j] = 0;
-            std::fill(data.begin() + l.offset(j), data.begin() + l.offset(j) + l.length(j), 0xEE);
+            std::fill(data.begin() + static_cast<std::ptrdiff_t>(l.offset(j)),
+                      data.begin() + static_cast<std::ptrdiff_t>(l.offset(j) + l.length(j)), uint8_t{0xEE});
         }
         // The repairs that survived: any `lost_per_block` of the block's rows.
         std::vector<uint32_t> rws(rows);

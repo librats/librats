@@ -52,7 +52,10 @@ std::vector<uint8_t> read_all(const std::string& path) {
 
 // Big-endian writers, for hand-building a raw FileChunk payload that no honest
 // sender would ever emit.
-void put_u16(std::vector<uint8_t>& b, uint16_t v) { b.push_back(v >> 8); b.push_back(v & 0xFF); }
+void put_u16(std::vector<uint8_t>& b, uint16_t v) {
+    b.push_back(static_cast<uint8_t>(v >> 8));
+    b.push_back(static_cast<uint8_t>(v & 0xFF));
+}
 void put_u32(std::vector<uint8_t>& b, uint32_t v) { for (int i = 3; i >= 0; --i) b.push_back((v >> (i * 8)) & 0xFF); }
 void put_u64(std::vector<uint8_t>& b, uint64_t v) { for (int i = 7; i >= 0; --i) b.push_back((v >> (i * 8)) & 0xFF); }
 
@@ -897,7 +900,8 @@ TEST(FilexferTest, ResumeFallsBackWhenTheSenderStreamsFromZero) {
         put_u64(c, kId);
         put_u32(c, 0);                                // file_index
         put_u64(c, off);
-        c.insert(c.end(), content.begin() + off, content.begin() + off + n);
+        c.insert(c.end(), content.begin() + static_cast<std::ptrdiff_t>(off),
+                 content.begin() + static_cast<std::ptrdiff_t>(off + n));
         p.client->send(p.server->local_id(), MessageType::FileChunk, ByteView(c));
     }
     uint8_t digest[RATS_SHA256_HASH_SIZE];

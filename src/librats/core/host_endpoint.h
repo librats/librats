@@ -31,7 +31,8 @@ struct HostEndpoint {
     uint16_t    port = 0;
 
     HostEndpoint() = default;
-    HostEndpoint(std::string host, uint16_t port) : host(std::move(host)), port(port) {}
+    HostEndpoint(std::string host_name, uint16_t port_number)
+        : host(std::move(host_name)), port(port_number) {}
 
     /// Parse "host:port" or "[ipv6]:port". Accepts hostnames and IP literals alike;
     /// only the port is validated here (resolution happens later). Returns nullopt

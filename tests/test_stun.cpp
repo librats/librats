@@ -164,6 +164,27 @@ TEST_F(StunTest, XorMappedAddressIPv6) {
     EXPECT_FALSE(result->address.empty());
 }
 
+// stun_xor_address() on its own: RFC 5389 section 15.2. The vectors were computed by hand
+// (address XOR magic cookie 0x2112A442, followed by the transaction ID for IPv6).
+TEST_F(StunTest, XorAddressHelperMatchesTheRfcAndIsItsOwnInverse) {
+    std::array<uint8_t, STUN_TRANSACTION_ID_SIZE> tid{};
+    for (size_t i = 0; i < tid.size(); ++i) tid[i] = static_cast<uint8_t>(i + 1);
+
+    const StunMappedAddress v4(StunAddressFamily::IPv4, "192.168.1.100", 8080);
+    const StunMappedAddress x4 = stun_xor_address(v4, tid);
+    EXPECT_EQ(x4.address, "225.186.165.38");
+    EXPECT_EQ(x4.port, 16002);
+    EXPECT_EQ(stun_xor_address(x4, tid).address, v4.address);
+
+    const StunMappedAddress v6(StunAddressFamily::IPv6, "2001:db8::1", 8080);
+    const StunMappedAddress x6 = stun_xor_address(v6, tid);
+    EXPECT_EQ(x6.address, "113:a9fa:102:304:506:708:90a:b0d");
+    EXPECT_EQ(x6.port, 16002);
+    const StunMappedAddress back = stun_xor_address(x6, tid);
+    EXPECT_EQ(back.address, "2001:db8::1");
+    EXPECT_EQ(back.port, 8080);
+}
+
 TEST_F(StunTest, MappedAddressToString) {
     StunMappedAddress ipv4(StunAddressFamily::IPv4, "1.2.3.4", 5678);
     EXPECT_EQ(ipv4.to_string(), "1.2.3.4:5678");
@@ -315,7 +336,7 @@ TEST_F(StunTest, ChannelNumberAttribute) {
     ASSERT_NE(attr, nullptr);
     EXPECT_GE(attr->value.size(), 2u);
     
-    uint16_t channel = (static_cast<uint16_t>(attr->value[0]) << 8) | attr->value[1];
+    const auto channel = static_cast<uint16_t>((attr->value[0] << 8) | attr->value[1]);
     EXPECT_EQ(channel, 0x4000);
 }
 
@@ -434,7 +455,7 @@ public:
         }
     }
     
-    int get_port() const { return port_; }
+    uint16_t get_port() const { return static_cast<uint16_t>(port_); }
     
 private:
     void run() {
@@ -529,7 +550,7 @@ TEST_F(StunTest, BindingRequestTimeout) {
     config.total_timeout_ms = 200;
 
     StunClient client(config);
-    auto result = client.binding_request("127.0.0.1", port, 200);
+    auto result = client.binding_request("127.0.0.1", static_cast<uint16_t>(port), 200);
 
     EXPECT_FALSE(result.success);
     EXPECT_TRUE(result.error.has_value());

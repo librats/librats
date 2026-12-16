@@ -750,7 +750,7 @@ TEST_P(NodeLiveOutcomeTest, TheSenderHearsATaggedLiveMessageWasDelivered) {
 
 INSTANTIATE_TEST_SUITE_P(Transport, NodeLiveOutcomeTest,
                          ::testing::Values(TransportKind::Udp, TransportKind::Tcp),
-                         [](const auto& info) { return std::string(to_string(info.param)); });
+                         [](const auto& param_info) { return std::string(to_string(param_info.param)); });
 
 // A handler that asks for deadlines hears a live message's — over UDP, which
 // carries the time it has left; TCP does not — and none for a reliable one.

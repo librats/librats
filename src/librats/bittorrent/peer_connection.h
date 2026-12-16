@@ -77,16 +77,19 @@ public:
     struct Observer {
         virtual ~Observer() = default;
         virtual void on_handshake(PeerConnection&, const InfoHash&, const PeerId&) {}
-        virtual void on_choke(PeerConnection&, bool peer_choking) {}
-        virtual void on_interest(PeerConnection&, bool peer_interested) {}
-        virtual void on_have(PeerConnection&, std::uint32_t piece) {}
+        virtual void on_choke(PeerConnection&, bool /*peer_choking*/) {}
+        virtual void on_interest(PeerConnection&, bool /*peer_interested*/) {}
+        virtual void on_have(PeerConnection&, std::uint32_t /*piece*/) {}
         virtual void on_bitfield(PeerConnection&, const Bitfield&) {}
-        virtual void on_request(PeerConnection&, std::uint32_t piece, std::uint32_t offset, std::uint32_t length) {}
-        virtual void on_piece(PeerConnection&, std::uint32_t piece, std::uint32_t offset, ByteView data) {}
-        virtual void on_cancel(PeerConnection&, std::uint32_t piece, std::uint32_t offset, std::uint32_t length) {}
-        virtual void on_port(PeerConnection&, std::uint16_t port) {}
-        virtual void on_extended(PeerConnection&, std::uint8_t ext_id, ByteView payload) {}
-        virtual void on_closed(PeerConnection&, const std::string& reason) {}
+        virtual void on_request(PeerConnection&, std::uint32_t /*piece*/, std::uint32_t /*offset*/,
+                                std::uint32_t /*length*/) {}
+        virtual void on_piece(PeerConnection&, std::uint32_t /*piece*/, std::uint32_t /*offset*/,
+                              ByteView /*data*/) {}
+        virtual void on_cancel(PeerConnection&, std::uint32_t /*piece*/, std::uint32_t /*offset*/,
+                               std::uint32_t /*length*/) {}
+        virtual void on_port(PeerConnection&, std::uint16_t /*port*/) {}
+        virtual void on_extended(PeerConnection&, std::uint8_t /*ext_id*/, ByteView /*payload*/) {}
+        virtual void on_closed(PeerConnection&, const std::string& /*reason*/) {}
     };
 
     /// Late-binding info for an incoming connection: filled by the Resolver once

@@ -1,6 +1,7 @@
 #include "librats/transport/tcp_link.h"
 #include "librats/transport/reactor.h"
 #include "librats/core/io_poller.h"
+#include "librats/core/socket.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -53,8 +54,8 @@ inline bool last_error_would_block() { return errno == EAGAIN || errno == EWOULD
 } // namespace
 
 Link::IoResult TcpLink::read(ByteSpan into) {
-    const int n = ::recv(socket_, reinterpret_cast<char*>(into.data()),
-                         static_cast<int>(into.size()), 0);
+    const auto n = ::recv(socket_, reinterpret_cast<char*>(into.data()),
+                          socket_io_length(into.size()), 0);
     if (n > 0) return {static_cast<size_t>(n), Status::Ok};
     if (n == 0) return {0, Status::Closed};  // FIN: the peer is done sending
     return {0, last_error_would_block() ? Status::WouldBlock : Status::Error};

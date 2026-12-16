@@ -112,7 +112,7 @@ inline uint32_t bits_at(const NodeId& id, int start, int n) noexcept {
     for (int k = 0; k < n; ++k) {
         const int bit = start + k;
         const int b = (bit >= 0 && bit < kBucketCount)
-                          ? ((id[bit >> 3] >> (7 - (bit & 7))) & 1)
+                          ? ((id[static_cast<std::size_t>(bit >> 3)] >> (7 - (bit & 7))) & 1)
                           : 0;
         v = (v << 1) | static_cast<uint32_t>(b);
     }
