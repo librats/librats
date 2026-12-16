@@ -108,6 +108,19 @@ cmake --build .
 
 ### C++ Style Guide
 
+librats is moving to degitx common's style (`.clang-format`, `.clang-tidy`; see
+`COMMON_MIGRATION.md`) one module at a time. The modules converted so far are listed in
+`tools/lint-allowlist.txt`, and CI keeps them formatted and clean under clang-tidy:
+
+```bash
+python3 tools/lint.py format --fix                # clang-format 23.1.5 (pip install clang-format==23.1.5)
+cmake -B build-tidy -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+python3 tools/lint.py tidy -p build-tidy          # clang-tidy 19
+```
+
+A new file goes into the allowlist when it is created. In a module that is not converted yet,
+follow the code around you and do not reformat unrelated lines.
+
 #### Naming Conventions
 
 ```cpp
@@ -139,10 +152,14 @@ namespace librats { }
 ```cpp
 #pragma once  // Use pragma once for header guards
 
-#include "librats/core/address.h"  // librats includes first — always the full
-#include "librats/node/config.h"    // "librats/..." path, even for a sibling
-#include <system_header>            // System includes second
-#include <third_party_header>       // Third-party includes last
+#include "librats/core/address.h"  // librats first — always the full "librats/..."
+#include "librats/node/config.h"    // path, even for a sibling
+
+#include <degitx/core/result.hpp>   // then degitx common
+
+#include <winsock2.h>               // then system and other libraries
+                                    // (clang-format keeps winsock2.h first)
+#include <vector>                   // then the standard library
 
 namespace librats {
 
@@ -306,6 +323,10 @@ Ensure your changes work on all platforms by checking CI results.
    librats is built with degitx common's warning set (`cmake/RatsWarnings.cmake`: `/W4` on MSVC,
    `-Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow -Wold-style-cast …`
    elsewhere), and the 32-bit Android ABIs see conversions a 64-bit build does not
+
+7. **Check style** if you touched a module listed in `tools/lint-allowlist.txt`:
+   `python3 tools/lint.py format` and `python3 tools/lint.py tidy -p <build>` (see
+   [C++ Style Guide](#c-style-guide))
 
 ### Submitting a PR
 

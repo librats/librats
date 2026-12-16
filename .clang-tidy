@@ -1,0 +1,77 @@
+# degitx common's checks (external/common/.clang-tidy). CI runs them on the sources listed in
+# tools/lint-allowlist.txt (tools/lint.py tidy), which passes a header filter for those paths.
+Checks: >
+  -*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  cert-err58-cpp,
+  cert-dcl58-cpp,
+  clang-analyzer-*,
+  concurrency-*,
+  cppcoreguidelines-*,
+  -cppcoreguidelines-avoid-c-arrays,
+  -cppcoreguidelines-avoid-magic-numbers,
+  -cppcoreguidelines-avoid-do-while,
+  -cppcoreguidelines-macro-usage,
+  -cppcoreguidelines-macro-to-enum,
+  -cppcoreguidelines-non-private-member-variables-in-classes,
+  -cppcoreguidelines-pro-bounds-constant-array-index,
+  -cppcoreguidelines-pro-bounds-pointer-arithmetic,
+  -cppcoreguidelines-pro-type-reinterpret-cast,
+  -cppcoreguidelines-pro-type-union-access,
+  misc-*,
+  -misc-include-cleaner,
+  -misc-non-private-member-variables-in-classes,
+  -misc-no-recursion,
+  modernize-*,
+  -modernize-avoid-c-arrays,
+  -modernize-macro-to-enum,
+  -modernize-use-trailing-return-type,
+  -modernize-use-nodiscard,
+  performance-*,
+  portability-*,
+  readability-*,
+  -readability-identifier-length,
+  -readability-magic-numbers,
+  -readability-function-cognitive-complexity,
+  -readability-uppercase-literal-suffix
+
+WarningsAsErrors: '*'
+HeaderFilterRegex: '.*[/\\]src[/\\]librats[/\\].*'
+FormatStyle: file
+
+CheckOptions:
+  - { key: readability-identifier-naming.NamespaceCase,              value: lower_case }
+  - { key: readability-identifier-naming.ClassCase,                  value: CamelCase }
+  - { key: readability-identifier-naming.StructCase,                 value: CamelCase }
+  - { key: readability-identifier-naming.UnionCase,                  value: CamelCase }
+  - { key: readability-identifier-naming.EnumCase,                   value: CamelCase }
+  # librats keeps CamelCase enumerators (MessageType::App); common uses lower_case.
+  - { key: readability-identifier-naming.EnumConstantCase,           value: CamelCase }
+  - { key: readability-identifier-naming.ConceptCase,                value: CamelCase }
+  - { key: readability-identifier-naming.TemplateParameterCase,      value: CamelCase }
+  - { key: readability-identifier-naming.TypeAliasCase,              value: CamelCase }
+  - { key: readability-identifier-naming.TypedefCase,                value: CamelCase }
+  # Standard-library-compatible member types (value_type, iterator, promise_type, ...).
+  - { key: readability-identifier-naming.TypeAliasIgnoredRegexp,     value: '^([a-z_]+_type|rebind|is_transparent|iterator_concept|iterator_category|iterator|const_iterator|reverse_iterator|const_reverse_iterator|reference|const_reference|pointer|const_pointer)$' }
+  - { key: readability-identifier-naming.FunctionCase,               value: lower_case }
+  - { key: readability-identifier-naming.MethodCase,                 value: lower_case }
+  - { key: readability-identifier-naming.ParameterCase,              value: lower_case }
+  - { key: readability-identifier-naming.VariableCase,               value: lower_case }
+  - { key: readability-identifier-naming.MemberCase,                 value: lower_case }
+  - { key: readability-identifier-naming.PrivateMemberSuffix,        value: _ }
+  - { key: readability-identifier-naming.ProtectedMemberSuffix,      value: _ }
+  - { key: readability-identifier-naming.ConstexprVariableCase,      value: CamelCase }
+  - { key: readability-identifier-naming.ConstexprVariablePrefix,    value: k }
+  - { key: readability-identifier-naming.GlobalConstantCase,         value: CamelCase }
+  - { key: readability-identifier-naming.GlobalConstantPrefix,       value: k }
+  - { key: readability-identifier-naming.StaticConstantCase,         value: CamelCase }
+  - { key: readability-identifier-naming.StaticConstantPrefix,       value: k }
+  - { key: readability-identifier-naming.ClassConstantCase,          value: CamelCase }
+  - { key: readability-identifier-naming.ClassConstantPrefix,        value: k }
+  - { key: readability-identifier-naming.MacroDefinitionCase,        value: UPPER_CASE }
+  - { key: readability-implicit-bool-conversion.AllowPointerConditions, value: true }
+  - { key: cppcoreguidelines-special-member-functions.AllowSoleDefaultDtor, value: true }
+  # Raw element storage (std::byte arrays) is deliberately left uninitialized.
+  - { key: cppcoreguidelines-pro-type-member-init.IgnoreArrays,       value: true }
+  - { key: misc-non-private-member-variables-in-classes.IgnoreClassesWithAllMemberVariablesBeingPublic, value: true }

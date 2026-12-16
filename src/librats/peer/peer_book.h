@@ -24,9 +24,9 @@
  * The "id" field is omitted for peers we have only ever seen, never connected to.
  */
 
-#include "librats/util/rats_export.h"
 #include "librats/core/address.h"
 #include "librats/peer/peer_id.h"
+#include "librats/util/rats_export.h"
 
 #include <cstdint>
 #include <mutex>
@@ -37,13 +37,13 @@
 namespace librats {
 
 struct PeerRecord {
-    Address  address;
-    PeerId   id;                  ///< last known id (is_zero() if we never connected)
-    uint64_t first_seen     = 0;  ///< unix seconds first added/seen
-    uint64_t last_seen      = 0;  ///< unix seconds last seen (added / learned / connected)
-    uint64_t last_connected = 0;  ///< unix seconds of last successful connection (0 = never)
-    uint32_t connect_count  = 0;  ///< successful connections
-    uint32_t fail_streak    = 0;  ///< consecutive failed dials since the last success
+    Address address;
+    PeerId id;                   ///< last known id (is_zero() if we never connected)
+    uint64_t first_seen = 0;     ///< unix seconds first added/seen
+    uint64_t last_seen = 0;      ///< unix seconds last seen (added / learned / connected)
+    uint64_t last_connected = 0; ///< unix seconds of last successful connection (0 = never)
+    uint32_t connect_count = 0;  ///< successful connections
+    uint32_t fail_streak = 0;    ///< consecutive failed dials since the last success
 };
 
 class RATS_API PeerBook {
@@ -75,14 +75,14 @@ public:
     /// to max_size (0 = no cap) keeping the best. Returns the number removed.
     size_t prune(uint64_t now, uint64_t max_age_secs, size_t max_size);
 
-    std::vector<Address>    all() const;
+    std::vector<Address> all() const;
     std::vector<PeerRecord> records() const;
-    size_t                  size() const;
+    size_t size() const;
 
 private:
-    std::string                                 path_;
-    mutable std::mutex                          mutex_;
-    std::unordered_map<Address, PeerRecord> records_;  ///< keyed by the peer Address
+    std::string path_;
+    mutable std::mutex mutex_;
+    std::unordered_map<Address, PeerRecord> records_; ///< keyed by the peer Address
 };
 
 } // namespace librats

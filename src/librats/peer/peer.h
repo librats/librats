@@ -12,12 +12,12 @@
  * outlive the link it names. info() consults the directory on demand too.
  */
 
-#include "librats/util/rats_export.h"
 #include "librats/core/bytes.h"
-#include "librats/core/types.h"   // SendOptions
+#include "librats/core/types.h" // SendOptions
 #include "librats/peer/peer_id.h"
 #include "librats/peer/peer_info.h"
-#include "librats/peer/peer_table.h"  // PeerRoute
+#include "librats/peer/peer_table.h" // PeerRoute
+#include "librats/util/rats_export.h"
 
 #include <optional>
 #include <string_view>
@@ -56,12 +56,11 @@ public:
 
 private:
     friend class Node;
-    Peer(PeerId id, PeerRoute route, Node& node)
-        : id_(std::move(id)), route_(route), node_(&node) {}
+    Peer(PeerId id, PeerRoute route, Node& node) : id_(id), route_(route), node_(&node) {}
 
-    PeerId    id_;
+    PeerId id_;
     PeerRoute route_;
-    Node*     node_;
+    Node* node_;
 };
 
 } // namespace librats

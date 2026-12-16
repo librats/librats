@@ -12,10 +12,10 @@
  * world away from the old global peers_mutex_ held across recv/send.
  */
 
-#include "librats/util/rats_export.h"
-#include "librats/core/types.h"   // ConnId
+#include "librats/core/types.h" // ConnId
 #include "librats/peer/peer_id.h"
 #include "librats/peer/peer_info.h"
+#include "librats/util/rats_export.h"
 
 #include <atomic>
 #include <cstdint>
@@ -32,23 +32,25 @@ namespace librats {
 /// is alive, so it is the stable key for matching a teardown to a directory entry.
 struct PeerRoute {
     uint8_t reactor = 0;
-    ConnId  conn    = kInvalidConnId;
+    ConnId conn = kInvalidConnId;
 
-    bool operator==(const PeerRoute& o) const noexcept { return reactor == o.reactor && conn == o.conn; }
+    bool operator==(const PeerRoute& o) const noexcept {
+        return reactor == o.reactor && conn == o.conn;
+    }
     bool operator!=(const PeerRoute& o) const noexcept { return !(*this == o); }
 };
 
 class RATS_API PeerTable {
 public:
-    enum class AddResult {
-        NewPeer,   ///< First connection to this peer — caller should fire "connected".
-        Updated,   ///< Same connection re-registered; metadata refreshed only.
-        Replaced,  ///< A previous connection was superseded (`close` holds its route).
-        Rejected,  ///< An existing connection was kept; the new one (`close`) must close.
+    enum class AddResult : uint8_t {
+        NewPeer,  ///< First connection to this peer — caller should fire "connected".
+        Updated,  ///< Same connection re-registered; metadata refreshed only.
+        Replaced, ///< A previous connection was superseded (`close` holds its route).
+        Rejected, ///< An existing connection was kept; the new one (`close`) must close.
     };
     struct AddOutcome {
-        AddResult                result = AddResult::NewPeer;
-        std::optional<PeerRoute> close;  ///< Loser of a duplicate race; tear it down.
+        AddResult result = AddResult::NewPeer;
+        std::optional<PeerRoute> close; ///< Loser of a duplicate race; tear it down.
     };
 
     /// Register a connection for a peer, resolving duplicates deterministically.
@@ -105,7 +107,7 @@ public:
     /// lookup — the send path needs both and should not pay for two.
     struct Destination {
         PeerRoute route;
-        bool      writable = true;
+        bool writable = true;
         /// The peer's in-transit counter (see Entry::owed). Shared, not copied,
         /// so the caller charges the same counter the reactor task discharges.
         std::shared_ptr<std::atomic<size_t>> owed;
@@ -152,22 +154,21 @@ public:
 
 private:
     struct Entry {
-        PeerInfo  info;
+        PeerInfo info;
         PeerRoute route;
         /// Whether this peer's send queue has room. Maintained by the reactor as
         /// the queue crosses its low-water mark, read by send() so a caller on
         /// any thread gets an answer without having to reach into a connection it
         /// does not own. Advisory by nature — it is a snapshot of a queue that is
         /// draining as it is read, which is exactly what a backpressure hint is.
-        bool      writable = true;
+        bool writable = true;
         /// Bytes handed to the owning reactor by send() that it has not taken up
         /// yet. The queue itself lives on the reactor thread and `writable` above
         /// only ever reports what the reactor has already seen — so a caller in a
         /// tight loop could hand over megabytes before a single one of them was
         /// counted. This is that backlog, incremented by the caller and decremented
         /// by the reactor task, so the answer covers both halves.
-        std::shared_ptr<std::atomic<size_t>> owed =
-            std::make_shared<std::atomic<size_t>>(0);
+        std::shared_ptr<std::atomic<size_t>> owed = std::make_shared<std::atomic<size_t>>(0);
         /// Latest path sample of the live route; `valid` false until one arrives.
         PathStats path{};
     };

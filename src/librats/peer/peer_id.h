@@ -13,8 +13,8 @@
  * straight into unordered_map / set as a key.
  */
 
-#include "librats/util/rats_export.h"
 #include "librats/core/bytes.h"
+#include "librats/util/rats_export.h"
 
 #include <array>
 #include <cstdint>
@@ -26,7 +26,7 @@ namespace librats {
 
 class RATS_API PeerId {
 public:
-    static constexpr size_t kSize = 32;  ///< SHA-256 digest length
+    static constexpr size_t kSize = 32; ///< SHA-256 digest length
 
     PeerId() = default;
 
@@ -41,7 +41,7 @@ public:
     static std::optional<PeerId> from_hex(std::string_view hex);
 
     std::string to_hex() const;
-    std::string short_hex() const;  ///< first 8 hex chars, for logs
+    std::string short_hex() const; ///< first 8 hex chars, for logs
 
     const std::array<uint8_t, kSize>& bytes() const noexcept { return bytes_; }
     bool is_zero() const noexcept;

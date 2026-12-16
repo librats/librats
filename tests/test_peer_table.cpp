@@ -1,6 +1,6 @@
-#include <gtest/gtest.h>
-
 #include "librats/peer/peer_table.h"
+
+#include <gtest/gtest.h>
 
 #include <algorithm>
 #include <array>
@@ -28,14 +28,14 @@ const PeerId kPeer = id_with(0xAA);
 /// that is true at both ends; `direction` is the only field that flips between
 /// them, and mirrored() is that flip.
 struct Link {
-    std::string   name;
-    ConnRole      direction;  ///< as seen from the end being simulated
+    std::string name;
+    ConnRole direction; ///< as seen from the end being simulated
     TransportKind transport;
-    PeerRoute     route;
+    PeerRoute route;
 };
 
 Link mirrored(const Link& l) {
-    Link m      = l;
+    Link m = l;
     m.direction = l.direction == ConnRole::Outbound ? ConnRole::Inbound : ConnRole::Outbound;
     return m;
 }
@@ -43,13 +43,15 @@ Link mirrored(const Link& l) {
 std::vector<Link> mirrored(const std::vector<Link>& links) {
     std::vector<Link> out;
     out.reserve(links.size());
-    for (const Link& l : links) out.push_back(mirrored(l));
+    for (const Link& l : links) {
+        out.push_back(mirrored(l));
+    }
     return out;
 }
 
 PeerInfo info_for(const Link& l) {
     PeerInfo info;
-    info.id        = kPeer;
+    info.id = kPeer;
     info.direction = l.direction;
     info.transport = l.transport;
     return info;
@@ -61,27 +63,34 @@ PeerInfo info_for(const Link& l) {
 /// ignores it precisely so it cannot evict the link that replaced it.
 std::string survivor(bool prefer_outbound, const std::vector<Link>& arrival) {
     PeerTable table;
-    for (const Link& l : arrival) table.add(info_for(l), l.route, prefer_outbound);
+    for (const Link& l : arrival) {
+        table.add(info_for(l), l.route, prefer_outbound);
+    }
 
     const auto route = table.route(kPeer);
-    if (!route) return "<nothing survived>";
-    for (const Link& l : arrival)
-        if (l.route == *route) return l.name;
+    if (!route) {
+        return "<nothing survived>";
+    }
+    for (const Link& l : arrival) {
+        if (l.route == *route) {
+            return l.name;
+        }
+    }
     return "<unknown route>";
 }
 
 // The four links a full simultaneous cross-connect can leave behind: each node
 // dialed the other, and each dial raced both transports. Named from the point of
 // view of the end being simulated below as `prefer_outbound = true`.
-const Link kWeUdp  {"we-dialed/udp",   ConnRole::Outbound, TransportKind::Udp, {0, 1}};
-const Link kWeTcp  {"we-dialed/tcp",   ConnRole::Outbound, TransportKind::Tcp, {0, 2}};
-const Link kTheyUdp{"they-dialed/udp", ConnRole::Inbound,  TransportKind::Udp, {0, 3}};
-const Link kTheyTcp{"they-dialed/tcp", ConnRole::Inbound,  TransportKind::Tcp, {0, 4}};
+const Link kWeUdp{"we-dialed/udp", ConnRole::Outbound, TransportKind::Udp, {0, 1}};
+const Link kWeTcp{"we-dialed/tcp", ConnRole::Outbound, TransportKind::Tcp, {0, 2}};
+const Link kTheyUdp{"they-dialed/udp", ConnRole::Inbound, TransportKind::Udp, {0, 3}};
+const Link kTheyTcp{"they-dialed/tcp", ConnRole::Inbound, TransportKind::Tcp, {0, 4}};
 
 // And the two a relayed circuit can leave: one we opened through a third node, one
 // opened to us the same way.
-const Link kWeRelay  {"we-opened/relay",   ConnRole::Outbound, TransportKind::Relay, {0, 5}};
-const Link kTheyRelay{"they-opened/relay", ConnRole::Inbound,  TransportKind::Relay, {0, 6}};
+const Link kWeRelay{"we-opened/relay", ConnRole::Outbound, TransportKind::Relay, {0, 5}};
+const Link kTheyRelay{"they-opened/relay", ConnRole::Inbound, TransportKind::Relay, {0, 6}};
 
 } // namespace
 
@@ -133,8 +142,10 @@ TEST(PeerTableTest, SameRoleAndWireIsAReconnectSoTheNewcomerWins) {
 // (each end sees its own order), and the two ends never disagree.
 TEST(PeerTableTest, EveryArrivalOrderReachesTheSameVerdictAtBothEnds) {
     std::vector<Link> links{kWeUdp, kWeTcp, kTheyUdp, kTheyTcp};
-    const auto by_route = [](const Link& a, const Link& b) { return a.route.conn < b.route.conn; };
-    std::sort(links.begin(), links.end(), by_route);  // next_permutation needs a start
+    const auto by_route = [](const Link& a, const Link& b) {
+        return a.route.conn < b.route.conn;
+    };
+    std::sort(links.begin(), links.end(), by_route); // next_permutation needs a start
 
     int orders = 0;
     do {
@@ -192,7 +203,9 @@ TEST(PeerTableTest, TwoRelayedCircuitsAreSettledByDirectionAsUsual) {
 // table swaps the route and no disconnect is ever reported).
 TEST(PeerTableTest, ARelayedPeerIsUpgradedToADirectLinkWhateverTheOrder) {
     std::vector<Link> links{kWeUdp, kWeTcp, kTheyUdp, kWeRelay};
-    const auto by_route = [](const Link& a, const Link& b) { return a.route.conn < b.route.conn; };
+    const auto by_route = [](const Link& a, const Link& b) {
+        return a.route.conn < b.route.conn;
+    };
     std::sort(links.begin(), links.end(), by_route);
 
     int orders = 0;
@@ -247,7 +260,7 @@ TEST(PeerTableTest, TheLoserIsHandedBackToBeClosed) {
 TEST(PeerTableTest, AnEndpointIsChangedOnlyByThePeersLiveRoute) {
     PeerTable table;
     PeerInfo info;
-    info.id       = kPeer;
+    info.id = kPeer;
     info.endpoint = Address("198.51.100.7", 40000);
     const PeerRoute live{0, 2};
     table.add(info, live, /*prefer_outbound=*/true);
@@ -286,9 +299,12 @@ TEST(PeerTableTest, OfTwoLinksBothEndsPreferTheSame) {
     for (const Link& a : links) {
         for (const Link& b : links) {
             // Same side, same wire: a redial, where the newcomer wins by design.
-            if (a.direction == b.direction && a.transport == b.transport) continue;
+            if (a.direction == b.direction && a.transport == b.transport) {
+                continue;
+            }
             const bool here = PeerTable::prevails(info_for(a), info_for(b), true);
-            EXPECT_EQ(PeerTable::prevails(info_for(mirrored(a)), info_for(mirrored(b)), false), here)
+            EXPECT_EQ(PeerTable::prevails(info_for(mirrored(a)), info_for(mirrored(b)), false),
+                      here)
                 << a.name << " against " << b.name << ": the two ends disagree";
             EXPECT_NE(PeerTable::prevails(info_for(b), info_for(a), true), here)
                 << a.name << " against " << b.name << ": the verdict turned with the order";

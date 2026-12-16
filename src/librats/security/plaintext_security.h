@@ -32,15 +32,19 @@ class PlaintextSession final : public Session {
 public:
     explicit PlaintextSession(PeerId remote) : remote_id_(remote) {}
     size_t overhead() const noexcept override { return 0; }
-    void seal(uint64_t, ByteView, uint8_t*, size_t) const noexcept override {}
-    std::optional<size_t> open(uint64_t, ByteView, uint8_t*, size_t len) const noexcept override {
+    void seal(uint64_t /*nonce*/, ByteView /*ad*/, uint8_t* /*data*/,
+              size_t /*len*/) const noexcept override {}
+    std::optional<size_t> open(uint64_t /*nonce*/, ByteView /*ad*/, uint8_t* /*data*/,
+                               size_t len) const noexcept override {
         return len;
     }
-    void header_mask(bool, const uint8_t*, uint8_t* mask) const noexcept override {
+    void header_mask(bool /*outbound*/, const uint8_t* /*sample*/,
+                     uint8_t* mask) const noexcept override {
         std::memset(mask, 0, 5);
     }
     const PeerId& remote_id() const override { return remote_id_; }
     bool is_secure() const override { return false; }
+
 private:
     PeerId remote_id_;
 };
@@ -52,33 +56,45 @@ public:
         : local_(local), proto_(std::move(proto)), initiator_(initiator) {}
 
     bool start(Bytes& out) override {
-        if (initiator_) append_message(out);  // initiator announces first
+        if (initiator_) {
+            append_message(out); // initiator announces first
+        }
         return true;
     }
 
     Outcome consume(ByteView incoming, Bytes& out) override {
         Outcome oc;
         const uint8_t* p = incoming.data();
-        const size_t   n = incoming.size();
-        if (n < 2) { oc.status = Outcome::Failed; return oc; }
+        const size_t n = incoming.size();
+        if (n < 2) {
+            oc.status = Outcome::Failed;
+            return oc;
+        }
 
         const size_t proto_len = (static_cast<size_t>(p[0]) << 8) | p[1];
-        if (n < 2 + proto_len + PeerId::kSize) { oc.status = Outcome::Failed; return oc; }
+        if (n < 2 + proto_len + PeerId::kSize) {
+            oc.status = Outcome::Failed;
+            return oc;
+        }
 
         // Reject a peer announcing a different protocol id.
-        if (proto_len != proto_.size() ||
-            std::memcmp(p + 2, proto_.data(), proto_len) != 0) {
+        if (proto_len != proto_.size() || std::memcmp(p + 2, proto_.data(), proto_len) != 0) {
             oc.status = Outcome::Failed;
             return oc;
         }
 
         auto remote = PeerId::from_bytes(ByteView(p + 2 + proto_len, PeerId::kSize));
-        if (!remote) { oc.status = Outcome::Failed; return oc; }
+        if (!remote) {
+            oc.status = Outcome::Failed;
+            return oc;
+        }
 
-        if (!initiator_) append_message(out);  // responder replies
-        oc.status    = Outcome::Done;
+        if (!initiator_) {
+            append_message(out); // responder replies
+        }
+        oc.status = Outcome::Done;
         oc.remote_id = *remote;
-        oc.session   = std::make_unique<PlaintextSession>(*remote);
+        oc.session = std::make_unique<PlaintextSession>(*remote);
         return oc;
     }
 
@@ -91,21 +107,25 @@ private:
         out.insert(out.end(), b.begin(), b.end());
     }
 
-    PeerId      local_;
+    PeerId local_;
     std::string proto_;
-    bool        initiator_;
+    bool initiator_;
 };
 
 class PlaintextSecurity final : public SecurityProvider {
 public:
-    explicit PlaintextSecurity(Identity identity, std::string protocol = "librats/1.0")
+    // NOLINTNEXTLINE(modernize-pass-by-value): Identity is trivially copyable; a move copies.
+    explicit PlaintextSecurity(const Identity& identity,
+                               const std::string& protocol = "librats/1.0")
         : identity_(identity), proto_(protocol_id(protocol)) {}
     std::unique_ptr<Handshaker> create(ConnRole role) override {
-        return std::make_unique<PlaintextHandshaker>(identity_.id, role == ConnRole::Outbound, proto_);
+        return std::make_unique<PlaintextHandshaker>(identity_.id, role == ConnRole::Outbound,
+                                                     proto_);
     }
     const PeerId& local_id() const override { return identity_.id; }
+
 private:
-    Identity    identity_;
+    Identity identity_;
     std::string proto_;
 };
 

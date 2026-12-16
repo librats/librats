@@ -9,17 +9,19 @@
  * persisted private key to keep a stable PeerId across restarts.
  */
 
-#include "librats/util/rats_export.h"
-#include "librats/peer/peer_id.h"
 #include "librats/crypto/noise.h"
+#include "librats/peer/peer_id.h"
+#include "librats/util/rats_export.h"
 
 #include <cstring>
 
 namespace librats {
 
+// NOLINTBEGIN(cppcoreguidelines-pro-bounds-array-to-pointer-decay): NoiseKeyPair holds C arrays
+// (vendored Noise API) until Noise moves onto common's crypto (COMMON_MIGRATION.md, step 1.4).
 struct RATS_API Identity {
     librats::NoiseKeyPair static_keypair;
-    PeerId             id;
+    PeerId id;
 
     /// Create a brand-new random identity.
     static Identity generate() {
@@ -39,5 +41,6 @@ struct RATS_API Identity {
         return ident;
     }
 };
+// NOLINTEND(cppcoreguidelines-pro-bounds-array-to-pointer-decay)
 
 } // namespace librats

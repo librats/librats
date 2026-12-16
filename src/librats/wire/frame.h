@@ -28,9 +28,9 @@
  * caller's buffer and are valid only until it is consumed.
  */
 
-#include "librats/util/rats_export.h"
 #include "librats/core/bytes.h"
 #include "librats/core/types.h"
+#include "librats/util/rats_export.h"
 
 #include <cstdint>
 
@@ -38,37 +38,38 @@ namespace librats {
 
 /// Inner-message kind. Application traffic uses App, addressed by `channel`.
 enum class MessageType : uint8_t {
-    App       = 1,
-    Control   = 2,  ///< core control plane (peer exchange…)
-    Gossip    = 3,
+    App = 1,
+    Control = 2, ///< core control plane (peer exchange…)
+    Gossip = 3,
     FileChunk = 4,
-    Ping      = 5,  ///< liveness / RTT (PingService)
-    Storage   = 6,  ///< distributed key-value store (StorageManager)
-    Typed     = 7,  ///< typed JSON message exchange (MessageJson)
-    Pex       = 8,  ///< peer exchange — gossip of known peer addresses (PeerExchange)
-    Punch     = 9,  ///< NAT hole-punch rendezvous, relayed peer→peer (HolePunch)
-    Relay     = 10, ///< relayed circuits: a peer's connection carried through a third node (Relay)
-    Media     = 11, ///< real-time media: live frames and their control plane (ratcast's MediaService)
+    Ping = 5,    ///< liveness / RTT (PingService)
+    Storage = 6, ///< distributed key-value store (StorageManager)
+    Typed = 7,   ///< typed JSON message exchange (MessageJson)
+    Pex = 8,     ///< peer exchange — gossip of known peer addresses (PeerExchange)
+    Punch = 9,   ///< NAT hole-punch rendezvous, relayed peer→peer (HolePunch)
+    Relay = 10,  ///< relayed circuits: a peer's connection carried through a third node (Relay)
+    Media = 11,  ///< real-time media: live frames and their control plane (ratcast's MediaService)
     Rendezvous = 12, ///< meeting under a key at a server, which introduces the peers (Rendezvous)
-    Remote    = 13, ///< remote control: input and the state that answers it, small and ordered (claimed by an application, as Media is)
+    Remote = 13,     ///< remote control: input and the state that answers it, small and ordered
+                     ///< (claimed by an application, as Media is)
 };
 
 /// Fixed header of an inner message.
 struct FrameHeader {
-    MessageType type    = MessageType::App;
-    uint8_t     flags   = 0;
-    uint16_t    channel = 0;  ///< interned application channel id (0 for non-App)
+    MessageType type = MessageType::App;
+    uint8_t flags = 0;
+    uint16_t channel = 0; ///< interned application channel id (0 for non-App)
 };
 
 /// A decoded inner message. `payload` is a non-owning view into the source bytes.
 struct Frame {
     FrameHeader header;
-    ByteView    payload;
+    ByteView payload;
     /// A live message's deadline as its sender gave it, on this node's clock:
     /// when it arrived, less the time the trip took (half the round trip), plus
     /// the time it had left as it left. The epoch for a reliable message, and for
     /// a live one that came over a byte stream, which does not say.
-    Deadline    deadline{};
+    Deadline deadline;
 };
 
 /// What became of a live message sent with a tag (SendOptions::tag), as far as
@@ -77,16 +78,16 @@ struct Frame {
 /// it. Given up on: its lifetime ran out first. One with a piece taken for lost
 /// that was only late may have arrived all the same.
 struct LiveOutcome {
-    MessageType type      = MessageType::App;
-    uint64_t    tag       = 0;
-    bool        delivered = false;
+    MessageType type = MessageType::App;
+    uint64_t tag = 0;
+    bool delivered = false;
 };
 
 namespace framer {
 
-constexpr size_t   kLengthPrefixSize = 4;
-constexpr size_t   kHeaderSize       = 4;                  ///< type+flags+channel
-constexpr uint32_t kMaxBlockSize     = 64u * 1024 * 1024;  ///< body cap
+constexpr size_t kLengthPrefixSize = 4;
+constexpr size_t kHeaderSize = 4;                     ///< type+flags+channel
+constexpr uint32_t kMaxBlockSize = 64u * 1024 * 1024; ///< body cap
 
 // ── Outer block (length-prefixed opaque body) ───────────────────────────────
 
@@ -99,16 +100,20 @@ RATS_API void encode_block(Bytes& out, ByteView body);
 RATS_API void encode_block_header(uint8_t* out, size_t body_size);
 
 struct RATS_API Block {
-    enum Status { Ok, Incomplete, Error } status = Incomplete;
-    size_t   consumed = 0;  ///< bytes to consume from the buffer (when Ok)
-    ByteView body{};        ///< the block body (when Ok); views the input
+    enum Status : uint8_t {
+        Ok,
+        Incomplete,
+        Error
+    } status = Incomplete;
+    size_t consumed = 0; ///< bytes to consume from the buffer (when Ok)
+    ByteView body;       ///< the block body (when Ok); views the input
 
     /// Total size of this block on the wire (prefix + body), known as soon as the
     /// prefix has been read; 0 while the prefix itself is still incomplete. On an
     /// Incomplete block this is what the receive path needs before it can parse,
     /// so it can size the buffer for the whole block in one allocation instead of
     /// climbing to it 1.5x at a time.
-    size_t   needed = 0;
+    size_t needed = 0;
 };
 
 /// Try to take one block from the front of `[data, data+size)` without copying.
@@ -123,7 +128,7 @@ RATS_API void encode_header(uint8_t* out, FrameHeader header);
 RATS_API void encode_message(Bytes& out, FrameHeader header, ByteView payload);
 
 struct Message {
-    bool  ok = false;
+    bool ok = false;
     Frame frame{};
 };
 

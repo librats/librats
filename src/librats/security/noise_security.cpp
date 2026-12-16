@@ -1,8 +1,11 @@
 #include "librats/security/noise_security.h"
+
 #include "librats/crypto/chacha.h"
 #include "librats/crypto/noise.h"
 #include "librats/util/logger.h"
 
+#include <array>
+#include <cstddef>
 #include <cstring>
 
 namespace librats {
@@ -12,14 +15,22 @@ namespace {
 // crypto layer deliberately exposes only the enum, and this is its sole logger.
 const char* noise_error_name(librats::NoiseError e) {
     switch (e) {
-        case librats::NoiseError::OK:                         return "ok";
-        case librats::NoiseError::INVALID_STATE:              return "invalid-state";
-        case librats::NoiseError::DECRYPT_FAILED:             return "decrypt-failed";
-        case librats::NoiseError::MESSAGE_TOO_LARGE:          return "message-too-large";
-        case librats::NoiseError::HANDSHAKE_NOT_COMPLETE:     return "handshake-not-complete";
-        case librats::NoiseError::HANDSHAKE_ALREADY_COMPLETE: return "handshake-already-complete";
-        case librats::NoiseError::INVALID_KEY:                return "invalid-key";
-        case librats::NoiseError::INTERNAL_ERROR:             return "internal-error";
+    case librats::NoiseError::OK:
+        return "ok";
+    case librats::NoiseError::INVALID_STATE:
+        return "invalid-state";
+    case librats::NoiseError::DECRYPT_FAILED:
+        return "decrypt-failed";
+    case librats::NoiseError::MESSAGE_TOO_LARGE:
+        return "message-too-large";
+    case librats::NoiseError::HANDSHAKE_NOT_COMPLETE:
+        return "handshake-not-complete";
+    case librats::NoiseError::HANDSHAKE_ALREADY_COMPLETE:
+        return "handshake-already-complete";
+    case librats::NoiseError::INVALID_KEY:
+        return "invalid-key";
+    case librats::NoiseError::INTERNAL_ERROR:
+        return "internal-error";
     }
     return "unknown";
 }
@@ -45,14 +56,19 @@ class NoiseSessionAdapter final : public Session {
 public:
     NoiseSessionAdapter(librats::NoiseSession& done, PeerId remote) : remote_id_(remote) {
         done.take_transport(send_, recv_);
-        send_.derive(kHeaderKeyLabel, send_hp_);
-        recv_.derive(kHeaderKeyLabel, recv_hp_);
+        send_.derive(kHeaderKeyLabel, send_hp_.data());
+        recv_.derive(kHeaderKeyLabel, recv_hp_.data());
     }
 
+    NoiseSessionAdapter(const NoiseSessionAdapter&) = delete;
+    NoiseSessionAdapter& operator=(const NoiseSessionAdapter&) = delete;
+    NoiseSessionAdapter(NoiseSessionAdapter&&) = delete;
+    NoiseSessionAdapter& operator=(NoiseSessionAdapter&&) = delete;
+
     ~NoiseSessionAdapter() override {
-        volatile uint8_t* a = send_hp_;
-        volatile uint8_t* b = recv_hp_;
-        for (size_t i = 0; i < sizeof(send_hp_); ++i) {
+        volatile uint8_t* a = send_hp_.data();
+        volatile uint8_t* b = recv_hp_.data();
+        for (size_t i = 0; i < send_hp_.size(); ++i) {
             a[i] = 0;
             b[i] = 0;
         }
@@ -66,14 +82,18 @@ public:
 
     std::optional<size_t> open(uint64_t nonce, ByteView ad, uint8_t* data,
                                size_t len) const noexcept override {
-        if (len < librats::NOISE_TAG_SIZE) return std::nullopt;
+        if (len < librats::NOISE_TAG_SIZE) {
+            return std::nullopt;
+        }
         const size_t n = recv_.open(nonce, ad.data(), ad.size(), data, len);
-        if (n == librats::NOISE_DECRYPT_FAILED) return std::nullopt;
+        if (n == librats::NOISE_DECRYPT_FAILED) {
+            return std::nullopt;
+        }
         return n;
     }
 
     void header_mask(bool outbound, const uint8_t* sample, uint8_t* mask) const noexcept override {
-        chacha_mask(outbound ? send_hp_ : recv_hp_, sample, mask);
+        chacha_mask(outbound ? send_hp_.data() : recv_hp_.data(), sample, mask);
     }
 
     const PeerId& remote_id() const override { return remote_id_; }
@@ -82,9 +102,9 @@ public:
 private:
     librats::NoiseCipherState send_;
     librats::NoiseCipherState recv_;
-    uint8_t                   send_hp_[librats::NOISE_KEY_SIZE];
-    uint8_t                   recv_hp_[librats::NOISE_KEY_SIZE];
-    PeerId                    remote_id_;
+    std::array<uint8_t, librats::NOISE_KEY_SIZE> send_hp_{};
+    std::array<uint8_t, librats::NOISE_KEY_SIZE> recv_hp_{};
+    PeerId remote_id_;
 };
 
 /// Drives the Noise XX message exchange via librats::NoiseSession::handshake_step.
@@ -97,7 +117,9 @@ public:
     }
 
     bool start(Bytes& out) override {
-        if (!initiator_) return true;     // responder waits for the first message
+        if (!initiator_) {
+            return true; // responder waits for the first message
+        }
         return step(nullptr, 0, out);
     }
 
@@ -110,8 +132,8 @@ public:
         if (session_->is_handshake_complete()) {
             oc.remote_id = PeerId::from_public_key(session_->get_remote_static_public(),
                                                    librats::NOISE_DH_SIZE);
-            oc.session   = std::make_unique<NoiseSessionAdapter>(*session_, oc.remote_id);
-            oc.status    = Outcome::Done;
+            oc.session = std::make_unique<NoiseSessionAdapter>(*session_, oc.remote_id);
+            oc.status = Outcome::Done;
         }
         return oc;
     }
@@ -128,30 +150,37 @@ private:
             return false;
         }
 
-        uint8_t buffer[librats::NOISE_MAX_MESSAGE_SIZE];
-        size_t  len = sizeof(buffer);
-        bool    need_to_send = false;
-        const auto err = session_->handshake_step(received, received_len, buffer, &len, &need_to_send);
+        std::array<uint8_t, librats::NOISE_MAX_MESSAGE_SIZE> buffer{};
+        size_t len = buffer.size();
+        bool need_to_send = false;
+        const auto err =
+            session_->handshake_step(received, received_len, buffer.data(), &len, &need_to_send);
         if (err != librats::NoiseError::OK) {
-            LOG_DEBUG("noise", "Handshake step failed: " << noise_error_name(err)
-                      << " (" << (initiator_ ? "initiator" : "responder") << ")");
+            LOG_DEBUG("noise", "Handshake step failed: " << noise_error_name(err) << " ("
+                                                         << (initiator_ ? "initiator" : "responder")
+                                                         << ")");
             return false;
         }
-        if (need_to_send) out.insert(out.end(), buffer, buffer + len);
+        if (need_to_send) {
+            out.insert(out.end(), buffer.begin(),
+                       buffer.begin() + static_cast<std::ptrdiff_t>(len));
+        }
         return true;
     }
 
     std::unique_ptr<librats::NoiseSession> session_;
-    bool                                initiator_;
+    bool initiator_;
 };
 
 } // namespace
 
-NoiseSecurity::NoiseSecurity(Identity identity, std::string protocol)
+// NOLINTNEXTLINE(modernize-pass-by-value): Identity is trivially copyable; a move copies.
+NoiseSecurity::NoiseSecurity(const Identity& identity, const std::string& protocol)
     : identity_(identity), prologue_(protocol_id(protocol)) {}
 
 std::unique_ptr<Handshaker> NoiseSecurity::create(ConnRole role) {
-    return std::make_unique<NoiseHandshaker>(identity_, role == ConnRole::Outbound, ByteView(prologue_));
+    return std::make_unique<NoiseHandshaker>(identity_, role == ConnRole::Outbound,
+                                             ByteView(prologue_));
 }
 
 } // namespace librats

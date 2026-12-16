@@ -9,6 +9,38 @@ on:
     types: [created]
 
 jobs:
+  # degitx common's style on the modules converted so far (tools/lint-allowlist.txt).
+  lint:
+    name: clang-format / clang-tidy
+    runs-on: ubuntu-24.04
+    env:
+      CLANG_FORMAT_VERSION: 23.1.5   # the version common's CI pins; others format differently
+      LLVM_VERSION: 19               # clang-tidy, as in common's CI
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install tools
+        run: |
+          pipx install clang-format==${CLANG_FORMAT_VERSION}
+          wget -qO llvm.sh https://apt.llvm.org/llvm.sh
+          sudo bash llvm.sh "$LLVM_VERSION"
+          sudo apt-get install -y ninja-build "clang-tidy-$LLVM_VERSION"
+
+      - name: clang-format
+        run: python3 tools/lint.py format
+
+      # Configure only: clang-tidy needs the compile database and the generated headers.
+      - name: Configure (compile database)
+        run: |
+          cmake -B build -G Ninja -DCMAKE_C_COMPILER=clang-$LLVM_VERSION \
+                -DCMAKE_CXX_COMPILER=clang++-$LLVM_VERSION -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+                -DRATS_BUILD_TESTS=OFF -DRATS_BITTORRENT=ON -DRATS_DHT_SPIDER=ON -DRATS_STORAGE=ON
+
+      - name: clang-tidy
+        run: CLANG_TIDY=clang-tidy-$LLVM_VERSION python3 tools/lint.py tidy -p build
+
   test:
     runs-on: ${{ matrix.os }}
 

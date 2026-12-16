@@ -11,10 +11,10 @@
  * 16-bit space — on_channel() logs if a new name collides with a registered one.
  */
 
-#include "librats/util/rats_export.h"
 #include "librats/core/bytes.h"
-#include "librats/wire/frame.h"
 #include "librats/peer/peer.h"
+#include "librats/util/rats_export.h"
+#include "librats/wire/frame.h"
 
 #include <array>
 #include <cstdint>
@@ -44,10 +44,10 @@ public:
     bool dispatch(const Peer& peer, const Frame& frame) const;
 
 private:
-    std::unordered_map<uint16_t, Handler>     by_channel_;
-    std::unordered_map<uint16_t, std::string> channel_names_;  // for collision checks
-    std::array<Handler, 256>                  by_type_{};
-    std::array<DeadlineHandler, 256>          by_type_with_deadline_{};
+    std::unordered_map<uint16_t, Handler> by_channel_;
+    std::unordered_map<uint16_t, std::string> channel_names_; // for collision checks
+    std::array<Handler, 256> by_type_{};
+    std::array<DeadlineHandler, 256> by_type_with_deadline_{};
 };
 
 } // namespace librats

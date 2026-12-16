@@ -13,12 +13,13 @@
  * changes the entire security posture without touching the transport.
  */
 
-#include "librats/util/rats_export.h"
 #include "librats/core/bytes.h"
-#include "librats/core/types.h"   // ConnRole
+#include "librats/core/types.h" // ConnRole
 #include "librats/peer/peer_id.h"
 #include "librats/security/session.h"
+#include "librats/util/rats_export.h"
 
+#include <cstdint>
 #include <memory>
 #include <string>
 
@@ -31,15 +32,19 @@ namespace librats {
 /// <version>" (e.g. "librats/1.0"), but any difference at all is a distinct
 /// protocol. A fixed context tag namespaces it away from other prologue uses.
 inline std::string protocol_id(const std::string& protocol) {
-    return std::string("librats-proto\x1f", 14) + protocol;  // tag + opaque id
+    return std::string("librats-proto\x1f", 14) + protocol; // tag + opaque id
 }
 
 class RATS_API Handshaker {
 public:
     struct Outcome {
-        enum Status { NeedMore, Done, Failed } status = NeedMore;
-        std::unique_ptr<Session> session;   ///< valid iff status == Done
-        PeerId                   remote_id; ///< valid iff status == Done
+        enum Status : uint8_t {
+            NeedMore,
+            Done,
+            Failed
+        } status = NeedMore;
+        std::unique_ptr<Session> session; ///< valid iff status == Done
+        PeerId remote_id;                 ///< valid iff status == Done
     };
 
     virtual ~Handshaker() = default;

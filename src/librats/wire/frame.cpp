@@ -1,10 +1,10 @@
 #include "librats/wire/frame.h"
-#include "librats/core/socket.h"  // htonl/htons/ntohl/ntohs (winsock or arpa/inet)
+
+#include "librats/core/socket.h" // htonl/htons/ntohl/ntohs (winsock or arpa/inet)
 
 #include <cstring>
 
-namespace librats {
-namespace framer {
+namespace librats::framer {
 
 // ── Outer block ─────────────────────────────────────────────────────────────
 
@@ -19,26 +19,37 @@ void encode_block(Bytes& out, ByteView body) {
 
     uint8_t* p = out.data() + at;
     encode_block_header(p, body.size());
-    if (!body.empty()) std::memcpy(p + kLengthPrefixSize, body.data(), body.size());
+    if (!body.empty()) {
+        std::memcpy(p + kLengthPrefixSize, body.data(), body.size());
+    }
 }
 
 Block try_take_block(const uint8_t* data, size_t size) {
     Block out;
-    if (size < kLengthPrefixSize) { out.status = Block::Incomplete; return out; }
+    if (size < kLengthPrefixSize) {
+        out.status = Block::Incomplete;
+        return out;
+    }
 
     uint32_t net_len = 0;
     std::memcpy(&net_len, data, 4);
     const uint32_t len = ntohl(net_len);
 
-    if (len > kMaxBlockSize) { out.status = Block::Error; return out; }
+    if (len > kMaxBlockSize) {
+        out.status = Block::Error;
+        return out;
+    }
 
     const size_t total = kLengthPrefixSize + len;
-    out.needed = total;  // the prefix is in: we now know the whole block's size
-    if (size < total) { out.status = Block::Incomplete; return out; }
+    out.needed = total; // the prefix is in: we now know the whole block's size
+    if (size < total) {
+        out.status = Block::Incomplete;
+        return out;
+    }
 
-    out.status   = Block::Ok;
+    out.status = Block::Ok;
     out.consumed = total;
-    out.body     = ByteView(data + kLengthPrefixSize, len);
+    out.body = ByteView(data + kLengthPrefixSize, len);
     return out;
 }
 
@@ -57,15 +68,19 @@ void encode_message(Bytes& out, FrameHeader header, ByteView payload) {
 
     uint8_t* p = out.data() + at;
     encode_header(p, header);
-    if (!payload.empty()) std::memcpy(p + kHeaderSize, payload.data(), payload.size());
+    if (!payload.empty()) {
+        std::memcpy(p + kHeaderSize, payload.data(), payload.size());
+    }
 }
 
 Message parse_message(ByteView inner) {
     Message out;
-    if (inner.size() < kHeaderSize) return out;  // ok stays false
+    if (inner.size() < kHeaderSize) {
+        return out; // ok stays false
+    }
 
     const uint8_t* p = inner.data();
-    out.frame.header.type  = static_cast<MessageType>(p[0]);
+    out.frame.header.type = static_cast<MessageType>(p[0]);
     out.frame.header.flags = p[1];
     uint16_t net_ch = 0;
     std::memcpy(&net_ch, p + 2, 2);
@@ -75,5 +90,4 @@ Message parse_message(ByteView inner) {
     return out;
 }
 
-} // namespace framer
-} // namespace librats
+} // namespace librats::framer

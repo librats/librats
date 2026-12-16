@@ -1,0 +1,56 @@
+# degitx common's style (external/common/.clang-format) with librats' include groups and export
+# macros. Checked in CI with clang-format 23.1.5 (pip package `clang-format==23.1.5`) on the
+# files listed in tools/lint-allowlist.txt; a module joins the list when it is reformatted.
+Language: Cpp
+BasedOnStyle: LLVM
+Standard: c++20
+# Export macros are attributes, not identifiers.
+AttributeMacros: [RATS_API, DEGITX_API, DEGITX_API_FRIEND, DEGITX_API_EXTERN_TEMPLATE, DEGITX_API_INSTANTIATION]
+ColumnLimit: 100
+IndentWidth: 4
+AccessModifierOffset: -4
+NamespaceIndentation: None
+FixNamespaceComments: true
+PointerAlignment: Left
+DerivePointerAlignment: false
+QualifierAlignment: Leave
+AllowShortFunctionsOnASingleLine: Inline
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortLambdasOnASingleLine: Inline
+AllowShortEnumsOnASingleLine: false
+BreakTemplateDeclarations: Yes
+BreakConstructorInitializers: BeforeColon
+PackConstructorInitializers: NextLine
+AlignAfterOpenBracket: Align
+AlignTrailingComments:
+  Kind: Always
+InsertBraces: true
+InsertNewlineAtEOF: true
+KeepEmptyLines:
+  AtStartOfFile: false
+  AtStartOfBlock: false
+SeparateDefinitionBlocks: Leave
+SpaceAfterTemplateKeyword: true
+SortIncludes: CaseSensitive
+IncludeBlocks: Regroup
+IncludeCategories:
+  # librats headers ("librats/..." inside src/, <librats/...> from outside)
+  - Regex: '^["<]librats/'
+    Priority: 2
+  # degitx common
+  - Regex: '^<degitx/'
+    Priority: 3
+  # winsock2.h must precede windows.h and every other Windows header
+  - Regex: '^<winsock2\.h>$'
+    Priority: 4
+    SortPriority: 4
+  # Other libraries and system headers
+  - Regex: '^<.*[./]'
+    Priority: 4
+    SortPriority: 5
+  # Standard library headers: <name> without a dot or a slash
+  - Regex: '^<[a-z_0-9]+>$'
+    Priority: 6
+  - Regex: '.*'
+    Priority: 7

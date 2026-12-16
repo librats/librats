@@ -1,6 +1,6 @@
-#include <gtest/gtest.h>
-
 #include "librats/wire/frame.h"
+
+#include <gtest/gtest.h>
 
 #include <string>
 
@@ -44,7 +44,7 @@ TEST(FrameTest, BlockIncompletePrefixAndBody) {
 }
 
 TEST(FrameTest, BlockRejectsOversize) {
-    Bytes wire = {0xFF, 0xFF, 0xFF, 0xFF};  // len far over kMaxBlockSize
+    Bytes wire = {0xFF, 0xFF, 0xFF, 0xFF}; // len far over kMaxBlockSize
     EXPECT_EQ(framer::try_take_block(wire.data(), wire.size()).status, framer::Block::Error);
 }
 
@@ -54,7 +54,7 @@ TEST(FrameTest, BlockRejectsOversize) {
 TEST(FrameTest, IncompleteBlockReportsTheSizeItNeeds) {
     Bytes wire;
     framer::encode_block(wire, ByteView(std::string(5000, 'x')));
-    const size_t total = wire.size();  // 4 + 5000
+    const size_t total = wire.size(); // 4 + 5000
 
     // Prefix not fully in yet: nothing to report.
     for (size_t have = 0; have < framer::kLengthPrefixSize; ++have) {
@@ -116,14 +116,15 @@ TEST(FrameTest, MessageEmptyPayload) {
 }
 
 TEST(FrameTest, MessageRejectsShortHeader) {
-    Bytes inner = {0x01, 0x02};  // fewer than the 4 header bytes
+    Bytes inner = {0x01, 0x02}; // fewer than the 4 header bytes
     EXPECT_FALSE(framer::parse_message(ByteView(inner)).ok);
 }
 
 TEST(FrameTest, BlockCarriesEncodedMessage) {
     // The real composition: an inner message wrapped in an outer block.
     Bytes inner;
-    framer::encode_message(inner, FrameHeader{MessageType::App, 0, 42}, ByteView(std::string("payload")));
+    framer::encode_message(inner, FrameHeader{MessageType::App, 0, 42},
+                           ByteView(std::string("payload")));
     Bytes wire;
     framer::encode_block(wire, ByteView(inner));
 

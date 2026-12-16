@@ -1,9 +1,9 @@
-#include <gtest/gtest.h>
-
 #include "librats/peer/peer_id.h"
 #include "librats/security/identity.h"
 #include "librats/security/noise_security.h"
 #include "librats/security/plaintext_security.h"
+
+#include <gtest/gtest.h>
 
 #include <memory>
 #include <optional>
@@ -13,20 +13,22 @@ using namespace librats;
 
 namespace {
 
-std::string to_str(const Bytes& b) { return std::string(b.begin(), b.end()); }
+std::string to_str(const Bytes& b) {
+    return std::string(b.begin(), b.end());
+}
 
 // Result of driving two handshakers to completion against each other.
 struct HandshakeResult {
     std::unique_ptr<Session> initiator_session;
     std::unique_ptr<Session> responder_session;
-    PeerId initiator_view_of_remote;  // what the initiator thinks the responder is
-    PeerId responder_view_of_remote;  // what the responder thinks the initiator is
+    PeerId initiator_view_of_remote; // what the initiator thinks the responder is
+    PeerId responder_view_of_remote; // what the responder thinks the initiator is
 };
 
 // Ping-pong the two handshakers' messages in memory until both produce a Session.
 HandshakeResult drive(SecurityProvider& a_provider, SecurityProvider& b_provider) {
-    auto a = a_provider.create(ConnRole::Outbound);  // initiator
-    auto b = b_provider.create(ConnRole::Inbound);   // responder
+    auto a = a_provider.create(ConnRole::Outbound); // initiator
+    auto b = b_provider.create(ConnRole::Inbound);  // responder
 
     HandshakeResult result;
     Bytes a_to_b, b_to_a, scratch;
@@ -59,7 +61,9 @@ HandshakeResult drive(SecurityProvider& a_provider, SecurityProvider& b_provider
         } else {
             break;
         }
-        if (result.initiator_session && result.responder_session) break;
+        if (result.initiator_session && result.responder_session) {
+            break;
+        }
     }
     return result;
 }
@@ -75,7 +79,9 @@ Bytes seal(const Session& s, uint64_t nonce, const std::string& text, ByteView a
 // Open a sealed buffer; nullopt when it does not authenticate.
 std::optional<std::string> open(const Session& s, uint64_t nonce, Bytes sealed, ByteView ad = {}) {
     const auto n = s.open(nonce, ad, sealed.data(), sealed.size());
-    if (!n) return std::nullopt;
+    if (!n) {
+        return std::nullopt;
+    }
     return std::string(sealed.begin(), sealed.begin() + static_cast<std::ptrdiff_t>(*n));
 }
 
@@ -91,21 +97,27 @@ bool handshake_completes(SecurityProvider& a_provider, SecurityProvider& b_provi
     auto b = b_provider.create(ConnRole::Inbound);
 
     Bytes a_to_b, b_to_a, scratch;
-    if (!a->start(a_to_b) || !b->start(scratch)) return false;
+    if (!a->start(a_to_b) || !b->start(scratch)) {
+        return false;
+    }
 
     bool a_done = false, b_done = false;
     for (int guard = 0; guard < 8 && !(a_done && b_done); ++guard) {
         if (!a_to_b.empty()) {
             Bytes reply;
             auto oc = b->consume(a_to_b, reply);
-            if (oc.status == Handshaker::Outcome::Failed) return false;
+            if (oc.status == Handshaker::Outcome::Failed) {
+                return false;
+            }
             b_done = b_done || oc.status == Handshaker::Outcome::Done;
             a_to_b.clear();
             b_to_a = std::move(reply);
         } else if (!b_to_a.empty()) {
             Bytes reply;
             auto oc = a->consume(b_to_a, reply);
-            if (oc.status == Handshaker::Outcome::Failed) return false;
+            if (oc.status == Handshaker::Outcome::Failed) {
+                return false;
+            }
             a_done = a_done || oc.status == Handshaker::Outcome::Done;
             b_to_a.clear();
             a_to_b = std::move(reply);
@@ -123,19 +135,19 @@ bool handshake_completes(SecurityProvider& a_provider, SecurityProvider& b_provi
 TEST(HandshakeTest, ProtocolPrologueGuardsCrossAppConnections) {
     Identity alice = Identity::generate(), bob = Identity::generate();
 
-    {  // same protocol → success
+    { // same protocol → success
         NoiseSecurity a(alice, "app/1.0"), b(bob, "app/1.0");
         EXPECT_TRUE(handshake_completes(a, b));
     }
-    {  // different name → failure
+    { // different name → failure
         NoiseSecurity a(alice, "app/1.0"), b(bob, "other/1.0");
         EXPECT_FALSE(handshake_completes(a, b));
     }
-    {  // same name, different version → failure
+    { // same name, different version → failure
         NoiseSecurity a(alice, "app/1.0"), b(bob, "app/2.0");
         EXPECT_FALSE(handshake_completes(a, b));
     }
-    {  // library default on both sides → success (no surprise for existing nodes)
+    { // library default on both sides → success (no surprise for existing nodes)
         NoiseSecurity a(alice), b(bob);
         EXPECT_TRUE(handshake_completes(a, b));
     }
@@ -146,11 +158,11 @@ TEST(HandshakeTest, ProtocolPrologueGuardsCrossAppConnections) {
 TEST(HandshakeTest, PlaintextAlsoGuardsProtocol) {
     Identity alice = Identity::generate(), bob = Identity::generate();
 
-    {  // same protocol → ids exchanged, session established (just not encrypted)
+    { // same protocol → ids exchanged, session established (just not encrypted)
         PlaintextSecurity a(alice, "app/1"), b(bob, "app/1");
         EXPECT_TRUE(handshake_completes(a, b));
     }
-    {  // mismatched protocol → handshake refused
+    { // mismatched protocol → handshake refused
         PlaintextSecurity a(alice, "app/1"), b(bob, "app/2");
         EXPECT_FALSE(handshake_completes(a, b));
     }
@@ -181,7 +193,7 @@ TEST(PeerIdTest, FromBytesIsRawNotHashed) {
 
 TEST(HandshakeTest, NoiseXXMutualAuthAndEncryptedTransport) {
     Identity alice = Identity::generate();
-    Identity bob   = Identity::generate();
+    Identity bob = Identity::generate();
     NoiseSecurity a(alice), b(bob);
 
     auto r = drive(a, b);
@@ -205,7 +217,7 @@ TEST(HandshakeTest, NoiseCiphertextDiffersFromPlaintext) {
     const std::string secret = "the password is hunter2";
     const Bytes ct = seal(*r.initiator_session, 0, secret);
     EXPECT_NE(to_str(ct).substr(0, secret.size()), secret);
-    EXPECT_GT(ct.size(), secret.size());  // AEAD tag adds overhead
+    EXPECT_GT(ct.size(), secret.size()); // AEAD tag adds overhead
 }
 
 TEST(HandshakeTest, PlaintextExchangesIdsButDoesNotEncrypt) {
