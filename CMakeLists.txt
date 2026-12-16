@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.14)
+cmake_minimum_required(VERSION 3.25)
 
 # Allow consumers (vcpkg/Conan/source tarballs) to bypass git lookup by
 # passing -DRATS_VERSION_OVERRIDE=X.Y.Z on the configure line.
@@ -71,8 +71,40 @@ set(VERSION_STRING "${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_PATCH}.${VERSION
 # Set project version from git
 project(librats VERSION ${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_PATCH})
 
-set(CMAKE_CXX_STANDARD 17)
+# C++20, and the toolchain floors of degitx common, which librats is moving onto
+# (COMMON_MIGRATION.md). The standard is also a PUBLIC compile feature of the
+# `rats` target below, so it reaches consumers through the exported target.
+set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS "19.44")
+    message(FATAL_ERROR "librats: MSVC 19.44 (Visual Studio 2022 17.14) or newer is required")
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS "14")
+    message(FATAL_ERROR "librats: GCC 14 or newer is required")
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS "16")
+    message(FATAL_ERROR "librats: Apple Clang 16 (Xcode 16) or newer is required")
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS "19")
+    message(FATAL_ERROR "librats: Clang 19 or newer is required (Android: NDK r28 or newer)")
+endif()
+
+# Apple deployment floors. Left unset, the target is the SDK's own version, which
+# is newer than these.
+if(CMAKE_OSX_DEPLOYMENT_TARGET)
+    if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+        set(_rats_apple "iOS")
+        set(_rats_apple_floor "16.3")
+    else()
+        set(_rats_apple "macOS")
+        set(_rats_apple_floor "13.3")
+    endif()
+    if(APPLE AND CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS _rats_apple_floor)
+        message(FATAL_ERROR "librats: deployment target ${CMAKE_OSX_DEPLOYMENT_TARGET} is below "
+                            "the minimum, ${_rats_apple} ${_rats_apple_floor}")
+    endif()
+    unset(_rats_apple)
+    unset(_rats_apple_floor)
+endif()
 
 # Flags
 # Compiler warnings configuration
@@ -81,6 +113,10 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     add_compile_options(-Wall -Wextra -Wpedantic)
     # not show unused stuff, useful for development
     add_compile_options(-Wno-unused-parameter -Wno-unused-variable -Wno-unused-but-set-variable)
+elseif(MSVC)
+    # CMake no longer puts /W3 into the default flags (policy CMP0092); keep the
+    # level librats has always been built at.
+    add_compile_options(/W3)
 endif()
 
 # Options
@@ -498,6 +534,9 @@ else()
     add_library(rats STATIC ${LIBRARY_SOURCES})
 endif()
 
+# Consumers compile librats' headers, so they need C++20 too.
+target_compile_features(rats PUBLIC cxx_std_20)
+
 # Enable Position Independent Code for static library (required for linking into shared objects)
 set_target_properties(rats PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
@@ -579,35 +618,18 @@ if(RATS_TARGET_IS_ANDROID)
         target_link_libraries(rats log)
     endif()
 
-    # API level: from the toolchain file when it set one, otherwise from the compiler.
-    if(DEFINED ANDROID_PLATFORM)
-        string(REGEX REPLACE "android-" "" ANDROID_API_LEVEL ${ANDROID_PLATFORM})
-        math(EXPR ANDROID_API_LEVEL "${ANDROID_API_LEVEL}")
-        message(STATUS "Android API level detected: ${ANDROID_API_LEVEL}")
-        if(ANDROID_API_LEVEL LESS 24)
-            set(RATS_ANDROID_NEEDS_IFADDRS TRUE)
-        endif()
-    else()
-        check_cxx_source_compiles("
+    # API 24 is the floor (bionic's getifaddrs() and _FILE_OFFSET_BITS=64 start
+    # there). Asking the compiler covers both ways of building, see above.
+    check_cxx_source_compiles("
 #include <android/api-level.h>
 #if __ANDROID_API__ < 24
 #error too old
 #endif
 int main() { return 0; }
 " RATS_ANDROID_API_24_OR_NEWER)
-        if(NOT RATS_ANDROID_API_24_OR_NEWER)
-            set(RATS_ANDROID_NEEDS_IFADDRS TRUE)
-        endif()
-    endif()
-
-    if(RATS_ANDROID_NEEDS_IFADDRS)
-        target_sources(rats PRIVATE ${PROJECT_SOURCE_DIR}/3rdparty/android/ifaddrs-android.c)
-        target_include_directories(rats
-            PRIVATE
-            ${PROJECT_SOURCE_DIR}/3rdparty/android
-        )
-        target_compile_definitions(rats PUBLIC RATS_ANDROID_OLD_API)
-        message(STATUS "Using ifaddrs-android for backward compatibility")
+    if(NOT RATS_ANDROID_API_24_OR_NEWER)
+        message(FATAL_ERROR "librats: Android API level 24 or newer is required "
+                            "(minSdk 24, ANDROID_PLATFORM=android-24)")
     endif()
 endif()
 

@@ -727,7 +727,7 @@ TEST_F(NoiseSessionTest, EmptyFramesDoNotCompleteInitiatorHandshake) {
     if (initiator.is_handshake_complete()) {
         const uint8_t* remote_static = initiator.get_remote_static_public();
         bool all_zero = true;
-        for (int i = 0; i < NOISE_DH_SIZE; i++) {
+        for (size_t i = 0; i < NOISE_DH_SIZE; i++) {
             if (remote_static[i] != 0) {
                 all_zero = false;
                 break;

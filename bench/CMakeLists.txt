@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.14)
+cmake_minimum_required(VERSION 3.25)
 project(librats_bench C CXX)  # C: the ported Noise primitives (bench_crypto) are .c
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -19,7 +19,7 @@ project(librats_bench C CXX)  # C: the ported Noise primitives (bench_crypto) ar
 # ─────────────────────────────────────────────────────────────────────────────
 
 # Benchmarks must be optimized regardless of how the parent tree is configured.
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
@@ -300,6 +300,11 @@ if(BENCH_TRANSPORT)
     set(RATS_INSTALL         OFF CACHE BOOL "" FORCE)
     set(RATS_STATIC_LIBRARY  ON  CACHE BOOL "" FORCE)
     set(RATS_SHARED_LIBRARY  OFF CACHE BOOL "" FORCE)
+    # bench_node idles a node with every subsystem the library has, so the
+    # optional modules are compiled in here (the micro-suites above generated
+    # their own features.h with them off; no header they include tests these).
+    set(RATS_BITTORRENT ON)
+    set(RATS_STORAGE    ON)
 
     if(NOT TARGET rats)
         add_subdirectory(${LIBRATS_ROOT} librats_build EXCLUDE_FROM_ALL)
@@ -311,6 +316,14 @@ if(BENCH_TRANSPORT)
     target_link_libraries(bench_transport PRIVATE Threads::Threads)
     if(WIN32)
         target_link_libraries(bench_transport PRIVATE psapi)  # resident_bytes()
+    endif()
+
+    # What a node costs while it does nothing: threads, wakeups, CPU per idle
+    # second, start/stop time — bare, and with every subsystem attached.
+    add_bench(bench_node SOURCES suites/bench_node.cpp)
+    target_link_libraries(bench_node PRIVATE rats Threads::Threads)
+    if(WIN32)
+        target_link_libraries(bench_node PRIVATE psapi)  # GetProcessMemoryInfo
     endif()
 
     # The datagram transport against a modelled path (delay, queue, loss) in

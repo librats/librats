@@ -69,11 +69,12 @@ There is no prebuilt binary yet: installing compiles the C++ library and the
 addon, which takes a few minutes the first time. You need:
 
 - Node.js 20 or newer
-- CMake 3.14 or newer
+- CMake 3.25 or newer
 - Python 3, which node-gyp runs on
-- a C++17 compiler: Visual Studio Build Tools 2017+ on Windows (the "Desktop
-  development with C++" workload), `build-essential` on Linux, Xcode Command
-  Line Tools on macOS
+- a C++20 compiler: Visual Studio Build Tools 2022 17.14 or newer on Windows (the
+  "Desktop development with C++" workload), GCC 14+ or Clang 19+ on Linux, Xcode
+  16+ Command Line Tools on macOS 13.3 or newer. On Ubuntu 24.04, whose `g++` is
+  GCC 13: `sudo apt install g++-14` and `export CC=gcc-14 CXX=g++-14` first
 
 If the install fails, it is almost always one of these missing or not on the
 `PATH`; [INSTALLATION.md](https://github.com/DEgITx/librats/blob/master/nodejs/INSTALLATION.md)

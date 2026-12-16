@@ -371,6 +371,12 @@ public:
     bool operator==(const Json& other) const;
     bool operator!=(const Json& other) const { return !(*this == other); }
 
+    /// `j == 1`, `j == 2.5`, `j == true`. Without an exact match, C++20 finds
+    /// `j == Json(1)` and the built-in comparison through `operator T()` equally
+    /// good (Clang rejects it as ambiguous); this is the former, spelled out.
+    template <typename T, typename std::enable_if<std::is_arithmetic<T>::value, int>::type = 0>
+    friend bool operator==(const Json& j, T v) { return j == Json(v); }
+
     // ── Direct container access (advanced) ──────────────────────────────────
 
     Array& as_array();

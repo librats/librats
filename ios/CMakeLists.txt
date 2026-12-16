@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.19)
+cmake_minimum_required(VERSION 3.25)
 
 # ---------------------------------------------------------------------------
 # Apple build of librats: one slice of CLibrats.xcframework.
@@ -14,9 +14,9 @@ cmake_minimum_required(VERSION 3.19)
 #
 #   cmake -S ios -B build/ios-device -DCMAKE_SYSTEM_NAME=iOS \
 #         -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 \
-#         -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0
+#         -DCMAKE_OSX_DEPLOYMENT_TARGET=16.3
 #   cmake -S ios -B build/ios-macos -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
-#         -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
+#         -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3
 # ---------------------------------------------------------------------------
 
 project(librats_apple C CXX)

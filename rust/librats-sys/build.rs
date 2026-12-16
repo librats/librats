@@ -75,12 +75,10 @@ fn build_from_source() -> PathBuf {
         let crt_static = env::var("CARGO_CFG_TARGET_FEATURE")
             .map(|f| f.split(',').any(|f| f == "crt-static"))
             .unwrap_or(false);
-        cmake
-            .define("CMAKE_POLICY_DEFAULT_CMP0091", "NEW")
-            .define(
-                "CMAKE_MSVC_RUNTIME_LIBRARY",
-                if crt_static { "MultiThreaded" } else { "MultiThreadedDLL" },
-            );
+        cmake.define(
+            "CMAKE_MSVC_RUNTIME_LIBRARY",
+            if crt_static { "MultiThreaded" } else { "MultiThreadedDLL" },
+        );
     }
 
     let prefix = cmake.build();

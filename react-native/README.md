@@ -50,7 +50,9 @@ npm install <path-to-librats>/react-native react-native-nitro-modules
 cd ios && pod install
 ```
 
-It needs the New Architecture, which React Native turns on by default.
+It needs the New Architecture, which React Native turns on by default, iOS 16.3 or
+newer, and on Android minSdk 24 and NDK r28 or newer. React Native's app template
+still sets NDK r27: raise `ndkVersion` in the app's `android/build.gradle`.
 Nitrogen's output (`nitrogen/generated/`) is not committed, so the `npm install`
 inside `react-native/` has to come first. Both `pod install` and Gradle look for
 that output.

@@ -75,11 +75,15 @@ jobs:
           CIBW_SKIP: "*-musllinux_*"
           CIBW_ARCHS: native
           CIBW_ARCHS_MACOS: universal2
+          # Named rather than left to cibuildwheel's default: librats needs GCC 14,
+          # which manylinux_2_28 carries (glibc 2.28, as the README promises).
+          CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28
+          CIBW_MANYLINUX_AARCH64_IMAGE: manylinux_2_28
           CIBW_BEFORE_BUILD: "python {package}/build.py --build-native"
           CIBW_ENVIRONMENT: RATS_VERSION=${{ needs.version.outputs.base }}
           CIBW_ENVIRONMENT_MACOS: >-
             RATS_VERSION=${{ needs.version.outputs.base }}
-            MACOSX_DEPLOYMENT_TARGET=11.0
+            MACOSX_DEPLOYMENT_TARGET=13.3
             CMAKE_OSX_ARCHITECTURES="arm64;x86_64"
           # rats.dll links the C++ runtime statically and is loaded via ctypes,
           # so there is nothing for delvewheel to bundle.

@@ -37,7 +37,7 @@ Pod::Spec.new do |s|
   s.license      = package["license"]
   s.authors      = "librats"
   s.homepage     = "https://github.com/DEgITx/librats"
-  s.platforms    = { :ios => "15.0" }
+  s.platforms    = { :ios => "16.3" }
   s.source       = { :git => "https://github.com/DEgITx/librats.git", :tag => "v#{s.version}" }
 
   # The binding's own C++, the one implementation shared with Android.

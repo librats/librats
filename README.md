@@ -3,7 +3,7 @@
 <p align="center"><a href="https://github.com/DEgITx/librats"><img src="https://raw.githubusercontent.com/DEgITx/librats/master/docs/logo.png"></a></p>
 
 [![MIT License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![C++17](https://img.shields.io/badge/C%2B%2B-17-blue.svg)](https://isocpp.org/)
+[![C++20](https://img.shields.io/badge/C%2B%2B-20-blue.svg)](https://isocpp.org/)
 [![Build Status](https://img.shields.io/badge/build-passing-brightgreen.svg)]()
 [![Release](https://img.shields.io/github/release/DEgITx/librats.svg)](https://github.com/DEgITx/librats/releases)
 [![npm](https://img.shields.io/npm/v/librats.svg)](https://www.npmjs.com/package/librats)
@@ -12,7 +12,7 @@
 
 **A high-performance, lightweight peer-to-peer networking library with C++, C, Node.js, Java, Python, Rust, React Native, Android, and iOS support**
 
-librats is a modern P2P networking library written in C++17, with bindings for C, Node.js, Java, Python, Rust, React Native, and Android, plus an iOS build of the core. It's designed to be fast and light enough for low-power and embedded devices, while staying simple to build on: you start with a tiny core and add exactly the features you need — nothing more.
+librats is a modern P2P networking library written in C++20, with bindings for C, Node.js, Java, Python, Rust, React Native, and Android, plus an iOS build of the core. It's designed to be fast and light enough for low-power and embedded devices, while staying simple to build on: you start with a tiny core and add exactly the features you need — nothing more.
 
 **Official Website**: [https://librats.com](https://librats.com)
 
@@ -35,7 +35,7 @@ Projects and companies building on librats:
 ## ✨ Key Features
 
 ### **Core**
-- **Native C++17** implementation for maximum performance
+- **Native C++20** implementation for maximum performance
 - **Cross-platform** support (Windows, Linux, macOS, Android, iOS)
 - **Shared-nothing reactor** transport — connections are sharded across reactor threads with no cross-thread locking on the hot path
 - **TCP *and* UDP as equals** — the same encrypted messages over either wire. The UDP transport is QUIC-shaped on Noise (packets sealed one by one, a stream per traffic lane so a loss in one holds up nothing in another, ACK ranges, RACK, BBRv3, flow control) on one socket shared by all peers, which is what keeps a single NAT mapping open and makes hole punching possible. A dial tries UDP first and races TCP as fallback, so a UDP-hostile network still connects
@@ -93,7 +93,7 @@ Projects and companies building on librats:
 - **Change notifications** for local and remote updates
 
 ### **Multi-Language Support**
-- **Native C++17**: core implementation with the full feature set
+- **Native C++20**: core implementation with the full feature set
 - **C API** (`bindings/rats.h`): clean opaque-pointer C ABI — the foundation for all FFI bindings
 - **Node.js**: N-API native addon (`RatsNode`) with TypeScript definitions ([npm package](https://www.npmjs.com/package/librats))
 - **Java/Android**: JNI wrapper with a high-level Java API (`com.librats.RatsNode`)
@@ -816,11 +816,12 @@ node.start();   // discovery uses a hash derived from your protocol identity
 
 | Platform | Build Environment | Compiler | Status |
 |----------|------------------|----------|---------|
-| **Windows** | MinGW-w64 | GCC 7+ | ✅ **Fully Supported** |
-| **Windows** | Visual Studio | MSVC 2017+ | ✅ **Fully Supported** |
-| **Linux** | Native | GCC 7+, Clang 5+ | ✅ **Fully Supported** |
-| **macOS** | Xcode/Native | Clang 10+ | ✅ **Fully Supported** |
-| **iOS** | Xcode + CMake | Clang 14+ | 🔶 **In Development** |
+| **Windows** (x64, arm64) | Visual Studio | Visual Studio 2022 17.14+ (MSVC 19.44) | ✅ **Fully Supported** |
+| **Windows** (x64) | MinGW-w64 | GCC 14+ | 🔶 Builds and passes the tests; not built in CI |
+| **Linux** (x64, arm64) | Native | GCC 14+, Clang 19+ | ✅ **Fully Supported** |
+| **macOS** 13.3+ | Xcode/Native | Xcode 16+ (Apple Clang 16) | ✅ **Fully Supported** |
+| **Android** API 24+ (arm64-v8a, armeabi-v7a, x86_64, x86) | NDK + CMake | NDK r28+ | ✅ **Fully Supported** |
+| **iOS** 16.3+ | Xcode + CMake | Xcode 16+ | 🔶 **In Development** |
 
 #### Language Bindings & Wrappers
 
@@ -842,11 +843,12 @@ node.start();   // discovery uses a hash derived from your protocol identity
 Need another language? Anything with a C FFI (Rust, Go, C#, Zig, …) binds [`rats.h`](src/librats/bindings/rats.h) the same way the shipped bindings do: one opaque pointer, no C++ across the boundary.
 
 ### Prerequisites
-- **CMake 3.14+**
-- **C++17 compatible compiler**:
-  - GCC 7+ (Linux, MinGW)
-  - Clang 5+ (macOS, Linux)
-  - MSVC 2017+ (Windows)
+- **CMake 3.25+**
+- **C++20 compiler**:
+  - GCC 14+ (Linux, MinGW). Ubuntu 24.04's default `g++` is GCC 13: install
+    `g++-14` and configure with `CC=gcc-14 CXX=g++-14`
+  - Clang 19+ (Linux), Xcode 16+ (macOS), Android NDK r28+
+  - Visual Studio 2022 17.14+ (Windows)
 - **Git** (for dependency management)
 
 ### Building on Linux/macOS
@@ -918,7 +920,7 @@ cmake .. -DRATS_STORAGE=ON -DRATS_BITTORRENT=ON -DRATS_DHT_SPIDER=ON -DCMAKE_BUI
 
 # Cross-compile for Android (requires NDK)
 cmake .. -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK/build/cmake/android.toolchain.cmake \
-         -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-21 \
+         -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 \
          -DRATS_CROSSCOMPILING=ON -DRATS_BUILD_TESTS=OFF
 
 # Build for Apple platforms -- device, simulator and macOS slices in one XCFramework.
@@ -936,9 +938,9 @@ build script runs CMake itself.
 #### Method 1: CMake FetchContent (recommended)
 
 ```cmake
-cmake_minimum_required(VERSION 3.14)
+cmake_minimum_required(VERSION 3.25)
 project(MyP2PApp)
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 20)
 
 include(FetchContent)
 FetchContent_Declare(

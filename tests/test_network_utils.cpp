@@ -164,6 +164,11 @@ TEST_F(NetworkUtilsTest, IPv4EdgeCasesTest) {
     EXPECT_FALSE(network_utils::is_valid_ipv4("0.01.0.0"));
     EXPECT_FALSE(network_utils::is_valid_ipv4("0.0.01.0"));
     EXPECT_FALSE(network_utils::is_valid_ipv4("0.0.0.01"));
+
+    // An octet too long to be a number in range: false, not an exception from
+    // the hand-written check Apple and Android go through.
+    EXPECT_FALSE(network_utils::is_valid_ipv4("99999999999.0.0.1"));
+    EXPECT_FALSE(network_utils::is_valid_ipv4("1.2.3.0004"));
     
     // Test various malformed addresses
     EXPECT_FALSE(network_utils::is_valid_ipv4("1.2.3"));       // Too few octets

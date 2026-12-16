@@ -194,7 +194,6 @@ private:
     /// encrypted region and into payload that may be plaintext.
     const std::uint8_t* take_decrypted(std::size_t n);
 
-    bool          initiator_ = false;
     State         state_     = State::ReadYb;
     std::string   error_;
     Result        result_;

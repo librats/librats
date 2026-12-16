@@ -5,9 +5,11 @@ plugins {
 android {
     namespace 'com.librats'
     compileSdk 35
+    // NDK r28 or newer: its Clang 19 is the floor for C++20 in librats.
+    ndkVersion "30.0.16248370"
 
     defaultConfig {
-        minSdk 21
+        minSdk 24
         targetSdk 35
         versionCode 1
         versionName "1.0.0"
@@ -40,7 +42,7 @@ android {
     externalNativeBuild {
         cmake {
             path "src/main/cpp/CMakeLists.txt"
-            version "3.22.1"
+            version "3.31.6"
         }
     }
 

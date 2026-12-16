@@ -589,9 +589,10 @@ TEST(DhtDiscoveryTest, ItsOwnAddressesAreToldFromOthers) {
         << "where STUN sees the shared socket";
 
     EXPECT_FALSE(d->is_own(Address{loopback, static_cast<uint16_t>(listen + 1)})) << "another node here";
-    if (listen != 41234 && listen != 40001)
+    if (listen != 41234 && listen != 40001) {
         EXPECT_FALSE(d->is_own(Address{*IpAddress::parse("9.9.9.9"), listen}))
             << "another device behind the same NAT, at our listen port";
+    }
     EXPECT_FALSE(d->is_own(Address{*IpAddress::parse("5.6.7.8"), listen})) << "another host";
     EXPECT_FALSE(d->is_own(Address{*IpAddress::parse("1.2.3.4"), 40002}));
 

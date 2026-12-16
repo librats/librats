@@ -129,9 +129,12 @@ public:
     }
     
     int wait(PollResult* results, int max_results, int timeout_ms) override {
-        struct epoll_event events[max_results];
-        
-        int n = epoll_wait(epfd_, events, max_results, timeout_ms);
+        // At most kMaxBatch per call: epoll is level-triggered here, so whatever is
+        // left over is reported again by the next wait().
+        constexpr int kMaxBatch = 256;
+        struct epoll_event events[kMaxBatch];
+
+        int n = epoll_wait(epfd_, events, (std::min)(max_results, kMaxBatch), timeout_ms);
         
         if (n < 0) {
             if (errno != EINTR) {
@@ -266,8 +269,9 @@ public:
         // fewer results, but we never lose events (un-fetched events stay in
         // the kqueue for the next call).  Fetching more than max_results would
         // risk silently discarding events with EV_CLEAR (edge-triggered).
-        struct kevent kevents[max_results > 256 ? 256 : max_results];
-        int kevents_size = (max_results > 256) ? 256 : max_results;
+        constexpr int kMaxBatch = 256;
+        struct kevent kevents[kMaxBatch];
+        int kevents_size = (std::min)(max_results, kMaxBatch);
         
         int n = kevent(kqfd_, nullptr, 0, kevents, kevents_size, ts_ptr);
         

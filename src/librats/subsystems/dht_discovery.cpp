@@ -97,10 +97,12 @@ DhtDiscovery::DhtDiscovery(Config config)
     // Keys given are the namespaces; else the discovery key — or, with neither,
     // the node's protocol, resolved in attach().
     if (!config_.keys.empty()) {
-        for (const std::string& key : config_.keys) hashes_.push_back({hash_for_key(key), Use::Both});
+        for (const std::string& key : config_.keys) {
+            hashes_.push_back({hash_for_key(key), Use::Both, {}, false});
+        }
         keys_set_ = true;
     } else if (!config_.discovery_key.empty()) {
-        hashes_.push_back({hash_for_key(config_.discovery_key), Use::Both});
+        hashes_.push_back({hash_for_key(config_.discovery_key), Use::Both, {}, false});
         keys_set_ = true;
     }
 }
@@ -116,7 +118,7 @@ void DhtDiscovery::attach(NodeContext& ctx) {
     // Keys given — in the config, or set before attach — are the namespaces instead.
     {
         std::lock_guard<std::mutex> lock(keys_mutex_);
-        if (!keys_set_) hashes_ = {{hash_for_key(network_->protocol()), Use::Both}};
+        if (!keys_set_) hashes_ = {{hash_for_key(network_->protocol()), Use::Both, {}, false}};
     }
     // Publish the DHT as a borrowable capability so a sibling subsystem (e.g.
     // Bittorrent) can share this Kademlia node instead of running a second one.

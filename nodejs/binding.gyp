@@ -24,18 +24,18 @@
       ],
       "cflags!": [ "-fno-exceptions" ],
       "cflags_cc!": [ "-fno-exceptions" ],
-      "cflags_cc": [ "-std=c++17" ],
+      "cflags_cc": [ "-std=c++20" ],
       "xcode_settings": {
         "GCC_ENABLE_CPP_EXCEPTIONS": "YES",
         "CLANG_CXX_LIBRARY": "libc++",
-        "CLANG_CXX_LANGUAGE_STANDARD": "c++17",
-        "MACOSX_DEPLOYMENT_TARGET": "10.13"
+        "CLANG_CXX_LANGUAGE_STANDARD": "c++20",
+        "MACOSX_DEPLOYMENT_TARGET": "13.3"
       },
       "msvs_settings": {
         "VCCLCompilerTool": {
           "ExceptionHandling": 1,
           "RuntimeLibrary": 2,
-          "AdditionalOptions": [ "/std:c++17" ]
+          "AdditionalOptions": [ "/std:c++20" ]
         }
       },
       # SWALLOW_UNTHROWABLE: a callback still queued when a Worker or the process

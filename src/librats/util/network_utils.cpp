@@ -11,11 +11,7 @@
     #include <arpa/inet.h>
     #include <netinet/in.h>
 
-    #ifdef RATS_ANDROID_OLD_API
-        #include <ifaddrs-android.h>
-    #else
-        #include <ifaddrs.h>
-    #endif
+    #include <ifaddrs.h>
 
     #ifdef __APPLE__
         #include <TargetConditionals.h>
@@ -325,8 +321,9 @@ std::string resolve_hostname_v6(const std::string& hostname) {
 }
 
 bool is_valid_ipv4(const std::string& ip_str) {
-#ifdef __APPLE__
-    // macOS-specific validation to handle inet_pton() accepting leading zeros
+#if defined(__APPLE__) || defined(__ANDROID__)
+    // Apple's and bionic's inet_pton() accept leading zeros ("192.168.01.1"),
+    // which glibc and Windows reject; check the dotted quad by hand first.
     std::vector<std::string> octets;
     std::string current_octet;
     
@@ -352,8 +349,8 @@ bool is_valid_ipv4(const std::string& ip_str) {
             return false;
         }
         
-        if (octet.length() > 1 && octet[0] == '0') {
-            return false;
+        if (octet.length() > 3 || (octet.length() > 1 && octet[0] == '0')) {
+            return false;   // also keeps std::stoi below from overflowing
         }
         
         for (char c : octet) {

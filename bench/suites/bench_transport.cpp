@@ -1826,10 +1826,73 @@ bool parse_args(int argc, char** argv, Options& o) {
 /// The loopback suite: both ends in this process, the controlled A/B. Unchanged
 /// by the remote mode below it — `bench_transport` with no arguments still runs
 /// exactly this and nothing else.
-int run_loopback_suite() {
-    bench::banner("Transport — the same encrypted protocol over two wires",
-                  "two real Nodes on 127.0.0.1, Noise_XX, one reactor thread each; CPU is whole-process "
-                  "(sender and receiver); loopback figures are a floor on cost, --connect for a real path");
+// ── Records ─────────────────────────────────────────────────────────────────
+//
+// The loopback suite also writes benchmark records, so a change to the
+// transport, the reactor or the dialer can be compared with the build before
+// it. Live sockets are noisy: ask for several rounds (--benchmark_repetitions,
+// default 1 — the whole suite runs once per round) and compare medians.
+// Every record's time is "lower is better"; the figure the console shows the
+// other way round (MB/s, msg/s) is a counter beside it.
+//
+//   dial<tcp|udp>           median connect → established        counter p95_ns
+//   rtt<tcp|udp>            median request/response, 64 B         counter p99_ns
+//   bulk<tcp|udp>           ns per MiB, 64 MiB one way            counters mb_per_s, cpu_s_per_gb
+//   small<tcp|udp>          ns per 256 B message                  counter cpu_us_per_msg
+//   idle<tcp|udp>           CPU ns per second, 32 idle peers      counter bytes_per_peer
+//   burst<tcp|udp>          no time; counter survived_bytes (0 = never dropped)
+//   fallback/cold, /warm    dial of a TCP-only peer, UDP preferred
+
+const char* const kRecordNames[] = {
+    "dial<tcp>",  "dial<udp>",  "rtt<tcp>",   "rtt<udp>",   "bulk<tcp>",     "bulk<udp>",
+    "small<tcp>", "small<udp>", "idle<tcp>",  "idle<udp>",  "burst<tcp>",    "burst<udp>",
+    "fallback/cold", "fallback/warm",
+};
+
+struct Records {
+    std::unordered_map<std::string, bench::Result> by_name;
+    std::unordered_map<std::string, bool>          wanted;
+
+    void claim_all() {
+        for (const char* n : kRecordNames) wanted[n] = bench::claim(n);
+    }
+    bench::Result& at(const std::string& name) {
+        bench::Result& r = by_name[name];
+        if (r.name.empty()) {
+            r.name  = name;
+            r.label = name;
+            r.iters = 1;
+        }
+        return r;
+    }
+    /// One round's value of a record: its time (ns) and any counters beside it.
+    void note(const std::string& name, double ns,
+              std::initializer_list<std::pair<const char*, double>> counters = {}) {
+        bench::Result& r = at(name);
+        r.round_ns.push_back(ns);
+        for (const auto& [cname, v] : counters) {
+            auto it = std::find_if(r.counters.begin(), r.counters.end(),
+                                   [&](const bench::Counter& c) { return c.name == cname; });
+            if (it == r.counters.end()) {
+                r.counters.push_back(bench::Counter{cname, bench::Unit::Count, {}});
+                it = r.counters.end() - 1;
+            }
+            it->values.push_back(v);
+        }
+    }
+    void submit_all() {
+        for (const char* n : kRecordNames) {
+            auto it = by_name.find(n);
+            if (it != by_name.end() && wanted[n]) bench::submit(it->second);
+        }
+    }
+};
+
+Records g_records;
+
+const char* key(TransportKind k) { return k == TransportKind::Udp ? "udp" : "tcp"; }
+
+int run_loopback_round() {
 
     // ── dial ────────────────────────────────────────────────────────────────
     {
@@ -1839,6 +1902,8 @@ int run_loopback_suite() {
         header("dial — connect() to established peer (25 dials)");
         row("median", tcp.median_ms, udp.median_ms, "ms", true);
         row("p95",    tcp.p95_ms,    udp.p95_ms,    "ms", true);
+        for (auto [k, r] : {std::pair{TransportKind::Tcp, tcp}, std::pair{TransportKind::Udp, udp}})
+            g_records.note(std::string("dial<") + key(k) + ">", r.median_ms * 1e6, {{"p95_ns", r.p95_ms * 1e6}});
         // (TCP spends a round trip on its three-way handshake before Noise_XX; the
         // datagram dial's Initial already is the first Noise message, so on a real
         // path UDP is one round trip ahead. Loopback hides it under node setup.)
@@ -1853,6 +1918,8 @@ int run_loopback_suite() {
         header("rtt — serial request/response, 64 B (3000 turns)");
         row("median", tcp.median_us, udp.median_us, "us", true);
         row("p99",    tcp.p99_us,    udp.p99_us,    "us", true);
+        for (auto [k, r] : {std::pair{TransportKind::Tcp, tcp}, std::pair{TransportKind::Udp, udp}})
+            g_records.note(std::string("rtt<") + key(k) + ">", r.median_us * 1e3, {{"p99_ns", r.p99_us * 1e3}});
         // (a p99 anywhere near 20000 us would mean UdpConnection::kDelayedAck has landed
         // on the critical path; a ping-pong is the shape most likely to put it there.)
     }
@@ -1867,6 +1934,10 @@ int run_loopback_suite() {
         header("bulk — 64 MiB one way, 16 KiB frames, 2 MiB credit");
         row("throughput",  tcp.mb_per_s,     udp.mb_per_s,     "MB/s", false);
         row("CPU per GB",  tcp.cpu_s_per_gb, udp.cpu_s_per_gb, "s/GB", true);
+        for (auto [k, r] : {std::pair{TransportKind::Tcp, tcp}, std::pair{TransportKind::Udp, udp}})
+            g_records.note(std::string("bulk<") + key(k) + ">",
+                           r.mb_per_s > 0 ? 1e9 / r.mb_per_s * (1024.0 * 1024.0 / 1e6) : 0.0,
+                           {{"mb_per_s", r.mb_per_s}, {"cpu_s_per_gb", r.cpu_s_per_gb}});
         // (throughput on loopback flatters user space — there is no kernel TCP work
         // to skip. CPU per gigabyte is the figure that survives a real network.)
     }
@@ -1881,6 +1952,9 @@ int run_loopback_suite() {
         header("small — 200k x 256 B, 512 messages in flight");
         row("messages",   tcp.msgs_per_s,     udp.msgs_per_s,     "msg/s", false, "%10.0f");
         row("CPU per msg", tcp.cpu_us_per_msg, udp.cpu_us_per_msg, "us",   true, "%8.3f");
+        for (auto [k, r] : {std::pair{TransportKind::Tcp, tcp}, std::pair{TransportKind::Udp, udp}})
+            g_records.note(std::string("small<") + key(k) + ">", r.msgs_per_s > 0 ? 1e9 / r.msgs_per_s : 0.0,
+                           {{"cpu_us_per_msg", r.cpu_us_per_msg}});
         // (a turn's frames leave in one write on both wires (StreamTransport), which
         // is what lets TCP run with Nagle off; the datagram side also packs frames
         // into shared datagrams and batches those per syscall. See the note above
@@ -1896,6 +1970,9 @@ int run_loopback_suite() {
         row("CPU",             tcp.cpu_percent_core, udp.cpu_percent_core, "% core", true);
         row("resident / peer", tcp.bytes_per_peer / 1024.0, udp.bytes_per_peer / 1024.0,
             "KiB", true);
+        for (auto [k, r] : {std::pair{TransportKind::Tcp, tcp}, std::pair{TransportKind::Udp, udp}})
+            g_records.note(std::string("idle<") + key(k) + ">", r.cpu_percent_core * 1e7,  // % of a core → ns/s
+                           {{"bytes_per_peer", r.bytes_per_peer}});
         // (the datagram side schedules each connection at its own next deadline
         // (UdpConnection::next_deadline), so an idle one asks to be woken once
         // per keep-alive rather than every 20 ms. What is left here is the
@@ -1912,6 +1989,8 @@ int run_loopback_suite() {
         const double udp = bench_burst(TransportKind::Udp, kFrame, kCap);
         header("burst — unpaced offer until SlowConsumer (cap 512 MiB)");
         row("survived", tcp / (1024.0 * 1024.0), udp / (1024.0 * 1024.0), "MiB", false, "%8.1f");
+        g_records.note("burst<tcp>", 0.0, {{"survived_bytes", tcp}});
+        g_records.note("burst<udp>", 0.0, {{"survived_bytes", udp}});
         // (0.0 = never dropped inside the cap. This application ignores send()'s
         // answer and on_peer_writable; one that heeds them is never dropped.)
     }
@@ -1924,6 +2003,8 @@ int run_loopback_suite() {
         std::printf("  configured transport_fallback_ms   %8u ms\n", fb.configured_ms);
         std::printf("  cold dial  (address never tried)   %8.1f ms\n", fb.cold_ms);
         std::printf("  re-dial    (same address, met it)  %8.1f ms\n", fb.warm_ms);
+        g_records.note("fallback/cold", fb.cold_ms * 1e6);
+        g_records.note("fallback/warm", fb.warm_ms * 1e6);
         // (identify already told this node the peer is TCP-only, and Dialer::remember
         // keeps that by address, so it outlives the disconnect. The re-dial should
         // therefore start on TCP and never reach the fallback timer; a figure back up
@@ -1938,10 +2019,25 @@ int run_loopback_suite() {
     return 0;
 }
 
+int run_loopback_suite() {
+    bench::banner("Transport — the same encrypted protocol over two wires",
+                  "two real Nodes on 127.0.0.1, Noise_XX, one reactor thread each; CPU is whole-process "
+                  "(sender and receiver); loopback figures are a floor on cost, --connect for a real path");
+    const int rounds = (std::max)(1, bench::detail::state().repetitions);
+    for (int r = 0; r < rounds; ++r) {
+        if (rounds > 1) std::printf("\n%sround %d of %d%s\n", col("\x1b[1m"), r + 1, rounds, col("\x1b[0m"));
+        if (const int rc = run_loopback_round(); rc != 0) return rc;
+    }
+    g_records.submit_all();
+    return 0;
+}
+
 int main(int argc, char** argv) {
-    // Live sockets and a minute of wall time: no stable figures to hand to a
-    // regression tracker, so this suite lists no benchmarks and writes no JSON.
+    // Live sockets and a minute of wall time per round: the records it writes
+    // (loopback mode only; see Records above) are for comparing builds over
+    // several rounds, not for reading one run on its own.
     bench::init(argc, argv);
+    g_records.claim_all();
     if (bench::listing()) return 0;
     g_color = bench::color();
 
@@ -1949,7 +2045,14 @@ int main(int argc, char** argv) {
     // --serve prints and then blocks for as long as the run takes; fully-buffered
     // stdout (which is what a redirect to a file gets) would hold all of it until
     // the process ends, including the port line the other side needs.
+#if defined(_WIN32)
+    // The Windows CRT has no line buffering (_IOLBF means full buffering there)
+    // and treats a size below 2 as an invalid parameter, which fail-fasts the
+    // process before it prints anything. Unbuffered is what line-buffered meant.
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+#else
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
+#endif
 
     remote::Options options;
     if (!remote::parse_args(argc, argv, options)) return 1;

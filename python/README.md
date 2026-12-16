@@ -74,7 +74,7 @@ It needs Python 3.8 or newer. The package ships the compiled library for:
 - Windows x64
 - Linux x86_64 and aarch64 with glibc 2.28 or newer (Debian 10, Ubuntu 20.04,
   RHEL 8 and later)
-- macOS 11 or newer, Intel and Apple Silicon
+- macOS 13.3 or newer, Intel and Apple Silicon
 
 Nothing else is needed. On any other platform pip finds no matching package;
 see [building from source](#building-from-source). The [hello world](#hello-world)
@@ -645,7 +645,8 @@ python -m librats_py.examples.file_transfer 8080 ./downloads
 ## Building from source
 
 For a platform without a ready package, or to work on the bindings. You need
-CMake 3.14 or newer and a C++17 compiler.
+CMake 3.25 or newer and a C++20 compiler: Visual Studio 2022 17.14+, GCC 14+,
+Clang 19+ or Xcode 16+.
 
 ```bash
 git clone https://github.com/librats/librats.git

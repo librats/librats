@@ -668,7 +668,7 @@ TEST(LiveReceiverTest, WhatThePathLostIsRebuiltFromRepairSymbols) {
     }();
     // Any two of the eight lost — here a source symbol and a repair, then two
     // source symbols — and it comes back, whole and once.
-    for (const std::pair<size_t, size_t> lost : {std::pair<size_t, size_t>{2, 6}, {0, 5}}) {
+    for (const std::pair<size_t, size_t>& lost : {std::pair<size_t, size_t>{2, 6}, {0, 5}}) {
         LiveReceiver r;
         udp::HoldAccount account;
         for (size_t i = 0; i < pieces.size(); ++i) {

@@ -52,7 +52,10 @@ public:
     ~NoiseSessionAdapter() override {
         volatile uint8_t* a = send_hp_;
         volatile uint8_t* b = recv_hp_;
-        for (size_t i = 0; i < sizeof(send_hp_); ++i) a[i] = b[i] = 0;
+        for (size_t i = 0; i < sizeof(send_hp_); ++i) {
+            a[i] = 0;
+            b[i] = 0;
+        }
     }
 
     size_t overhead() const noexcept override { return librats::NOISE_TAG_SIZE; }

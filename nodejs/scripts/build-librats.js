@@ -148,9 +148,11 @@ try {
     // Add platform-specific CMake arguments
     if (isWindows) {
         // MSVC is required: node-gyp links the addon with MSVC, which cannot
-        // consume a MinGW archive. vswhere ships with every Visual Studio and
-        // Build Tools install since 2017, wherever it was installed to.
-        const generators = { '2022': 'Visual Studio 17 2022', '2019': 'Visual Studio 16 2019', '2017': 'Visual Studio 15 2017' };
+        // consume a MinGW archive, and librats needs MSVC 19.44 (Visual Studio
+        // 2022 17.14) or newer. vswhere ships with every Visual Studio and Build
+        // Tools install, wherever it was installed to. A newer Visual Studio than
+        // listed here is left to CMake, which picks the newest one it knows.
+        const generators = { '2022': 'Visual Studio 17 2022' };
         let generator = null;
         const vswhere = path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)',
                                   'Microsoft Visual Studio', 'Installer', 'vswhere.exe');

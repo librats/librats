@@ -118,15 +118,6 @@ if (fs.existsSync(path.join(projectRoot, 'cmake'))) {
     );
 }
 
-// Copy 3rdparty/ directory
-if (fs.existsSync(path.join(projectRoot, '3rdparty'))) {
-    console.log('  Copying 3rdparty/ directory...');
-    copyDir(
-        path.join(projectRoot, '3rdparty'),
-        path.join(nativeSrcDir, '3rdparty')
-    );
-}
-
 // Count copied files
 let cppCount = 0;
 let hCount = 0;

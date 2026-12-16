@@ -1,6 +1,6 @@
 # librats Architecture
 
-librats is a high-performance C++17 peer-to-peer networking library. It gives you
+librats is a high-performance C++20 peer-to-peer networking library. It gives you
 encrypted P2P connections, peer discovery (DHT, mDNS), NAT traversal, pub/sub
 messaging, file transfer and more — exposed to C++, C, Node.js, Java, Python,
 React Native, Android and iOS. This document explains the *shape* of the system: the layers, the key

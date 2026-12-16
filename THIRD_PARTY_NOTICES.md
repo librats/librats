@@ -2,8 +2,7 @@
 
 librats itself is licensed under the MIT license (see [LICENSE](LICENSE)).
 
-It additionally embeds a small number of third-party cryptographic and platform
-compatibility sources. They are not separate libraries that could be linked
+It additionally embeds a small number of third-party cryptographic sources. They are not separate libraries that could be linked
 against: they are single-primitive implementations that were taken into the tree
 and adapted (renamed symbols, trimmed variants, export macros, MSVC fixes). Each
 one keeps its original copyright notice in the file header, and the full license
@@ -12,11 +11,8 @@ text of each is reproduced under [`licenses/`](licenses/).
 The effective license of a build is therefore:
 
 ```
-MIT AND BSD-3-Clause AND BSD-2-Clause AND BSD-1-Clause
+MIT AND BSD-3-Clause
 ```
-
-For every non-Android target the BSD-2-Clause and BSD-1-Clause parts are not
-compiled, and the expression reduces to `MIT AND BSD-3-Clause`.
 
 ## Components
 
@@ -76,19 +72,6 @@ compiled, and the expression reduces to `MIT AND BSD-3-Clause`.
   (`src/librats/crypto/chachapoly.{c,h}`) layers on top are original librats code
   written against RFC 5869 / RFC 8439 and the Noise specification, and are
   MIT-licensed as part of librats.
-
-### ifaddrs-android — BSD-2-Clause AND BSD-1-Clause
-
-* Upstream: <https://github.com/kmackay/android-ifaddrs>
-* Copyright (c) 2013, Kenneth MacKay (`ifaddrs-android.c`, BSD-2-Clause)
-* Copyright (c) 1995, 1999 Berkeley Software Design, Inc. (`ifaddrs-android.h`,
-  the BSDI `<ifaddrs.h>` interface, BSD-1-Clause)
-* In tree: `3rdparty/android/ifaddrs-android.c`, `3rdparty/android/ifaddrs-android.h`
-* License text: [`licenses/ifaddrs-android.LICENSE`](licenses/ifaddrs-android.LICENSE)
-* Modifications: none of substance.
-* **Compiled only when targeting Android API level < 24**, where bionic does not
-  yet provide `getifaddrs()` (see the `ANDROID_API_LEVEL LESS 24` branch in
-  `CMakeLists.txt`). It is absent from every other build.
 
 ## Original librats code
 

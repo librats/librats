@@ -275,8 +275,11 @@ bool NetworkMonitor::backend_start() {
             }
 
             bool pertinent = false;
+            // NLMSG_OK compares the u32 nlmsg_len with this count, which must be
+            // wider than 32 bits for that to be well-signed on 32-bit targets too.
+            long long rest = len;
             for (auto* nh = reinterpret_cast<nlmsghdr*>(buf);
-                 NLMSG_OK(nh, len); nh = NLMSG_NEXT(nh, len)) {
+                 NLMSG_OK(nh, rest); nh = NLMSG_NEXT(nh, rest)) {
                 switch (nh->nlmsg_type) {
                     case RTM_NEWADDR: case RTM_DELADDR:
                     case RTM_NEWLINK: case RTM_DELLINK:

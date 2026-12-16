@@ -30,11 +30,11 @@ By participating in this project, you agree to maintain a respectful and inclusi
 
 Before contributing, ensure you have:
 
-- **CMake 3.14+** installed
-- **C++17 compatible compiler**:
-  - GCC 7+ (Linux, MinGW)
-  - Clang 5+ (macOS, Linux)
-  - MSVC 2017+ (Windows)
+- **CMake 3.25+** installed
+- **C++20 compiler**:
+  - GCC 14+ (Linux, MinGW; on Ubuntu 24.04 install `g++-14`)
+  - Clang 19+ (Linux), Xcode 16+ (macOS), Android NDK r28+
+  - Visual Studio 2022 17.14+ (Windows)
 - **Git** for version control
 - **GoogleTest** (automatically downloaded during build)
 

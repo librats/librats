@@ -68,10 +68,8 @@ def build_native_library():
     if os.name == 'nt':
         # Link the MSVC C++ runtime statically: Python ships vcruntime140.dll but
         # not msvcp140.dll, so a /MD build fails to load on machines without the
-        # VC++ redistributable. CMP0091 makes CMake honour the setting (the
-        # project's cmake_minimum_required predates it).
-        configure += ["-DCMAKE_POLICY_DEFAULT_CMP0091=NEW",
-                      "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded$<$<CONFIG:Debug>:Debug>"]
+        # VC++ redistributable.
+        configure += ["-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded$<$<CONFIG:Debug>:Debug>"]
     run_command(configure)
     run_command(["cmake", "--build", str(build_dir), "--config", "Release", "--parallel"])
     _copy_built_library(build_dir)

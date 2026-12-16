@@ -30,7 +30,16 @@ def architectures() {
 android {
   namespace 'com.librats.rn'
   compileSdk librats('compileSdkVersion', 35)
-  if (rootProject.ext.has('ndkVersion')) ndkVersion rootProject.ext.get('ndkVersion')
+  // librats needs NDK r28 or newer (its Clang 19 is the floor for C++20). The app
+  // picks the NDK, and React Native's template still sets r27, so say what to change
+  // here instead of failing later inside CMake.
+  def appNdk = librats('ndkVersion', null)
+  if (appNdk != null && (appNdk.toString().tokenize('.')[0] as int) < 28) {
+    throw new GradleException("react-native-librats needs NDK r28 or newer, and the app " +
+        "sets ndkVersion = ${appNdk}. Raise it in the app's android/build.gradle " +
+        "(for example to \"30.0.16248370\").")
+  }
+  ndkVersion appNdk ?: '30.0.16248370'
 
   defaultConfig {
     minSdk librats('minSdkVersion', 24)
@@ -49,6 +58,7 @@ android {
   externalNativeBuild {
     cmake {
       path 'CMakeLists.txt'
+      version '3.31.6'
     }
   }
 

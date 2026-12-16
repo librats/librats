@@ -337,8 +337,7 @@ bool DhKeyExchange::compute_secret(const std::uint8_t* remote_public) {
 // ── Handshake ───────────────────────────────────────────────────────────────
 
 Handshake::Handshake(const InfoHash& info_hash, Bytes ia, std::uint32_t provide)
-    : initiator_(true)
-    , state_(State::ReadYb)
+    : state_(State::ReadYb)
     , info_hash_(info_hash)
     , ia_(std::move(ia))
     , crypto_mask_(provide ? provide : std::uint32_t(kBoth)) {
@@ -350,8 +349,7 @@ Handshake::Handshake(const InfoHash& info_hash, Bytes ia, std::uint32_t provide)
 }
 
 Handshake::Handshake(SkeyResolver resolver, std::uint32_t allowed)
-    : initiator_(false)
-    , state_(State::ReadYa)
+    : state_(State::ReadYa)
     , crypto_mask_(allowed ? allowed : std::uint32_t(kBoth))
     , resolver_(std::move(resolver)) {}
 

@@ -75,9 +75,11 @@ librats = { git = "https://github.com/DEgITx/librats" }
 # or: librats = { path = "../librats/rust/librats" }
 ```
 
-The first build compiles the C++ core with CMake. It needs CMake 3.14 or newer
-and a C++17 compiler: MSVC, GCC or Clang. On Windows, the build uses the Visual
-Studio that Rust's MSVC toolchain already needs. The core is built once per
+The first build compiles the C++ core with CMake. It needs CMake 3.25 or newer
+and a C++20 compiler: MSVC 19.44 (Visual Studio 2022 17.14) or newer, GCC 14+,
+Clang 19+ or Xcode 16+. The `cmake` crate reads `CC` / `CXX`, so on a Linux whose
+default `g++` is older (Ubuntu 24.04) set `CXX=g++-14`. On Windows, the build uses
+the Visual Studio that Rust's MSVC toolchain already needs. The core is built once per
 profile and cached in `target/`. It is optimised even in a debug build, and
 linked statically.
 

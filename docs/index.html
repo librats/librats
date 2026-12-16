@@ -7,14 +7,14 @@
     <!-- Primary Meta Tags -->
     <title>librats - Lightweight P2P Networking Library | C++, C, Node.js, Java, Python, Rust, React Native, Android, iOS | Open Source</title>
     <meta name="title" content="librats - Lightweight P2P Networking Library | C++, C, Node.js, Java, Python, Rust, React Native, Android, iOS | Open Source">
-    <meta name="description" content="A small, fast peer-to-peer networking library in C++17 with C, Node.js, Java, Python, Rust, React Native, Android and iOS bindings. Encrypted connections over TCP or UDP, DHT and mDNS peer discovery, NAT traversal (UPnP, NAT-PMP, hole punching, relay), GossipSub pub/sub and file transfer. Runs on Windows, Linux, macOS, Android and iOS.">
-    <meta name="keywords" content="P2P networking, p2p, peer-to-peer, C++17, Node.js bindings, Python bindings, Rust bindings, React Native bindings, iOS bindings, Swift, Nitro Modules, mobile P2P, NAT traversal, UPnP, UPnP IGD, NAT-PMP, port forwarding, hole punching, relay, DHT, BitTorrent, mDNS, GossipSub, file transfer, Noise Protocol, encryption, reliable UDP, mesh networking, libp2p alternative, decentralized networking, open source, npm package">
+    <meta name="description" content="A small, fast peer-to-peer networking library in C++20 with C, Node.js, Java, Python, Rust, React Native, Android and iOS bindings. Encrypted connections over TCP or UDP, DHT and mDNS peer discovery, NAT traversal (UPnP, NAT-PMP, hole punching, relay), GossipSub pub/sub and file transfer. Runs on Windows, Linux, macOS, Android and iOS.">
+    <meta name="keywords" content="P2P networking, p2p, peer-to-peer, C++20, Node.js bindings, Python bindings, Rust bindings, React Native bindings, iOS bindings, Swift, Nitro Modules, mobile P2P, NAT traversal, UPnP, UPnP IGD, NAT-PMP, port forwarding, hole punching, relay, DHT, BitTorrent, mDNS, GossipSub, file transfer, Noise Protocol, encryption, reliable UDP, mesh networking, libp2p alternative, decentralized networking, open source, npm package">
 
     <!-- Open Graph / Facebook -->
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://librats.com/">
     <meta property="og:title" content="librats - Lightweight P2P Networking Library">
-    <meta property="og:description" content="A small, fast peer-to-peer networking library in C++17 with C, Node.js, Java, Python, Rust, React Native, Android and iOS bindings. Encrypted connections over TCP or UDP, peer discovery, NAT traversal, pub/sub and file transfer.">
+    <meta property="og:description" content="A small, fast peer-to-peer networking library in C++20 with C, Node.js, Java, Python, Rust, React Native, Android and iOS bindings. Encrypted connections over TCP or UDP, peer discovery, NAT traversal, pub/sub and file transfer.">
     <meta property="og:image" content="https://librats.com/logo.png">
     <meta property="og:image:width" content="1200">
     <meta property="og:image:height" content="630">
@@ -26,7 +26,7 @@
     <meta property="twitter:card" content="summary_large_image">
     <meta property="twitter:url" content="https://librats.com/">
     <meta property="twitter:title" content="librats - Lightweight P2P Networking Library">
-    <meta property="twitter:description" content="A small, fast peer-to-peer networking library in C++17 with C, Node.js, Java, Python, Rust, React Native, Android and iOS bindings. Encrypted connections over TCP or UDP, peer discovery, NAT traversal, pub/sub and file transfer.">
+    <meta property="twitter:description" content="A small, fast peer-to-peer networking library in C++20 with C, Node.js, Java, Python, Rust, React Native, Android and iOS bindings. Encrypted connections over TCP or UDP, peer discovery, NAT traversal, pub/sub and file transfer.">
     <meta property="twitter:image" content="https://librats.com/logo.png">
     <meta property="twitter:image:alt" content="librats P2P networking library logo">
     <meta property="twitter:creator" content="@librats_p2p">
@@ -89,7 +89,7 @@
         </div>
         <div class="hero-content">
             <div class="hero-badge">
-                <span class="badge-text">C++17 • Open Source • MIT License</span>
+                <span class="badge-text">C++20 • Open Source • MIT License</span>
             </div>
             <h1 class="hero-title">
                 Small, Fast
@@ -97,7 +97,7 @@
                 for Real Applications
             </h1>
             <p class="hero-description">
-                A peer-to-peer networking library in C++17: encrypted connections over TCP or UDP,
+                A peer-to-peer networking library in C++20: encrypted connections over TCP or UDP,
                 peer discovery, NAT traversal, publish-subscribe and file transfer. A tiny core plus
                 the subsystems you choose, with bindings for C, Node.js, Java, Python, Rust, React Native, Android and iOS.
             </p>
@@ -878,7 +878,7 @@ node.broadcast("chat", b"hello from Rust")?;</code></pre>
                             
                             <div class="project-tech-stack">
                                 <span class="tech-tag highlight">librats</span>
-                                <span class="tech-tag">C++17</span>
+                                <span class="tech-tag">C++20</span>
                                 <span class="tech-tag">Qt 6</span>
                                 <span class="tech-tag">Manticore Search</span>
                                 <span class="tech-tag">DHT</span>
@@ -1228,11 +1228,11 @@ make -j$(nproc)
                                     </div>
                                 </td>
                                 <td>MinGW-w64</td>
-                                <td>GCC 7+</td>
+                                <td>GCC 14+</td>
                                 <td>
-                                    <span class="status-badge fully-supported">
-                                        <i class="fas fa-check-circle"></i>
-                                        Fully Supported
+                                    <span class="status-badge in-development">
+                                        <i class="fas fa-cog"></i>
+                                        Builds, not in CI
                                     </span>
                                 </td>
                             </tr>
@@ -1244,7 +1244,7 @@ make -j$(nproc)
                                     </div>
                                 </td>
                                 <td>Visual Studio</td>
-                                <td>MSVC 2017+</td>
+                                <td>Visual Studio 2022 17.14+</td>
                                 <td>
                                     <span class="status-badge fully-supported">
                                         <i class="fas fa-check-circle"></i>
@@ -1260,7 +1260,7 @@ make -j$(nproc)
                                     </div>
                                 </td>
                                 <td>Native</td>
-                                <td>GCC 7+, Clang 5+</td>
+                                <td>GCC 14+, Clang 19+</td>
                                 <td>
                                     <span class="status-badge fully-supported">
                                         <i class="fas fa-check-circle"></i>
@@ -1276,7 +1276,7 @@ make -j$(nproc)
                                     </div>
                                 </td>
                                 <td>Xcode/Native</td>
-                                <td>Clang 10+</td>
+                                <td>Xcode 16+, macOS 13.3+</td>
                                 <td>
                                     <span class="status-badge fully-supported">
                                         <i class="fas fa-check-circle"></i>
@@ -1292,7 +1292,7 @@ make -j$(nproc)
                                     </div>
                                 </td>
                                 <td>Xcode + CMake</td>
-                                <td>Clang 14+</td>
+                                <td>Xcode 16+, iOS 16.3+</td>
                                 <td>
                                     <span class="status-badge in-development">
                                         <i class="fas fa-cog"></i>
@@ -1567,7 +1567,7 @@ make -j$(nproc)
                     </p>
                     <div class="footer-badges">
                         <img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="MIT License">
-                        <img src="https://img.shields.io/badge/C%2B%2B-17-blue.svg" alt="C++17">
+                        <img src="https://img.shields.io/badge/C%2B%2B-20-blue.svg" alt="C++20">
                         <img src="https://github.com/DEgITx/librats/actions/workflows/rats.yml/badge.svg" alt="CI status">
                     </div>
                 </div>

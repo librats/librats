@@ -295,7 +295,9 @@ struct ComplexRng {
 inline void emit_escaped_name(std::string& out, ComplexRng& r, int idx) {
     // Half the strings carry escapes / unicode, half are clean — exercises both
     // the fast escape-free run and the slow escape path.
-    static const char* unicodes[] = {u8"αβγ", u8"区域", u8"naïve", u8"emoji\\u2764"};
+    // UTF-8 spelled as bytes: "αβγ", "区域", "naïve" (u8"" is char8_t since C++20).
+    static const char* unicodes[] = {"\xCE\xB1\xCE\xB2\xCE\xB3", "\xE5\x8C\xBA\xE5\x9F\x9F",
+                                     "na\xC3\xAFve", "emoji\\u2764"};
     if (idx % 2 == 0) {
         out += "\"node-";
         out += std::to_string(idx);

@@ -33,7 +33,11 @@ jobs:
       - name: Install CMake
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake build-essential
+          sudo apt-get install -y cmake build-essential g++-14
+          # librats needs GCC 14; Ubuntu 24.04's default gcc/g++ is 13. CMake and
+          # node-gyp both read CC / CXX.
+          echo "CC=gcc-14" >> $GITHUB_ENV
+          echo "CXX=g++-14" >> $GITHUB_ENV
       
       - name: Verify CMake installation
         run: cmake --version

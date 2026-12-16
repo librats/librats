@@ -565,7 +565,9 @@ TEST(NodeTest, RestartAttachesEachSubsystemOnce) {
         client.connect("127.0.0.1", server.listen_port());
         ASSERT_TRUE(wait_for([&] { return first->connected.load() == cycle + 1; }))
             << "cycle " << cycle << ": connected " << first->connected.load();
-        if (late) EXPECT_TRUE(wait_for([&] { return late->connected.load() == cycle; }));
+        if (late) {
+            EXPECT_TRUE(wait_for([&] { return late->connected.load() == cycle; }));
+        }
 
         client.stop();
         server.stop();

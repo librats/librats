@@ -11,7 +11,7 @@ class LibratsConan(ConanFile):
     url = "https://github.com/librats/librats"
     homepage = "https://github.com/librats/librats"
     description = (
-        "C++17 peer-to-peer networking library: encrypted P2P (Noise XX), "
+        "C++20 peer-to-peer networking library: encrypted P2P (Noise XX), "
         "DHT/mDNS discovery, NAT traversal (STUN/UPnP/NAT-PMP), GossipSub "
         "pub/sub, file transfer, optional BitTorrent."
     )
@@ -42,7 +42,6 @@ class LibratsConan(ConanFile):
         "src/*",
         "tests/*",
         "examples/*",
-        "3rdparty/*",
         "version.rc.in",
         "LICENSE",
     )
@@ -61,7 +60,7 @@ class LibratsConan(ConanFile):
     def validate(self):
         if self.settings.compiler.get_safe("cppstd"):
             from conan.tools.build import check_min_cppstd
-            check_min_cppstd(self, 17)
+            check_min_cppstd(self, 20)
 
     def layout(self):
         cmake_layout(self)

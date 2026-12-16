@@ -233,7 +233,7 @@ void Node::bootstrap(const std::vector<Address>& nodes, TimePoint now) {
 void Node::find_peers(const InfoHash& info_hash, FindPeers::PeersCallback on_peers,
                       FindPeers::DoneCallback on_done, TimePoint now) {
     // Peers as they arrive — the actual endpoints, so progress is visible mid-lookup.
-    auto peers = [this, info_hash, cb = std::move(on_peers)](const std::vector<Address>& fresh) {
+    auto peers = [info_hash, cb = std::move(on_peers)](const std::vector<Address>& fresh) {
         LOG_DEBUG("dht.find", "find_peers " << short_hex(info_hash) << ": +" << fresh.size()
                               << " peer(s): " << format_peers(fresh));
         if (cb) cb(fresh);
@@ -258,7 +258,7 @@ void Node::announce_peer(const InfoHash& info_hash, uint16_t port, bool implied_
     // An announce is a get_peers traversal that announces on completion, so it discovers
     // peers along the way too. Stream them as they arrive (like find_peers), so a caller
     // that both announces and wants peers needs only this one lookup, not a second one.
-    auto peers = [this, info_hash, cb = std::move(on_peers)](const std::vector<Address>& fresh) {
+    auto peers = [info_hash, cb = std::move(on_peers)](const std::vector<Address>& fresh) {
         LOG_DEBUG("dht.find", "announce " << short_hex(info_hash) << ": +" << fresh.size()
                               << " peer(s): " << format_peers(fresh));
         if (cb) cb(fresh);

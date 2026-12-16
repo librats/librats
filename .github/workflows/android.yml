@@ -15,7 +15,8 @@ env:
   CMDLINE_TOOLS_BUILD: '16111833'   # cmdline-tools 23.0
   ANDROID_PLATFORM: 'android-35'
   BUILD_TOOLS_VERSION: '37.0.0'
-  NDK_VERSION: '30.0.16248370'
+  NDK_VERSION: '30.0.16248370'      # keep in step with ndkVersion in android/build.gradle
+  SDK_CMAKE_VERSION: '3.31.6'        # the CMake android/build.gradle asks for
   GRADLE_VERSION: '8.11.1'
 
 jobs:
@@ -75,6 +76,7 @@ jobs:
           ${SDK_MANAGER} --install "platforms;${ANDROID_PLATFORM}"
           ${SDK_MANAGER} --install "build-tools;${BUILD_TOOLS_VERSION}"
           ${SDK_MANAGER} --install "ndk;${NDK_VERSION}"
+          ${SDK_MANAGER} --install "cmake;${SDK_CMAKE_VERSION}"
 
           # Download and install Gradle
           wget https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip

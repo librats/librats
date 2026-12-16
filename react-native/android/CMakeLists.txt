@@ -1,12 +1,12 @@
-cmake_minimum_required(VERSION 3.22.1)
+cmake_minimum_required(VERSION 3.25)
 
 # The project and library name must match `androidCxxLibName` in nitro.json: the
 # generated autolinking .cmake adds its sources to a target of exactly this name,
 # and the generated Kotlin loader calls System.loadLibrary("LibratsRN").
 project(LibratsRN)
 
-# C++20: Nitrogen's generated structs use defaulted operator==. librats itself is
-# C++17 and compiles cleanly as C++20.
+# C++20, as librats itself requires (Nitrogen's generated structs use defaulted
+# operator== too).
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 

@@ -15,7 +15,7 @@
 # --no-macos skips the macOS slice, for a consumer that only ships to iOS (the
 # React Native pod).
 #
-# Environment: IOS_DEPLOYMENT_TARGET (15.0), MACOS_DEPLOYMENT_TARGET (12.0),
+# Environment: IOS_DEPLOYMENT_TARGET (16.3), MACOS_DEPLOYMENT_TARGET (13.3),
 # CMAKE (cmake on PATH), JOBS (all cores).
 set -euo pipefail
 
@@ -32,8 +32,8 @@ done
 
 IOS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OUT_DIR="${1:-${IOS_DIR}/build}"
-IOS_MIN="${IOS_DEPLOYMENT_TARGET:-15.0}"
-MACOS_MIN="${MACOS_DEPLOYMENT_TARGET:-12.0}"
+IOS_MIN="${IOS_DEPLOYMENT_TARGET:-16.3}"
+MACOS_MIN="${MACOS_DEPLOYMENT_TARGET:-13.3}"
 JOBS="${JOBS:-$(sysctl -n hw.ncpu)}"
 CMAKE="${CMAKE:-$(command -v cmake || true)}"
 [[ -x "${CMAKE}" ]] || { echo "error: cmake not found (brew install cmake, or set CMAKE=)" >&2; exit 1; }

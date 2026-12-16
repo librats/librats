@@ -43,7 +43,8 @@ iOS simulator: Noise handshake and an encrypted echo, driven from Swift.
 
 ## Build and test
 
-Run these on macOS with Xcode and CMake:
+Run these on macOS with Xcode 16+ and CMake 3.25+. The package needs iOS 16.3 or
+macOS 13.3 or newer:
 
 ```bash
 ios/build-xcframework.sh      # -> ios/build/CLibrats.xcframework (device, simulator, macOS)

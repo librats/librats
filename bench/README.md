@@ -29,8 +29,11 @@ bench/
 │   ├── bench_crypto.cpp  Noise primitives vs the noise-c reference
 │   ├── bench_transport.cpp  TCP vs the reliable-UDP stream, two live Nodes
 │   │                        (loopback, or between two hosts over a real path)
-│   └── bench_path.cpp    the datagram transport against a modelled path —
-│                         delay, drop-tail queue and loss, in virtual time
+│   ├── bench_path.cpp    the datagram transport against a modelled path —
+│   │                     delay, drop-tail queue and loss, in virtual time
+│   └── bench_node.cpp    a node doing nothing: threads, wakeups, CPU, start/stop
+├── run.py            run every suite, keep the JSON (one directory per run)
+├── compare.py        compare two such directories, with the rounds' spread
 └── CMakeLists.txt
 ```
 
@@ -95,7 +98,7 @@ Everything else has no third-party dependency and builds straight from a compile
 if you prefer:
 
 ```bash
-g++ -std=c++17 -O3 -DNDEBUG -Isrc -Ibench \
+g++ -std=c++20 -O3 -DNDEBUG -Isrc -Ibench \
     bench/suites/bench_rx.cpp bench/baseline/legacy_buffers.cpp \
     bench/framework/alloc_track.cpp \
     src/librats/core/receive_buffer.cpp src/librats/wire/frame.cpp -o bench_rx   # + -lws2_32 on Windows
@@ -346,8 +349,15 @@ issued before the subdirectory is added, so the library is built with the suite'
 flags whatever the parent tree is configured as. `-DBENCH_TRANSPORT=OFF` skips it
 if you only want the micro-suites.
 
-It lists no benchmarks and writes no JSON records: live sockets and a minute of
-wall time do not give figures stable enough to track between builds.
+In loopback mode it also writes records, so a change to the transport, the reactor
+or the dialer can be compared with the build before it: `dial`, `rtt`, `bulk`,
+`small`, `idle`, `burst` (each `<tcp>` and `<udp>`) and `fallback/cold|warm`.
+Every record's time is lower-is-better (bulk is ns per MiB, small ns per message,
+idle CPU ns per second); the figures the console shows the other way round
+(MB/s, msg/s) are counters beside it. Live sockets are noisy, so one run is not a
+verdict: `--benchmark_repetitions=N` runs the whole suite N times, and
+`compare.py` looks at the spread of those rounds before calling anything a
+regression.
 
 The question it answers is not "is our UDP faster than TCP" — on loopback that
 comparison is rigged, because a user-space stack skips no kernel work there. It
@@ -474,3 +484,59 @@ glue against the identical RFC 8439 construction over the reference primitives.
 
 Because these are C sources, the bench project enables the C language
 (`project(librats_bench C CXX)`); the other suites are C++ only.
+
+## The node suite — `bench_node`
+
+Every other suite measures work. This one measures a node that is up and has
+nothing to do, which should therefore cost almost nothing: how many threads it
+keeps, how often they wake, what CPU that burns, and how long `start()` and
+`stop()` take. Those are the figures a phone's battery and a test suite's wall
+clock feel, and the first ones a threading change moves.
+
+Two nodes, each built fresh for every round:
+
+* **`bare`** — a `Node` and nothing else.
+* **`full`** — every subsystem, wired as `src/main.cpp` wires them, kept off the
+  network: the DHT bootstraps to a closed local port and asks no STUN server,
+  Rendezvous keeps a server on a closed local port, and port mapping (which would
+  change the router) is left out unless `--port-mapping` is given. mDNS is in and
+  multicasts on the LAN. BitTorrent and storage are in: the bench tree builds
+  librats with both.
+
+| record | time | counters |
+|---|---|---|
+| `idle<bare\|full>` | CPU ns per second of idling | `thread_count`, `wakeups_per_s` (context switches of the whole process), `rss`, and on Windows `cycles_per_s` |
+| `start<bare\|full>` | `Node::start()` | |
+| `stop<bare\|full>` | `Node::stop()` | |
+
+On Windows the CPU time advances in 15.6 ms clock ticks, too coarse for a process
+meant to burn nearly nothing over a few seconds; read `cycles_per_s` there.
+`--idle=<s>` sets the idle window (5 s), `--settle=<s>` the wait after `start()`
+before it (2 s).
+
+## Comparing builds — `run.py`, `compare.py`
+
+```bash
+python bench/run.py --bin bench/build/bin --out bench/results/<label>
+# ...change something, rebuild...
+python bench/run.py --bin bench/build/bin --out bench/results/<label2>
+python bench/compare.py bench/results/<label> bench/results/<label2>
+```
+
+`run.py` runs every suite it finds with JSON output and writes
+`<suite>.json`, the console report `<suite>.txt`, and `meta.json` (commit, dirty
+tree, compiler, machine, arguments). The micro-suites get 7 rounds, the live
+ones (`bench_transport`, `bench_node`) 3, and `bench_path` one, since it is
+deterministic.
+
+`compare.py` matches records by name and compares the median of their rounds.
+A time is called a **regression** only when the median is worse by more than the
+threshold (5 % by default) *and* the rounds do not overlap: every new round is
+slower than every old one. A difference beyond the threshold with overlapping
+rounds is shown as **noisy**. Counters are judged the same way when their
+direction is known (allocations, syscalls, threads, wakeups, CPU, tail latency:
+lower is better; MB/s: higher), and otherwise shown as **changed**. The exit code
+is 1 when there is a regression.
+
+Results only compare with results from the same machine and toolchain. Run
+both sides on a quiet machine, close to each other in time.

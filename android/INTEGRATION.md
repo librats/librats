@@ -5,8 +5,9 @@ module into a project and building it.
 
 ## Requirements
 
-- minSdk 21, compileSdk 35 (see `build.gradle`)
-- Android Studio with the NDK and CMake 3.22.1 installed
+- minSdk 24, compileSdk 35 (see `build.gradle`)
+- NDK r28 or newer (the module pins 30.0.16248370) and the SDK's CMake 3.31.6;
+  Gradle downloads both when the SDK licenses are accepted
 - the whole librats repository: the module's native build pulls in the
   repository-root `CMakeLists.txt`, so `android/` cannot be copied out alone
 

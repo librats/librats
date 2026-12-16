@@ -23,6 +23,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: GCC 14 (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          # librats needs GCC 14; Ubuntu 24.04's default gcc/g++ is 13. The cmake
+          # crate passes CC / CXX on to CMake.
+          sudo apt-get update
+          sudo apt-get install -y g++-14
+          echo "CC=gcc-14" >> $GITHUB_ENV
+          echo "CXX=g++-14" >> $GITHUB_ENV
+
       - name: Rust toolchain
         run: |
           rustup toolchain install stable --profile minimal --component clippy

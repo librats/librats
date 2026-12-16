@@ -1,15 +1,12 @@
-cmake_minimum_required(VERSION 3.22.1)
+cmake_minimum_required(VERSION 3.25)
 
 project("librats_android")
 
-# C++ standard
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # Android system libraries: liblog for __android_log_print. Socket/networking
-# symbols are part of Bionic libc (no separate lib to link). The core 'rats'
-# target links any Android-specific helpers itself (see the root CMakeLists.txt
-# ANDROID branch — ifaddrs shim for API < 24).
+# symbols are part of Bionic libc (no separate lib to link).
 find_library(log-lib log)
 find_package(Threads REQUIRED)
 

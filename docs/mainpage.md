@@ -1,7 +1,7 @@
 # librats API Reference {#mainpage}
 
 Welcome to the **librats** API documentation. librats is a high-performance,
-lightweight peer-to-peer networking library written in C++17, with a stable C
+lightweight peer-to-peer networking library written in C++20, with a stable C
 ABI and language bindings.
 
 ## Quick Links

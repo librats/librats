@@ -65,6 +65,6 @@ if (failed.length === 0) {
 
 console.log('\nSome checks failed. Try:');
 console.log('  1. npm rebuild librats');
-console.log('  2. check that CMake and a C++17 compiler are installed');
+console.log('  2. check that CMake and a C++20 compiler are installed');
 console.log('  3. re-read the errors above\n');
 process.exit(1);
