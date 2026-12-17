@@ -1,6 +1,6 @@
 // ─────────────────────────────────────────────────────────────────────────────
-//  bench_mem.cpp — what a parsed DOM holds: librats::Json against its previous
-//  version and the reference libraries.
+//  bench_mem.cpp — what a parsed DOM holds: degitx::json (what librats uses)
+//  against librats::Json, which it replaced, and the reference libraries.
 //
 //  Two counters per parsed DOM:
 //    resident  net heap still held while the DOM is alive (the input string is
@@ -20,6 +20,7 @@
 #include "support/json_data.h"
 #include "support/json_libs.h"
 
+#include <memory_resource>
 #include <string>
 #include <vector>
 
@@ -29,6 +30,8 @@ using namespace jsonlibs;
 
 int main(int argc, char** argv) {
     bench::init(argc, argv);
+    // degitx::json allocates through std::pmr; count that heap like every other library's.
+    std::pmr::set_default_resource(track::counted_resource());
 
     struct Dataset {
         const char* key;
@@ -47,7 +50,8 @@ int main(int argc, char** argv) {
     };
 
     bench::banner("JSON DOM memory — heap a parsed DOM holds, and the allocations it took",
-                  "sizeof(librats::Json) = " + std::to_string(sizeof(librats::Json)) +
+                  "sizeof(degitx::json::Value) = " + std::to_string(sizeof(degitx::json::Value)) +
+                      " B, sizeof(librats::Json) = " + std::to_string(sizeof(librats_stable::Json)) +
                       " B; RapidJSON reserves its arena in 64 KiB chunks; reference libraries:" +
                       references());
     bench::Bench b;

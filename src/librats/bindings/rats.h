@@ -468,7 +468,9 @@ RATS_API rats_error_t rats_on_json(rats_t node, const char* type, rats_json_cb c
 RATS_API rats_error_t rats_once_json(rats_t node, const char* type, rats_json_cb cb, void* user);
 /** Remove every handler of `type`. */
 RATS_API rats_error_t rats_off_json(rats_t node, const char* type);
-/** `json` must be valid JSON text (else RATS_ERR_INVALID_ARG). */
+/** `json` must be valid JSON text (RFC 8259, no repeated key in an object) and `type` at most
+ * 65535 bytes, else RATS_ERR_INVALID_ARG; rats_last_error_message() then says where the text
+ * is wrong. */
 RATS_API rats_error_t rats_send_json(rats_t node, const char* peer_id, const char* type,
                                      const char* json);
 RATS_API rats_error_t rats_broadcast_json(rats_t node, const char* type, const char* json);

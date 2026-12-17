@@ -446,7 +446,7 @@ librats/
 │   │   ├── bittorrent/        # BitTorrent (gated by RATS_BITTORRENT)
 │   │   ├── storage/           # Distributed KV store (gated by RATS_STORAGE)
 │   │   ├── bindings/          # rats.{h,cpp} — the C ABI all FFI bindings use
-│   │   └── util/              # JSON, filesystem, OS helpers
+│   │   └── util/              # filesystem, OS and network helpers
 │   └── main.cpp                # rats-client reference app — not library code
 ├── tests/                      # Unit tests
 │   ├── test_main.cpp          # Test runner

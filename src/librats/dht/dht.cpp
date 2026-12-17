@@ -24,12 +24,26 @@ namespace {
 constexpr std::chrono::minutes kAutosaveInterval{5};
 
 // Serialize a routing-table snapshot to `path`, creating the data dir first. Shared by
-// the explicit save_routing_table() call and the periodic autosave.
+// the explicit save_routing_table() call and the periodic autosave. A failure is logged here:
+// losing the warm set on restart should not go unnoticed.
 bool write_routing_table(const std::string& path, const std::string& data_dir,
                          const NodeId& self, const std::vector<dht::NodeEntry>& contacts) {
     if (!data_dir.empty() && data_dir != ".")
         create_directories(data_dir.c_str());
-    return dht::save_routing_table(path, self, contacts);
+    if (auto saved = dht::save_routing_table(path, self, contacts); !saved) {
+        DEGITX_LOG_WARN(kLogDht, "{}", saved.error().message());
+        return false;
+    }
+    return true;
+}
+
+// Reads a saved table; no file is the quiet case, anything else unusable is logged.
+bool read_routing_table(const std::string& path, NodeId& self,
+                        std::vector<dht::NodeEntry>& contacts) {
+    auto loaded = dht::load_routing_table(path, self, contacts);
+    if (!loaded && loaded != Errc::not_found)
+        DEGITX_LOG_WARN(kLogDht, "ignoring the saved table: {}", loaded.error().message());
+    return static_cast<bool>(loaded);
 }
 
 // Marks a DHT loop thread with the Impl it belongs to (null on every other thread).
@@ -147,7 +161,7 @@ Status DhtClient::start() {
     std::vector<dht::NodeEntry> contacts;
     if (!impl_->data_directory.empty()) {
         NodeId loaded = impl_->self;
-        if (dht::load_routing_table(routing_table_file_path(), loaded, contacts)) {
+        if (read_routing_table(routing_table_file_path(), loaded, contacts)) {
             impl_->self = loaded;
             DEGITX_LOG_INFO(kLogDht, "restored identity {} and {} contact(s) from disk",
                             dht::short_hex(impl_->self), contacts.size());
@@ -157,7 +171,7 @@ Status DhtClient::start() {
     if (!impl_->seed_directory.empty() && impl_->seed_directory != impl_->data_directory) {
         NodeId theirs{};
         std::vector<dht::NodeEntry> seeds;
-        if (dht::load_routing_table(table_path(impl_->seed_directory, impl_->ipv6), theirs, seeds)) {
+        if (read_routing_table(table_path(impl_->seed_directory, impl_->ipv6), theirs, seeds)) {
             DEGITX_LOG_INFO(kLogDht, "seeded with {} contact(s) of {}", seeds.size(),
                             impl_->seed_directory);
             contacts.insert(contacts.end(), seeds.begin(), seeds.end());
@@ -178,9 +192,9 @@ Status DhtClient::start() {
         impl_->runner->set_periodic(kAutosaveInterval, [this] {
             if (!impl_->node) return;
             const auto snapshot = impl_->node->routing_table().good_contacts();
-            write_routing_table(routing_table_file_path(), impl_->data_directory,
-                                impl_->node->self(), snapshot);
-            DEGITX_LOG_DEBUG(kLogDht, "autosaved {} contact(s)", snapshot.size());
+            if (write_routing_table(routing_table_file_path(), impl_->data_directory,
+                                    impl_->node->self(), snapshot))
+                DEGITX_LOG_DEBUG(kLogDht, "autosaved {} contact(s)", snapshot.size());
         });
     }
 
@@ -208,9 +222,9 @@ void DhtClient::stop() {
     // save_routing_table(), which would take `lifetime` a second time and deadlock.
     if (impl_->node && !impl_->data_directory.empty()) {
         const auto contacts = impl_->node->routing_table().good_contacts();
-        write_routing_table(routing_table_file_path(), impl_->data_directory,
-                            impl_->node->self(), contacts);
-        DEGITX_LOG_INFO(kLogDht, "saved {} contact(s) to disk", contacts.size());
+        if (write_routing_table(routing_table_file_path(), impl_->data_directory,
+                                impl_->node->self(), contacts))
+            DEGITX_LOG_INFO(kLogDht, "saved {} contact(s) to disk", contacts.size());
     }
 
     impl_->runner.reset();
@@ -435,7 +449,7 @@ bool DhtClient::load_routing_table() {
     const auto lock = impl_->lock_lifetime();
     NodeId loaded = impl_->self;
     std::vector<dht::NodeEntry> contacts;
-    if (!dht::load_routing_table(routing_table_file_path(), loaded, contacts)) return false;
+    if (!read_routing_table(routing_table_file_path(), loaded, contacts)) return false;
     impl_->self = loaded;
     if (impl_->running.load() && impl_->node)
         impl_->on_loop([this, &contacts] { impl_->node->routing_table().load_contacts(contacts); return 0; });

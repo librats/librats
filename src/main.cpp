@@ -43,7 +43,6 @@
 #include "librats/subsystems/reconnection.h"
 #include "librats/core/address.h"
 #include "librats/util/fs.h"
-#include "librats/util/json.h"
 #ifdef RATS_BITTORRENT
 #include "librats/subsystems/bittorrent.h"
 #endif
@@ -51,6 +50,7 @@
 #include "librats/storage/storage.h"
 #endif
 
+#include <degitx/json/value.hpp>
 #include <degitx/log/logger.hpp>
 #include <degitx/log/sinks.hpp>
 
@@ -330,7 +330,7 @@ int main(int argc, char** argv) {
         std::cout << peer.id().short_hex() << ": " << to_text(data) << "\n";
     });
 
-    node.json()->on("msg", [](const PeerId& from, const librats::Json& data) {
+    node.json()->on("msg", [](const PeerId& from, const degitx::json::Value& data) {
         std::cout << "[msg] " << from.short_hex() << ": " << data.value("text", "") << "\n";
     });
 
@@ -409,7 +409,7 @@ int main(int argc, char** argv) {
         }
         else if (cmd == "/msg" && args.size() >= 2) {
             const std::string body = line.substr(line.find(args[1]));
-            node.json()->send("msg", librats::Json{{"text", body}});
+            node.json()->broadcast("msg", degitx::json::Value{{"text", body}});
         }
         else if (cmd == "/file" && args.size() >= 3) {
             PeerId to;

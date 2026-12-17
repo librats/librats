@@ -36,14 +36,22 @@ ReconnectionService::ReconnectionService(Config config) : config_(std::move(conf
     // into an already-loaded book rather than clobbering it.
     if (!config_.store_path.empty()) {
         book_ = std::make_unique<PeerBook>(config_.store_path);
-        book_->load();
+        if (auto loaded = book_->load(); !loaded)
+            DEGITX_LOG_WARN(kLogReconnect, "Starting with an empty peer book: {}",
+                            loaded.error().message());
         // Age out the long tail and cap the archive immediately on load.
         book_->prune(now_secs(), static_cast<uint64_t>(config_.archive_max_age.count()), config_.archive_max);
-        book_->save();
+        save_book();
     }
 }
 
 ReconnectionService::~ReconnectionService() { stop(); }
+
+void ReconnectionService::save_book() {
+    // Written where it changed, a reactor thread included, until saving moves to a pool (3.2).
+    if (auto saved = book_->save(); !saved)
+        DEGITX_LOG_WARN(kLogReconnect, "{}", saved.error().message());
+}
 
 void ReconnectionService::add(const Address& address) {
     {
@@ -58,7 +66,7 @@ void ReconnectionService::add(const Address& address) {
         t.address = address;
         t.next_attempt = std::chrono::steady_clock::now();
     }
-    if (book_) { book_->note_seen(address, now_secs()); book_->save(); }
+    if (book_) { book_->note_seen(address, now_secs()); save_book(); }
     wake_.notify_all();
 }
 
@@ -68,7 +76,7 @@ void ReconnectionService::remove(const Address& address) {
         std::lock_guard<std::mutex> lock(mutex_);
         erased = targets_.erase(address) > 0;
     }
-    if (book_ && book_->remove(address)) book_->save();
+    if (book_ && book_->remove(address)) save_book();
     if (erased) DEGITX_LOG_DEBUG(kLogReconnect, "Stopped reconnecting to {}", address.to_string());
 }
 
@@ -127,7 +135,7 @@ void ReconnectionService::stop() {
     if (!running_.exchange(false)) return;
     wake_.notify_all();
     if (thread_.joinable()) thread_.join();
-    if (book_) book_->save();
+    if (book_) save_book();
 }
 
 // A successful connection. Two jobs: record the address in the book, and — the
@@ -164,7 +172,7 @@ void ReconnectionService::on_connected(const Peer& peer) {
             if (book_) { book_->note_connected(addr, peer.id(), now); book_changed = true; }
         }
     }
-    if (book_ && book_changed) book_->save();
+    if (book_ && book_changed) save_book();
 }
 
 // A peer dropped. The loop reconciles which targets are live from the directory
@@ -313,7 +321,7 @@ void ReconnectionService::loop() {
         if (book_ && !gave_up.empty()) {
             const uint64_t ts = now_secs();
             for (const Address& addr : gave_up) book_->note_failure(addr, ts);
-            book_->save();
+            save_book();
         }
         for (const Address& addr : gave_up)
             DEGITX_LOG_DEBUG(kLogReconnect, "Giving up on {} after {} attempts", addr.to_string(),

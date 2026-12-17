@@ -76,7 +76,7 @@ function(add_bench name)
         ${A_INCLUDES}
     )
     target_compile_definitions(${name} PRIVATE ${A_DEFS})
-    target_link_libraries(${name} PRIVATE degitx::core degitx::crypto degitx::log degitx::sys)
+    target_link_libraries(${name} PRIVATE degitx::core degitx::crypto degitx::json degitx::log degitx::sys)
     if(WIN32 AND A_WIN_LIBS)
         target_link_libraries(${name} PRIVATE ${A_WIN_LIBS})
     endif()
@@ -192,7 +192,6 @@ endif()
 # from the main tree, so what is measured is optimized identically to whatever it
 # is being compared against — independent of how the parent tree was configured.
 
-set(JSON_UNDER_TEST ${LIBRATS_ROOT}/src/librats/util/json.cpp)
 set(IO_UNDER_TEST
     ${LIBRATS_ROOT}/src/librats/core/receive_buffer.cpp
     ${LIBRATS_ROOT}/src/librats/core/chained_send_buffer.cpp
@@ -214,10 +213,10 @@ set(NOISEC_REF
 
 # ── The suites ───────────────────────────────────────────────────────────────
 
-# JSON: librats::Json vs nlohmann vs RapidJSON vs the previous librats::Json,
+# JSON: degitx::json (librats) vs nlohmann vs RapidJSON vs the librats::Json it replaced,
 # including one deliberately nasty document end to end.
 add_bench(bench_json
-    SOURCES  suites/bench_json.cpp ${JSON_UNDER_TEST} baseline/stable_json.cpp
+    SOURCES  suites/bench_json.cpp baseline/stable_json.cpp
     DEFS     ${BENCH_DEFS}
     INCLUDES ${BENCH_INCLUDES}
 )
@@ -225,7 +224,7 @@ add_bench(bench_json
 # JSON: resident heap of a parsed DOM. A separate binary on purpose — its
 # allocation instrumentation would otherwise skew bench_json's timings.
 add_bench(bench_mem
-    SOURCES  suites/bench_mem.cpp ${JSON_UNDER_TEST} baseline/stable_json.cpp
+    SOURCES  suites/bench_mem.cpp baseline/stable_json.cpp
              framework/alloc_track.cpp
     DEFS     ${BENCH_DEFS}
     INCLUDES ${BENCH_INCLUDES}

@@ -21,8 +21,10 @@
 #include "librats/util/network_utils.h"
 #include "librats/core/log.h"
 #include "librats/core/log_output.h"
-#include "librats/util/json.h"
 #include "librats/util/version.h"
+
+#include <degitx/json/parse.hpp>
+#include <degitx/json/writer.hpp>
 
 
 #include <atomic>
@@ -32,6 +34,7 @@
 #include <optional>
 #include <set>
 #include <exception>
+#include <format>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -748,10 +751,18 @@ rats_error_t rats_enable_json(rats_t node) {
 
 namespace {
 MessageJson::Handler json_handler(rats_t node, rats_json_cb cb, void* user) {
-    return [node, cb, user](const PeerId& from, const Json& data) {
+    return [node, cb, user](const PeerId& from, const degitx::json::Value& data) {
         CallbackScope scope(node);
-        cb(user, from.to_hex().c_str(), data.dump().c_str());
+        cb(user, from.to_hex().c_str(), degitx::json::write(data).c_str());
     };
+}
+
+// The type and text of a JSON message from C, checked: the error names what is wrong.
+Result<degitx::json::Value> json_message(const char* type, const char* json) {
+    if (std::strlen(type) > MessageJson::kMaxTypeSize)
+        return Error{Errc::invalid_argument,
+                     std::format("message type longer than {} bytes", MessageJson::kMaxTypeSize)};
+    return degitx::json::parse(json);
 }
 } // namespace
 
@@ -780,19 +791,19 @@ rats_error_t rats_send_json(rats_t node, const char* peer_id, const char* type, 
     auto id = parse_peer(peer_id);
     if (!id || !type || !json) return fail(RATS_ERR_INVALID_ARG);
     if (!node->json) return fail(RATS_ERR_NOT_ENABLED);
-    auto value = Json::parse(json, nullptr, /*allow_exceptions=*/false);
-    if (value.is_discarded()) return fail(RATS_ERR_INVALID_ARG);
+    const auto value = json_message(type, json);
+    if (!value) return fail(value.error(), RATS_ERR_INVALID_ARG);
     if (!node->node->peer(*id)) return fail(RATS_ERR_NO_SUCH_PEER);
-    node->json->send(*id, type, value);
+    node->json->send(*id, type, *value);
     return RATS_OK;
 }
 
 rats_error_t rats_broadcast_json(rats_t node, const char* type, const char* json) {
     if (!type || !json) return fail(RATS_ERR_INVALID_ARG);
     if (!node->json) return fail(RATS_ERR_NOT_ENABLED);
-    auto value = Json::parse(json, nullptr, /*allow_exceptions=*/false);
-    if (value.is_discarded()) return fail(RATS_ERR_INVALID_ARG);
-    node->json->send(type, value);
+    const auto value = json_message(type, json);
+    if (!value) return fail(value.error(), RATS_ERR_INVALID_ARG);
+    node->json->broadcast(type, *value);
     return RATS_OK;
 }
 

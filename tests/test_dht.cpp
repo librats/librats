@@ -440,7 +440,7 @@ TEST_F(DhtTest, SeedDirectoryGivesContactsButNotTheNodeId) {
         contacts.back().record_success(10);
     }
     create_directories(seed_dir.c_str());
-    ASSERT_TRUE(dht::save_routing_table(path, theirs, contacts));
+    ASSERT_OK(dht::save_routing_table(path, theirs, contacts));
     const std::string saved = read_file_text_cpp(path);
 
     DhtClient client(0, "127.0.0.1", "", AddressFamily::IPv4);

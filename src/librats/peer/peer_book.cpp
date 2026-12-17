@@ -1,14 +1,37 @@
 #include "librats/peer/peer_book.h"
 
-#include "librats/util/fs.h"
-#include "librats/util/json.h"
+#include <degitx/json/bind.hpp>
+#include <degitx/json/parse.hpp>
+#include <degitx/sys/file.hpp>
 
 #include <algorithm>
+#include <format>
+#include <optional>
 #include <unordered_set>
 
 namespace librats {
 
+namespace json = degitx::json;
+
 namespace {
+
+// One element of the backing file. Every field may be absent (it keeps its default): a book
+// written before the metadata existed has only ip and port, and "id" is omitted for a peer we
+// never connected to.
+struct StoredPeer {
+    std::string ip;
+    uint16_t port = 0;
+    std::optional<std::string> id;
+    uint64_t first_seen = 0;
+    uint64_t last_seen = 0;
+    uint64_t last_connected = 0;
+    uint32_t connect_count = 0;
+    uint32_t fail_streak = 0;
+};
+DEGITX_JSON_FIELDS(StoredPeer, ip, port, id, first_seen, last_seen, last_connected, connect_count,
+                   fail_streak);
+
+constexpr json::DecodeOptions kStoredPeerOptions{.missing_fields = json::MissingFields::keep};
 
 // "best first" ordering: returns true if a ranks strictly before b.
 bool better(const PeerRecord& a, const PeerRecord& b) {
@@ -34,71 +57,93 @@ bool is_stale(const PeerRecord& r, uint64_t now, uint64_t max_age_secs) {
            (now - r.last_seen) > max_age_secs;
 }
 
+std::optional<PeerRecord> to_record(const StoredPeer& stored) {
+    const auto ip = IpAddress::parse(stored.ip);
+    if (!ip || stored.port == 0) {
+        return std::nullopt; // need a valid numeric ip + port
+    }
+    PeerRecord r;
+    r.address = Address{*ip, stored.port};
+    if (stored.id) {
+        if (auto id = PeerId::from_hex(*stored.id)) {
+            r.id = *id;
+        }
+    }
+    r.first_seen = stored.first_seen;
+    r.last_seen = stored.last_seen;
+    r.last_connected = stored.last_connected;
+    r.connect_count = stored.connect_count;
+    r.fail_streak = stored.fail_streak;
+    return r;
+}
+
+StoredPeer to_stored(const PeerRecord& r) {
+    StoredPeer stored{.ip = r.address.ip.to_string(),
+                      .port = r.address.port,
+                      .id = std::nullopt,
+                      .first_seen = r.first_seen,
+                      .last_seen = r.last_seen,
+                      .last_connected = r.last_connected,
+                      .connect_count = r.connect_count,
+                      .fail_streak = r.fail_streak};
+    if (!r.id.is_zero()) {
+        stored.id = r.id.to_hex();
+    }
+    return stored;
+}
+
 } // namespace
 
-void PeerBook::load() {
-    const std::string text = read_file_text_cpp(path_);
-    if (text.empty()) {
-        return;
+Status PeerBook::load() {
+    if (path_.empty()) {
+        return {};
     }
-
-    // Non-throwing parse: a malformed/legacy file simply yields no records
-    // rather than crashing startup.
-    const Json root = Json::parse(text, nullptr, /*allow_exceptions=*/false);
-    if (!root.is_array()) {
-        return;
+    auto text = degitx::sys::read_file(path_);
+    if (!text) {
+        if (text.error() == Errc::not_found) {
+            return {};
+        }
+        return std::move(text).error().with_context("reading the peer book {}", path_);
+    }
+    auto root = json::parse(*text);
+    if (!root) {
+        return std::move(root).error().with_context("peer book {}", path_);
+    }
+    if (!root->is_array()) {
+        return Error{Errc::parse_error, std::format("peer book {}: expected an array, got {}",
+                                                    path_, json::to_string(root->kind()))};
     }
 
     const std::lock_guard lock(mutex_);
-    for (const auto& j : root) {
-        if (!j.is_object()) {
+    for (const json::Value& element : root->elements()) {
+        StoredPeer stored;
+        if (!json::from_value(element, stored, kStoredPeerOptions)) {
             continue;
         }
-        const std::string ip = j.value("ip", std::string());
-        const uint16_t port = static_cast<uint16_t>(j.value("port", 0));
-        const auto ipaddr = IpAddress::parse(ip);
-        if (!ipaddr || port == 0) {
-            continue; // need a valid numeric ip + port
+        if (auto record = to_record(stored)) {
+            records_[record->address] = *record;
         }
-
-        PeerRecord r;
-        r.address = Address{*ipaddr, port};
-        // Remaining metadata fields are optional; absent ones keep their defaults.
-        const std::string idhex = j.value("id", std::string());
-        if (!idhex.empty()) {
-            if (auto id = PeerId::from_hex(idhex)) {
-                r.id = *id;
-            }
-        }
-        r.first_seen = j.value("first_seen", uint64_t{0});
-        r.last_seen = j.value("last_seen", uint64_t{0});
-        r.last_connected = j.value("last_connected", uint64_t{0});
-        r.connect_count = j.value("connect_count", uint32_t{0});
-        r.fail_streak = j.value("fail_streak", uint32_t{0});
-        records_[r.address] = r;
     }
+    return {};
 }
 
-void PeerBook::save() const {
-    Json arr = Json::array();
+Status PeerBook::save() const {
+    if (path_.empty()) {
+        return {};
+    }
+    std::vector<StoredPeer> stored;
     {
         const std::lock_guard lock(mutex_);
+        stored.reserve(records_.size());
         for (const auto& [key, r] : records_) {
-            Json j = Json::object();
-            j["ip"] = r.address.ip.to_string();
-            j["port"] = r.address.port;
-            if (!r.id.is_zero()) {
-                j["id"] = r.id.to_hex(); // omitted when never connected
-            }
-            j["first_seen"] = r.first_seen;
-            j["last_seen"] = r.last_seen;
-            j["last_connected"] = r.last_connected;
-            j["connect_count"] = r.connect_count;
-            j["fail_streak"] = r.fail_streak;
-            arr.push_back(std::move(j));
+            stored.push_back(to_stored(r));
         }
     }
-    create_file(path_.c_str(), arr.dump(2).c_str());
+    const std::string text = json::write(stored, {.indent = 2});
+    if (auto written = degitx::sys::write_file(path_, text); !written) {
+        return std::move(written).error().with_context("writing the peer book {}", path_);
+    }
+    return {};
 }
 
 void PeerBook::note_connected(const Address& address, const PeerId& id, uint64_t now) {

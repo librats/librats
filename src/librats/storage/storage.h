@@ -55,7 +55,8 @@
 #include "librats/peer/peer.h"
 #include "librats/peer/peer_id.h"
 #include "librats/core/bytes.h"
-#include "librats/util/json.h"
+
+#include <degitx/json/value.hpp>
 
 #include <string>
 #include <vector>
@@ -304,7 +305,7 @@ public:
     Status put(const std::string& key, int64_t value);
     Status put(const std::string& key, double value);
     Status put(const std::string& key, const std::vector<uint8_t>& value);
-    Status put_json(const std::string& key, const librats::Json& value);
+    Status put_json(const std::string& key, const degitx::json::Value& value);
 
     // =========================================================================
     // Get Operations (Read)
@@ -314,7 +315,7 @@ public:
     std::optional<int64_t> get_int(const std::string& key) const;
     std::optional<double> get_double(const std::string& key) const;
     std::optional<std::vector<uint8_t>> get_binary(const std::string& key) const;
-    std::optional<librats::Json> get_json(const std::string& key) const;
+    std::optional<degitx::json::Value> get_json(const std::string& key) const;
     std::optional<StorageValueType> get_type(const std::string& key) const;
 
     // =========================================================================
@@ -365,7 +366,7 @@ public:
     // =========================================================================
 
     StorageStatistics get_statistics() const;
-    librats::Json get_statistics_json() const;
+    degitx::json::Value get_statistics_json() const;
 
 private:
     // Network message handlers (run on a reactor thread).

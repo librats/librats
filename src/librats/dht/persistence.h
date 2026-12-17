@@ -10,23 +10,24 @@
  * data dir; the name is port-independent so an ephemeral node restores on restart).
  */
 
+#include "librats/core/result.h"
 #include "librats/dht/id.h"
 #include "librats/dht/node_entry.h"
 
 #include <string>
 #include <vector>
 
-namespace librats {
-namespace dht {
+namespace librats::dht {
 
-// Writes `self` + the given (confirmed) contacts to `path`. Returns false on I/O error.
-bool save_routing_table(const std::string& path, const NodeId& self,
-                        const std::vector<NodeEntry>& contacts);
+// Writes `self` and the confirmed ones of `contacts` to `path`, replacing the file atomically
+// (a crash leaves the old table or the new one). The error says what failed.
+Status save_routing_table(const std::string& path, const NodeId& self,
+                          const std::vector<NodeEntry>& contacts);
 
-// Reads `path` into `self` and `contacts` (restored as confirmed). Returns false if
-// the file is missing or malformed; outputs are only written on success.
-bool load_routing_table(const std::string& path, NodeId& self,
-                        std::vector<NodeEntry>& contacts);
+// Reads `path` into `self` and `contacts` (restored as confirmed); the outputs are written only
+// on success. Errc::not_found when there is no file; Errc::parse_error (saying where) or
+// Errc::unsupported (another version) for a file that cannot be used. A contact that cannot be
+// used is skipped; a node_id that is not 40 hex digits fails the file.
+Status load_routing_table(const std::string& path, NodeId& self, std::vector<NodeEntry>& contacts);
 
-} // namespace dht
-} // namespace librats
+} // namespace librats::dht

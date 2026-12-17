@@ -293,8 +293,6 @@ set(LIBRARY_SOURCES
     src/librats/util/os.cpp
     src/librats/util/fs.h
     src/librats/util/fs.cpp
-    src/librats/util/json.h
-    src/librats/util/json.cpp
     src/librats/util/version.cpp
     src/librats/util/rats_export.h
     ${PROJECT_BINARY_DIR}/src/librats/util/version.h
@@ -604,7 +602,7 @@ target_link_libraries(rats PUBLIC Threads::Threads)
 # no more of common than it needs; the installed ratsConfig.cmake asks for the same
 # list. PUBLIC for the static library, whose consumers link common themselves;
 # PRIVATE for the shared one, which contains its copy.
-set(RATS_DEGITX_COMPONENTS core crypto log sys)
+set(RATS_DEGITX_COMPONENTS core crypto json log sys)
 list(TRANSFORM RATS_DEGITX_COMPONENTS PREPEND "degitx::" OUTPUT_VARIABLE _rats_degitx_targets)
 if(RATS_SHARED_LIBRARY)
     target_link_libraries(rats PRIVATE ${_rats_degitx_targets})
@@ -805,7 +803,6 @@ if(RATS_BUILD_TESTS)
         tests/test_dht_shutdown.cpp
         tests/test_os.cpp
         tests/test_fs.cpp
-        tests/test_json.cpp
         tests/test_main.cpp
 # Noise Protocol tests (the primitives are tested in degitx common)
         tests/test_noise.cpp

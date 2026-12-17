@@ -25,6 +25,7 @@
  */
 
 #include "librats/core/address.h"
+#include "librats/core/result.h"
 #include "librats/peer/peer_id.h"
 #include "librats/util/rats_export.h"
 
@@ -50,10 +51,14 @@ class RATS_API PeerBook {
 public:
     explicit PeerBook(std::string path) : path_(std::move(path)) {}
 
-    /// Load records from the backing file (no-op if it does not exist).
-    void load();
-    /// Persist the current records to the backing file.
-    void save() const;
+    /// Adds the records of the backing file (no file yet, or no path, is success). A record
+    /// that cannot be used (a wrong type, no valid ip and port) is skipped; a file that is not
+    /// a JSON array of objects is an error (Errc::parse_error, saying where) and adds nothing.
+    Status load();
+    /// Writes the records to the backing file (no-op without a path). The error says what
+    /// failed. Not atomic: a crash during the write can leave a truncated file, which the next
+    /// load() reports and skips.
+    Status save() const;
 
     /// A successful connection: refresh timestamps, bump connect_count, clear fails.
     void note_connected(const Address& address, const PeerId& id, uint64_t now);

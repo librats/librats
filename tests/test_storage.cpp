@@ -274,7 +274,7 @@ TEST_F(StorageManagerTest, PutAndGetBinary) {
 TEST_F(StorageManagerTest, PutAndGetJson) {
     storage_ = std::make_unique<StorageManager>(config_);
 
-    librats::Json json_data = {
+    degitx::json::Value json_data = {
         {"name", "test"},
         {"count", 42},
         {"nested", {{"a", 1}, {"b", 2}}},
@@ -397,7 +397,7 @@ TEST_F(StorageManagerTest, SaveAndLoad) {
         ASSERT_OK(storage->put("int", int64_t(42)));
         ASSERT_OK(storage->put("dbl", 3.14));
         ASSERT_OK(storage->put("bin", std::vector<uint8_t>{1, 2, 3}));
-        ASSERT_OK(storage->put_json("json", librats::Json({{"a", 1}})));
+        ASSERT_OK(storage->put_json("json", degitx::json::Value({{"a", 1}})));
 
         ASSERT_OK(storage->save());
     }
@@ -410,7 +410,7 @@ TEST_F(StorageManagerTest, SaveAndLoad) {
         EXPECT_EQ(*storage->get_int("int"), 42);
         EXPECT_DOUBLE_EQ(*storage->get_double("dbl"), 3.14);
         EXPECT_EQ(*storage->get_binary("bin"), (std::vector<uint8_t>{1, 2, 3}));
-        EXPECT_EQ(*storage->get_json("json"), librats::Json({{"a", 1}}));
+        EXPECT_EQ(*storage->get_json("json"), degitx::json::Value({{"a", 1}}));
     }
 }
 
@@ -480,7 +480,8 @@ TEST_F(StorageManagerTest, StatisticsJson) {
     EXPECT_TRUE(json_stats.contains("total_data_bytes"));
     EXPECT_TRUE(json_stats.contains("sync_status"));
 
-    EXPECT_EQ(json_stats["total_entries"], 1);
+    EXPECT_EQ(json_stats["total_entries"].get<int>(), 1);
+    EXPECT_EQ(json_stats["sync_status"].get<std::string_view>(), "not_started");
 }
 
 //=============================================================================

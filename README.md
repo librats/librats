@@ -208,26 +208,32 @@ Two nodes whose `protocol` id differs cannot complete a handshake — a cheap, c
 
 ### 3. Typed JSON messaging
 
-Attach the `MessageJson` subsystem and reach it through `node.json()`.
+Attach the `MessageJson` subsystem and reach it through `node.json()`. Payloads are [degitx common](https://github.com/DEgITx/common)'s `json::Value` documents.
 
 ```cpp
 #include <librats/node/node.h>
 #include <librats/subsystems/message_json.h>
+#include <degitx/json/bind.hpp>
+
+namespace json = degitx::json;
 
 Node node(NodeConfig{/*listen_port=*/8080});
 node.add_subsystem(std::make_unique<MessageJson>());
 
 // Handlers are additive and keyed by message type. `from` is the authenticated PeerId.
-node.json()->on("chat", [](const PeerId& from, const librats::Json& data) {
+node.json()->on("chat", [](const PeerId& from, const json::Value& data) {
     std::cout << "[chat] " << from.short_hex() << ": " << data.value("text", "") << "\n";
 });
 
 node.start();
 
-// Broadcast / direct send.
-node.json()->send("chat", librats::Json{{"text", "Hello, P2P chat!"}});
-node.json()->send(some_peer_id, "chat", librats::Json{{"text", "private hi"}});
+// Broadcast / direct send. Like Node::send, the bool is backpressure (false: not connected
+// or the peer's queue is full).
+node.json()->broadcast("chat", json::Value{{"text", "Hello, P2P chat!"}});
+node.json()->send(some_peer_id, "chat", json::Value{{"text", "private hi"}});
 ```
+
+A payload that is not valid JSON is dropped with a warning. For a fixed message shape, bind a struct (`DEGITX_JSON_FIELDS`) and read it with `json::from_value<Chat>(data)`: a wrong field is an error that names it (`text: expected string, got 5`), see `examples/03_typed_messaging.cpp`.
 
 ### 4. GossipSub publish-subscribe
 
@@ -669,7 +675,7 @@ Each subsystem is attached with `node.add_subsystem(std::make_unique<T>(...))` *
 | Subsystem | Header | What it adds |
 |-----------|--------|--------------|
 | `PubSub` | `subsystems/pubsub.h` | GossipSub topics: `subscribe` / `unsubscribe` / `publish`, per-topic validators |
-| `MessageJson` | `subsystems/message_json.h` | Typed JSON messaging: `on` / `once` / `off` / `send`; reached via `node.json()` |
+| `MessageJson` | `subsystems/message_json.h` | Typed JSON messaging: `on` / `once` / `off` / `send` / `broadcast`; reached via `node.json()` |
 | `FileTransfer` | `subsystems/file_transfer.h` | Push file/dir transfer: `send_file` / `send_directory` / `accept` / `reject` / `pause` / `resume` / `cancel` |
 | `DhtDiscovery` | `subsystems/dht_discovery.h` | Wide-area discovery over the BitTorrent Mainline DHT (IPv4 + IPv6) |
 | `MdnsDiscovery` | `subsystems/mdns_discovery.h` | Local-network discovery + advertisement |
@@ -1207,6 +1213,5 @@ librats is built on [degitx common](https://github.com/DEgITx/common) (MIT), whi
 
 - **libtorrent**: a huge source of inspiration for librats' DHT and BitTorrent stacks. Many algorithmic ideas and improvements — the traversal/lookup algorithm, the ordered-bucket routing table, IP-diversity admission and other hardening details — are borrowed from its battle-tested design. Big thanks to the libtorrent team for their outstanding work.
 - **[noise-c](https://github.com/rweather/noise-c)** by Rhys Weatherley / Southern Storm Software: the reference librats' Noise Protocol implementation was written against. Its ChaCha20, SHA-2 and BLAKE2 code, with [curve25519-donna](https://github.com/agl/curve25519-donna) by Adam Langley and [poly1305-donna](https://github.com/floodyberry/poly1305-donna) by Andrew Moon, was librats' crypto until it moved onto degitx common; noise-c remains the benchmark reference.
-- **nlohmann/json**: inspiration for the API surface of librats' own self-contained `librats::Json` type
 - **Contributors**: everyone who has helped make librats better
 

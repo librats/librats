@@ -560,6 +560,10 @@ TEST(NodeCApiTest, PubSubAndJsonMessaging) {
 
     const char* client_id = rats_local_id(client);
     EXPECT_EQ(rats_send_json(server, client_id, "greet", "{not json"), RATS_ERR_INVALID_ARG);
+    EXPECT_NE(std::string(rats_last_error_message()).find("line 1, column 2"), std::string::npos)
+        << rats_last_error_message();
+    EXPECT_EQ(rats_broadcast_json(server, std::string(70000, 't').c_str(), "{}"),
+              RATS_ERR_INVALID_ARG);
     ASSERT_TRUE(wait_for([&] {
         rats_send_json(server, client_id, "greet", "{\"text\":\"hi\"}");
         std::lock_guard<std::mutex> l(json_ctx.mu);

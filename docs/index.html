@@ -419,10 +419,12 @@ int main() {
                             </div>
                             <pre><code id="chat-code">#include &lt;librats/node/node.h&gt;
 #include &lt;librats/subsystems/message_json.h&gt;
+#include &lt;degitx/json/value.hpp&gt;
 #include &lt;iostream&gt;
 #include &lt;string&gt;
 
 using namespace librats;
+namespace json = degitx::json;
 
 int main() {
     Node node(NodeConfig{/*listen_port=*/8080});
@@ -430,20 +432,20 @@ int main() {
 
     // Typed JSON handlers. The sender is the AUTHENTICATED PeerId from the
     // handshake — it cannot be spoofed by a field in the payload.
-    node.json()-&gt;on("chat", [](const PeerId& from, const librats::Json& data) {
+    node.json()-&gt;on("chat", [](const PeerId& from, const json::Value& data) {
         std::cout &lt;&lt; "[CHAT] " &lt;&lt; from.short_hex() &lt;&lt; ": "
                   &lt;&lt; data.value("message", "") &lt;&lt; std::endl;
     });
 
-    node.json()-&gt;on("user_join", [](const PeerId& from, const librats::Json& data) {
+    node.json()-&gt;on("user_join", [](const PeerId& from, const json::Value& data) {
         std::cout &lt;&lt; "[JOIN] " &lt;&lt; data.value("username", "") &lt;&lt; " joined" &lt;&lt; std::endl;
     });
 
     // Announce ourselves whenever a peer connects.
     node.on_peer_connected([&](const Peer& peer) {
         std::cout &lt;&lt; "✅ Peer connected: " &lt;&lt; peer.id().short_hex() &lt;&lt; std::endl;
-        node.json()-&gt;send("user_join",
-            librats::Json{{"username", "User_" + node.local_id().short_hex()}});
+        node.json()-&gt;send(peer.id(), "user_join",
+            json::Value{{"username", "User_" + node.local_id().short_hex()}});
     });
 
     node.start();
@@ -452,7 +454,7 @@ int main() {
     // Every line typed becomes a chat message to all connected peers.
     std::string line;
     while (std::getline(std::cin, line))
-        node.json()-&gt;send("chat", librats::Json{{"message", line}});
+        node.json()-&gt;broadcast("chat", json::Value{{"message", line}});
 
     node.stop();
     return 0;

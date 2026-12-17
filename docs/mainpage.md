@@ -41,9 +41,10 @@ int main() {
     });
 
     // typed JSON messages (via the MessageJson subsystem)
-    node.json()->on("hello", [](const PeerId& from, const librats::Json& j) {
-        std::printf("hello from %s: %s\n", from.short_hex().c_str(),
-                    j.value("text", "").c_str());
+    node.json()->on("hello", [](const PeerId& from, const degitx::json::Value& j) {
+        const std::string_view text = j.value("text", "");
+        std::printf("hello from %s: %.*s\n", from.short_hex().c_str(),
+                    static_cast<int>(text.size()), text.data());
     });
 
     if (Status started = node.start(); !started) {
@@ -70,7 +71,7 @@ int main() {
 | Surface | API | Payload |
 |---------|-----|---------|
 | Raw channel | `node.on/send/broadcast(channel, …)` | bytes |
-| Typed JSON | `node.json()->on/send(type, …)` (librats::MessageJson) | librats::Json |
+| Typed JSON | `node.json()->on/send/broadcast(type, …)` (librats::MessageJson) | `degitx::json::Value` |
 | Pub/sub topics | librats::PubSub `subscribe/publish` | bytes, GossipSub mesh |
 
 ## Subsystems

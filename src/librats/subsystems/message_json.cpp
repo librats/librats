@@ -1,108 +1,125 @@
 #include "librats/subsystems/message_json.h"
-#include "librats/node/node_context.h"
-#include "librats/core/log.h"
 
-#include <algorithm>
+#include "librats/core/log.h"
+#include "librats/node/node_context.h"
+#include "librats/peer/peer.h"
+
+#include <degitx/core/arena.hpp>
+#include <degitx/json/parse.hpp>
+#include <degitx/json/writer.hpp>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <exception>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 namespace librats {
+
+namespace json = degitx::json;
+
+namespace {
+
+// [type_len:u16][type][JSON text], built in one string so it goes out without a copy.
+std::string encode(std::string_view type, const json::Value& data) {
+    std::string out;
+    out.push_back(static_cast<char>((type.size() >> 8) & 0xFF));
+    out.push_back(static_cast<char>(type.size() & 0xFF));
+    out.append(type);
+    json::write(out, data);
+    return out;
+}
+
+} // namespace
 
 void MessageJson::attach(NodeContext& ctx) {
     network_ = &ctx.network;
     network_->on(MessageType::Typed,
-        [this](const Peer& peer, ByteView payload) { on_typed(peer.id(), payload); });
+                 [this](const Peer& peer, ByteView payload) { on_typed(peer.id(), payload); });
 }
 
 // ── Registration ────────────────────────────────────────────────────────────
 
 void MessageJson::on(const std::string& type, Handler handler) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    handlers_[type].push_back({std::move(handler), /*once=*/false});
+    const std::lock_guard lock(mutex_);
+    handlers_[type].push_back({.handler = std::move(handler), .once = false});
 }
 
 void MessageJson::once(const std::string& type, Handler handler) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    handlers_[type].push_back({std::move(handler), /*once=*/true});
+    const std::lock_guard lock(mutex_);
+    handlers_[type].push_back({.handler = std::move(handler), .once = true});
 }
 
 void MessageJson::off(const std::string& type) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    const std::lock_guard lock(mutex_);
     handlers_.erase(type);
 }
 
 // ── Sending ─────────────────────────────────────────────────────────────────
 
-Bytes MessageJson::encode(const std::string& type, const librats::Json& data) {
-    const std::string body = data.dump();
-    // Sized up front and written in place: reserve() + push_back() + insert() trips GCC 14's
-    // -Wfree-nonheap-object at -O2 (a false positive in libstdc++).
-    Bytes out(2 + type.size() + body.size());
-    out[0] = static_cast<uint8_t>((type.size() >> 8) & 0xFF);
-    out[1] = static_cast<uint8_t>(type.size() & 0xFF);
-    std::copy(type.begin(), type.end(), out.begin() + 2);
-    std::copy(body.begin(), body.end(), out.begin() + 2 + static_cast<std::ptrdiff_t>(type.size()));
-    return out;
-}
-
-void MessageJson::send(const std::string& type, const librats::Json& data, SendCallback cb) {
-    if (!network_) { if (cb) cb(false, "not attached to a network"); return; }
-
-    const Bytes payload = encode(type, data);
-    const size_t n = network_->connected_peers().size();
-    network_->broadcast(MessageType::Typed, ByteView(payload));
-    if (cb) cb(n > 0, n > 0 ? "" : "no connected peers");
-}
-
-void MessageJson::send(const PeerId& to, const std::string& type, const librats::Json& data,
-                       SendCallback cb) {
-    if (!network_) { if (cb) cb(false, "not attached to a network"); return; }
-
-    // A send() to an unknown peer is a safe no-op, so only pay for the directory
-    // lookup when the caller actually wants a delivery verdict.
-    if (cb) {
-        const auto peers = network_->connected_peers();
-        if (std::find(peers.begin(), peers.end(), to) == peers.end()) {
-            cb(false, "peer not connected");
-            return;
-        }
+bool MessageJson::send(const PeerId& to, std::string_view type, const json::Value& data) {
+    if (network_ == nullptr || type.size() > kMaxTypeSize) {
+        return false;
     }
-    network_->send(to, MessageType::Typed, ByteView(encode(type, data)));
-    if (cb) cb(true, "");
+    return network_->send(to, MessageType::Typed, ByteView(encode(type, data)));
+}
+
+bool MessageJson::broadcast(std::string_view type, const json::Value& data) {
+    if (network_ == nullptr || type.size() > kMaxTypeSize) {
+        return false;
+    }
+    return network_->broadcast(MessageType::Typed, ByteView(encode(type, data)));
 }
 
 // ── Receiving (reactor thread) ──────────────────────────────────────────────
 
 void MessageJson::on_typed(const PeerId& from, ByteView payload) {
-    const uint8_t* p = payload.data();
-    const size_t   n = payload.size();
-    if (n < 2) return;
+    if (payload.size() < 2) {
+        return;
+    }
+    const std::size_t type_size =
+        (static_cast<std::size_t>(payload.data()[0]) << 8) | payload.data()[1];
+    if (2 + type_size > payload.size()) {
+        return;
+    }
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): bytes viewed as text
+    const auto* text = reinterpret_cast<const char*>(payload.data());
+    const std::string type(text + 2, type_size);
 
-    const size_t type_len = (static_cast<size_t>(p[0]) << 8) | p[1];
-    if (2 + type_len > n) return;
-
-    std::string type(reinterpret_cast<const char*>(p + 2), type_len);
-    librats::Json data = librats::Json::parse(p + 2 + type_len, p + n, nullptr, /*allow_exceptions=*/false);
-    if (data.is_discarded()) {
-        DEGITX_LOG_WARN(kLogMessageJson, "Malformed JSON for type '{}' from {}", type,
-                        from.short_hex());
+    // A message usually fits in the stack buffer, so parsing it allocates nothing.
+    std::array<std::byte, 4096> buffer; // NOLINT(cppcoreguidelines-pro-type-member-init)
+    degitx::MonotonicArena arena(buffer);
+    const auto data = json::parse(
+        std::string_view(text + 2 + type_size, payload.size() - 2 - type_size), {}, &arena);
+    if (!data) {
+        DEGITX_LOG_WARN(kLogMessageJson, "Dropped a '{}' message from {}: {}", type,
+                        from.short_hex(), data.error().message());
         return;
     }
 
-    // Snapshot the handlers under the lock and drop the one-shot ones, then invoke
-    // outside the lock so a handler may freely (un)register without deadlocking.
+    // Snapshot the handlers under the lock and drop the one-shot ones, then call them outside
+    // the lock so a handler may (un)register without deadlocking.
     std::vector<Entry> to_call;
     {
-        std::lock_guard<std::mutex> lock(mutex_);
-        auto it = handlers_.find(type);
-        if (it == handlers_.end()) return;
+        const std::lock_guard lock(mutex_);
+        const auto it = handlers_.find(type);
+        if (it == handlers_.end()) {
+            return;
+        }
         to_call = it->second;
-        auto& vec = it->second;
-        vec.erase(std::remove_if(vec.begin(), vec.end(), [](const Entry& e) { return e.once; }), vec.end());
-        if (vec.empty()) handlers_.erase(it);
+        std::erase_if(it->second, [](const Entry& e) { return e.once; });
+        if (it->second.empty()) {
+            handlers_.erase(it);
+        }
     }
 
     for (const Entry& e : to_call) {
+        // librats throws nothing, but a handler is the application's code.
         try {
-            e.handler(from, data);
+            e.handler(from, *data);
         } catch (const std::exception& ex) {
             DEGITX_LOG_ERROR(kLogMessageJson, "Handler for '{}' threw: {}", type, ex.what());
         } catch (...) {

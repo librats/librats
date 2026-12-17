@@ -17,10 +17,10 @@ bench/
 │   ├── json_data.h      dataset generators
 │   └── json_libs.h      one adapter per JSON library, shared by bench_json and bench_mem
 ├── baseline/         frozen copies of what we are measured against
-│   ├── stable_json.*        librats::Json, previous implementation
+│   ├── stable_json.*        librats::Json, which degitx::json replaced in 1.6
 │   └── legacy_buffers.*     receive/send buffers, pre-5d64343
 ├── suites/           the benchmarks themselves — one file, one executable
-│   ├── bench_json.cpp    Json vs nlohmann vs RapidJSON vs previous Json
+│   ├── bench_json.cpp    degitx::json vs nlohmann vs RapidJSON vs librats::Json
 │   ├── bench_mem.cpp     heap a parsed DOM holds, and the allocations it took
 │   ├── bench_rx.cpp      receive path, current vs pre-5d64343
 │   ├── bench_tx.cpp      send path, current vs pre-5d64343
@@ -146,8 +146,10 @@ Tuning: `b.config().min_time = 0.5; b.config().rounds = 9;` (the flags override 
 
 ## The JSON suites
 
-`bench_json` measures `librats::Json` against `nlohmann::json`, RapidJSON, and its
-own previous implementation (`baseline/stable_json`): parse, serialize (compact and
+`bench_json` measures the JSON librats uses — degitx common's `degitx::json` since
+step 1.6, the variant named `librats` — against `nlohmann::json`, RapidJSON, and
+`librats::Json`, the library's own implementation until then (`baseline/stable_json`,
+the variant named `stable`): parse, serialize (compact and
 pretty), building a DOM in code, field access, keyed lookup, rejecting malformed
 input, a walk over every value, and a parse → dump → parse round trip. Names are
 `<operation><library>/<dataset>`, e.g. `parse<librats>/peers`. Datasets live in

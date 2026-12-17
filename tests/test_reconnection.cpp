@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <fstream>
 #include <memory>
 #include <thread>
 
@@ -70,10 +71,10 @@ TEST(PeerBookTest, RoundTripWithMetadata) {
         book.note_connected(*Address::parse("127.0.0.1:4001"), PeerId{}, /*now=*/1000);
         book.note_connected(*Address::parse("127.0.0.1:4001"), PeerId{}, /*now=*/2000);  // 2nd connect
         book.note_seen(*Address::parse("[::1]:5002"), /*now=*/1500);                      // IPv6, never connected
-        book.save();
+        ASSERT_OK(book.save());
     }
     PeerBook book(path);
-    book.load();
+    ASSERT_OK(book.load());
     EXPECT_EQ(book.size(), 2u);
 
     const auto recs = book.records();
@@ -85,6 +86,80 @@ TEST(PeerBookTest, RoundTripWithMetadata) {
     const PeerRecord* v6 = find_record(recs, "[::1]:5002");
     ASSERT_NE(v6, nullptr);              // IPv6 address survived the round-trip
     EXPECT_EQ(v6->last_connected, 0u);  // seen but never connected
+    delete_file(path.c_str());
+}
+
+namespace {
+void write_text(const std::string& path, const std::string& text) {
+    std::ofstream(path, std::ios::binary) << text;
+}
+} // namespace
+
+// A book written before 1.6 (the same fields, pretty-printed) still loads, and one from before
+// the metadata existed (ip and port only) too.
+TEST(PeerBookTest, LoadsEarlierFiles) {
+    const std::string path = "rats_test_book_old.json";
+    const std::string id(64, 'a');
+    write_text(path, "[\n  {\n    \"ip\": \"127.0.0.1\",\n    \"port\": 4001,\n    \"id\": \"" + id +
+                         "\",\n    \"first_seen\": 1000,\n    \"last_seen\": 2000,\n"
+                         "    \"last_connected\": 2000,\n    \"connect_count\": 2,\n"
+                         "    \"fail_streak\": 1\n  },\n  {\"ip\": \"10.0.0.5\", \"port\": 5002}\n]\n");
+    PeerBook book(path);
+    ASSERT_OK(book.load());
+    const auto recs = book.records();
+    ASSERT_EQ(recs.size(), 2u);
+    const PeerRecord* a = find_record(recs, "127.0.0.1:4001");
+    ASSERT_NE(a, nullptr);
+    EXPECT_EQ(a->id.to_hex(), id);
+    EXPECT_EQ(a->first_seen, 1000u);
+    EXPECT_EQ(a->last_seen, 2000u);
+    EXPECT_EQ(a->last_connected, 2000u);
+    EXPECT_EQ(a->connect_count, 2u);
+    EXPECT_EQ(a->fail_streak, 1u);
+    const PeerRecord* b = find_record(recs, "10.0.0.5:5002");
+    ASSERT_NE(b, nullptr);
+    EXPECT_TRUE(b->id.is_zero());
+    EXPECT_EQ(b->connect_count, 0u);
+    delete_file(path.c_str());
+}
+
+// Regression: a field of the wrong type threw out of load() (and out of the
+// ReconnectionService constructor). Now that record alone is skipped.
+TEST(PeerBookTest, UnusableRecordsAreSkipped) {
+    const std::string path = "rats_test_book_types.json";
+    write_text(path, R"([
+        {"ip": "127.0.0.1", "port": "4001"},
+        {"ip": "10.0.0.1", "port": 4002, "connect_count": -1},
+        {"ip": "not an ip", "port": 4003},
+        {"ip": "10.0.0.3", "port": 0},
+        5,
+        {"ip": "10.0.0.4", "port": 4004, "id": "zz", "unknown": [1]}
+    ])");
+    PeerBook book(path);
+    ASSERT_OK(book.load());
+    const auto recs = book.records();
+    ASSERT_EQ(recs.size(), 1u);
+    EXPECT_EQ(recs[0].address, *Address::parse("10.0.0.4:4004"));
+    EXPECT_TRUE(recs[0].id.is_zero()); // an id that is not hex is dropped, not the record
+    delete_file(path.c_str());
+}
+
+// A file that is not a JSON array is reported (saying where) and adds nothing; no file is fine.
+TEST(PeerBookTest, MalformedFileIsReported) {
+    const std::string path = "rats_test_book_bad.json";
+    PeerBook book(path);
+    delete_file(path.c_str());
+    EXPECT_OK(book.load());
+
+    write_text(path, "[{\"ip\": \"127.0.0.1\", \"port\": 4001}");  // truncated
+    const Status truncated = book.load();
+    EXPECT_EQ(truncated, Errc::parse_error);
+    EXPECT_NE(truncated.error().message().find(path), std::string::npos) << truncated.error().message();
+    EXPECT_NE(truncated.error().message().find("line 1"), std::string::npos) << truncated.error().message();
+
+    write_text(path, "{\"peers\": []}");
+    EXPECT_EQ(book.load(), Errc::parse_error);
+    EXPECT_EQ(book.size(), 0u);
     delete_file(path.c_str());
 }
 
@@ -365,7 +440,7 @@ TEST(ReconnectionServiceTest, PersistsDiscoveredAcrossRestart) {
 
     // The book now records the server address as a peer we connected to.
     PeerBook book(store_path);
-    book.load();
+    ASSERT_OK(book.load());
     EXPECT_GE(book.size(), 1u);
     const auto all = book.all();
     EXPECT_NE(std::find(all.begin(), all.end(), *Address::parse(server_addr)), all.end());

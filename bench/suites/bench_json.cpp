@@ -1,7 +1,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
-//  bench_json.cpp — librats::Json against the reference DOM libraries
-//  (nlohmann::json, RapidJSON) and against its own previous implementation
-//  (baseline/stable_json), over parse, serialize, DOM building, field access,
+//  bench_json.cpp — the JSON librats uses (degitx::json since step 1.6)
+//  against the reference DOM libraries (nlohmann::json, RapidJSON) and against
+//  librats::Json, which it replaced (baseline/stable_json), over parse, serialize, DOM building, field access,
 //  keyed lookup, rejecting malformed input, and one deliberately nasty
 //  document end to end.
 //
@@ -17,6 +17,7 @@
 #include "support/json_libs.h"
 
 #include <cstdio>
+#include <utility>
 #include <string>
 #include <vector>
 
@@ -32,13 +33,35 @@ struct Dataset {
     std::string src;
 };
 
+// Libraries with their own way of receiving a message (librats: a stack arena), and those
+// whose adapter can build the small message the send benchmark writes.
+template <class L>
+concept HasReceive = requires(const std::string& s) { L::receive(s); };
+template <class L>
+concept HasChat = requires(const std::string& s) { L::chat(s, 7); };
+
+// Function templates rather than `if constexpr` in the suite's lambdas: MSVC still checks the
+// discarded branch of an `if constexpr` inside a lambda nested in a generic lambda.
+template <class L>
+void run_receive(bench::Bench& b, const std::string& src) {
+    if constexpr (HasReceive<L>)
+        b.run(L::name, [&] { L::receive(src); });
+    else
+        b.run(L::name, [&] { auto j = L::parse(src); do_not_optimize(j); });
+}
+template <class L>
+void run_send(bench::Bench& b, const std::string& text) {
+    if constexpr (HasChat<L>)
+        b.run(L::name, [&] { auto s = L::chat(text, 7); do_not_optimize(s); });
+}
+
 /// Parse with every library, walk it, and check librats round-trips. If this
 /// fails the numbers below are meaningless, so it runs first and stops the suite.
 bool check_complex(const std::string& src) {
-    const librats::Json j   = librats::Json::parse(src);
-    const std::string   out = j.dump();
-    const librats::Json j2  = librats::Json::parse(out);
-    if (!(j == j2) || out != j2.dump()) {
+    const Librats::Dom j   = Librats::parse(src);
+    const std::string  out = Librats::text(j);
+    const Librats::Dom j2  = Librats::parse(out);
+    if (!(j == j2) || out != Librats::text(j2)) {
         std::fprintf(stderr, "bench_json: librats does not round-trip the complex document\n");
         return false;
     }
@@ -90,7 +113,7 @@ int main(int argc, char** argv) {
 
     if (!bench::listing() && !check_complex(dataset("complex").src)) return 1;
 
-    bench::banner("librats::Json vs reference DOM libraries and its previous version",
+    bench::banner("degitx::json (librats) vs reference DOM libraries and librats::Json (stable)",
                   "reference libraries:" + references());
     bench::Bench b;
     b.config().min_time = 0.5;
@@ -108,6 +131,20 @@ int main(int argc, char** argv) {
             b.run(L::name, [&] { auto j = L::parse(d.src); do_not_optimize(j); });
         });
     }
+
+    // ── One typed message, as MessageJson handles it ─────────────────────────
+    // Receive: parse the payload, hand it over, drop it (librats parses into a 4 KiB stack
+    // arena, as MessageJson::on_typed does). Send: build {"text": ..., "n": ...} and write it.
+    const std::string chat = R"({"text":"hello there, how are you?","n":7})";
+    for (const auto& [key, src] : {std::pair<const char*, const std::string*>{"chat", &chat},
+                                   {"config", &dataset("config").src}}) {
+        b.group(std::string("Receive a message · ") + key, std::string("receive/") + key)
+            .bytes(double(src->size()));
+        each_lib([&](auto lib) { run_receive<decltype(lib)>(b, *src); });
+    }
+    const std::string chat_text = "hello there, how are you?";
+    b.group("Send a message · build and write {text, n}", "send/chat");
+    each_lib([&](auto lib) { run_send<decltype(lib)>(b, chat_text); });
 
     // ── Serialize, compact and pretty ────────────────────────────────────────
     for (const char* key : {"peers", "integers", "longstr", "sink", "complex"}) {

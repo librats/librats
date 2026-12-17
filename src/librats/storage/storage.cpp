@@ -4,6 +4,8 @@
 #include "librats/core/log.h"
 
 #include <degitx/core/crc.hpp>
+#include <degitx/json/parse.hpp>
+#include <degitx/json/writer.hpp>
 
 #include <algorithm>
 #include <cerrno>
@@ -415,9 +417,8 @@ Status StorageManager::put(const std::string& key, const std::vector<uint8_t>& v
     return put_internal(key, StorageValueType::BINARY, value);
 }
 
-Status StorageManager::put_json(const std::string& key, const librats::Json& value) {
-    std::string json_str = value.dump();
-    return put_internal(key, StorageValueType::JSON, serialize_value(json_str));
+Status StorageManager::put_json(const std::string& key, const degitx::json::Value& value) {
+    return put_internal(key, StorageValueType::JSON, serialize_value(degitx::json::write(value)));
 }
 
 Status StorageManager::put_internal(const std::string& key, StorageValueType type,
@@ -545,7 +546,7 @@ std::optional<std::vector<uint8_t>> StorageManager::get_binary(const std::string
     return it->second.data;
 }
 
-std::optional<librats::Json> StorageManager::get_json(const std::string& key) const {
+std::optional<degitx::json::Value> StorageManager::get_json(const std::string& key) const {
     std::lock_guard<std::mutex> lock(storage_mutex_);
 
     auto it = entries_.find(key);
@@ -557,13 +558,14 @@ std::optional<librats::Json> StorageManager::get_json(const std::string& key) co
         return std::nullopt;
     }
 
-    try {
-        std::string json_str = deserialize_string(it->second.data);
-        return librats::Json::parse(json_str);
-    } catch (const std::exception& e) {
-        DEGITX_LOG_ERROR(kLogStorage, "Failed to parse JSON for key '{}': {}", key, e.what());
+    // A peer's value of type JSON is stored as it came; it is checked when read.
+    auto value = degitx::json::parse(deserialize_string(it->second.data));
+    if (!value) {
+        DEGITX_LOG_ERROR(kLogStorage, "The JSON under '{}' does not parse: {}", key,
+                         value.error().message());
         return std::nullopt;
     }
+    return *std::move(value);
 }
 
 std::optional<StorageValueType> StorageManager::get_type(const std::string& key) const {
@@ -850,10 +852,10 @@ StorageStatistics StorageManager::get_statistics() const {
     return result;
 }
 
-librats::Json StorageManager::get_statistics_json() const {
+degitx::json::Value StorageManager::get_statistics_json() const {
     StorageStatistics stats = get_statistics();
 
-    librats::Json result;
+    degitx::json::Value result;
     result["total_entries"] = stats.total_entries;
     result["deleted_entries"] = stats.deleted_entries;
     result["total_data_bytes"] = stats.total_data_bytes;

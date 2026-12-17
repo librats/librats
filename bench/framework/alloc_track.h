@@ -19,6 +19,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory_resource>
 
 namespace track {
 
@@ -38,6 +39,12 @@ void reset();
 
 /// Read them back.
 Stats snapshot();
+
+/// A std::pmr resource that allocates through this program's operator new, so it is counted.
+/// Make it the default (std::pmr::set_default_resource) in a suite that measures pmr
+/// containers: with a shared C++ runtime (MSVC /MD) the standard new_delete_resource lives in
+/// the runtime DLL and calls that DLL's operator new, which the override never sees.
+std::pmr::memory_resource* counted_resource();
 
 /// RAII: reset on entry, capture on exit into `out`.
 struct Scope {

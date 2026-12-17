@@ -139,6 +139,7 @@ private:
     /// Under mutex_: `id` is back or given up on.
     void forget_lost(const PeerId& id);
     void on_dial_failed(const Address& address);
+    void save_book();  ///< book_->save(), a failure logged
     void loop();
     std::chrono::milliseconds backoff_for(int attempts) const;
 

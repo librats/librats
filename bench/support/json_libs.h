@@ -9,8 +9,9 @@
 //          b.run(L::name, [&] { auto d = L::parse(src); bench::do_not_optimize(d); });
 //      });
 //
-//  librats::Json and its frozen previous version (baseline/stable_json) are
-//  always there; nlohmann::json and RapidJSON are optional and fetched at
+//  "librats" is what librats uses (degitx::json since step 1.6) and "stable"
+//  the librats::Json it used before (baseline/stable_json); both are always
+//  there; nlohmann::json and RapidJSON are optional and fetched at
 //  configure time. RapidJSON's allocator forwards to the global operator new, so
 //  bench_mem counts its arena like every other library's heap; for the timings
 //  that is the same malloc underneath.
@@ -18,9 +19,17 @@
 
 #include "framework/bench.h"
 #include "support/json_data.h"
-#include "librats/util/json.h"
 #include "baseline/stable_json.h"
 
+#include <degitx/core/arena.hpp>
+#include <degitx/json/json.hpp>
+
+#include <array>
+#include <cstddef>
+
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <new>
 #include <string>
@@ -50,7 +59,7 @@ struct Acc {
     std::size_t strs = 0, bools = 0, nulls = 0;
 };
 
-// ── librats::Json and the previous version share one API ────────────────────
+// ── librats::Json before 1.6 ─────────────────────────────────────────────────
 
 template <class J>
 struct RatsLike {
@@ -58,6 +67,12 @@ struct RatsLike {
 
     static Dom  parse(const std::string& s) { return J::parse(s); }
     static bool reject(const std::string& s) { return J::parse(s, nullptr, false).is_discarded(); }
+    static std::string chat(const std::string& text, int n) {
+        Dom o     = J::object();
+        o["text"] = text;
+        o["n"]    = n;
+        return o.dump();
+    }
     static void dump(const Dom& d) { std::string s = d.dump(); do_not_optimize(s); }
     static void pretty(const Dom& d) { std::string s = d.dump(2); do_not_optimize(s); }
     static std::string text(const Dom& d) { return d.dump(); }
@@ -117,8 +132,98 @@ struct RatsLike {
     }
 };
 
-struct Librats : RatsLike<librats::Json> { static constexpr const char* name = "librats"; };
 struct Stable : RatsLike<librats_stable::Json> { static constexpr const char* name = "stable"; };
+
+// ── degitx::json, what librats uses ─────────────────────────────────────────
+
+struct Librats {
+    static constexpr const char* name = "librats";
+    using Dom = degitx::json::Value;
+
+    static Dom parse(const std::string& s) {
+        auto d = degitx::json::parse(s);
+        if (!d) {  // a timing of the error path would be meaningless
+            std::fprintf(stderr, "degitx::json: %s\n", d.error().message().c_str());
+            std::abort();
+        }
+        return *std::move(d);
+    }
+    static bool reject(const std::string& s) { return !degitx::json::parse(s); }
+    // What MessageJson::on_typed does with a payload: parse into a stack arena, use, drop.
+    static void receive(const std::string& s) {
+        std::array<std::byte, 4096> buffer;
+        degitx::MonotonicArena arena(buffer);
+        auto d = degitx::json::parse(s, {}, &arena);
+        do_not_optimize(d);
+    }
+    static std::string chat(const std::string& text, int n) {
+        Dom o     = degitx::json::object();
+        o["text"] = text;
+        o["n"]    = n;
+        return degitx::json::write(o);
+    }
+    static void dump(const Dom& d) { std::string s = degitx::json::write(d); do_not_optimize(s); }
+    static void pretty(const Dom& d) {
+        std::string s = degitx::json::write(d, {.indent = 2});
+        do_not_optimize(s);
+    }
+    static std::string text(const Dom& d) { return degitx::json::write(d); }
+    static bool equal(const Dom& a, const Dom& b) { return a == b; }
+
+    static Dom build_peers(const std::vector<Peer>& peers) {
+        Dom arr = degitx::json::array();
+        for (const Peer& p : peers) {
+            Dom o          = degitx::json::object();
+            o["id"]        = p.id;
+            o["ip"]        = p.ip;
+            o["port"]      = p.port;
+            o["last_seen"] = p.last_seen;
+            o["score"]     = p.score;
+            o["seed"]      = p.seed;
+            o["agent"]     = p.agent;
+            arr.push_back(std::move(o));
+        }
+        return arr;
+    }
+    static Dom build_object(const std::vector<std::string>& keys) {
+        Dom o = degitx::json::object();
+        for (std::size_t i = 0; i < keys.size(); ++i) o[keys[i]] = static_cast<int>(i);
+        return o;
+    }
+    static long long sum_peers(Dom& d) {
+        long long acc = 0;
+        double    sc  = 0;
+        for (const Dom& e : d.elements()) {
+            acc += e["port"].as<long long>();
+            acc += e["last_seen"].as<long long>();
+            sc  += e["score"].as<double>();
+            if (e["seed"].as<bool>()) ++acc;
+        }
+        return acc + static_cast<long long>(sc);
+    }
+    static long long lookup(const Dom& o, const std::vector<std::string>& keys) {
+        long long acc = 0;
+        for (const std::string& k : keys) acc += o[k].as<long long>();
+        return acc;
+    }
+    static void walk(const Dom& j, Acc& a) {
+        using degitx::json::Kind;
+        switch (j.kind()) {
+            case Kind::object:
+                for (const auto& [key, value] : j.items()) { a.strs += key.size(); walk(value, a); }
+                break;
+            case Kind::array:
+                for (const Dom& e : j.elements()) walk(e, a);
+                break;
+            case Kind::string:  a.strs += j.as_string().size(); break;
+            case Kind::int64:   a.ints += j.as<long long>(); break;
+            case Kind::uint64:  a.ints += static_cast<long long>(j.as<std::uint64_t>()); break;
+            case Kind::float64: a.floats += j.as<double>(); break;
+            case Kind::boolean: a.bools += j.as<bool>() ? 1 : 0; break;
+            default:            a.nulls++; break;
+        }
+    }
+};
 
 // ── nlohmann::json ───────────────────────────────────────────────────────────
 
@@ -130,6 +235,12 @@ struct Nlohmann {
 
     static Dom  parse(const std::string& s) { return J::parse(s); }
     static bool reject(const std::string& s) { return J::parse(s, nullptr, false).is_discarded(); }
+    static std::string chat(const std::string& text, int n) {
+        Dom o     = J::object();
+        o["text"] = text;
+        o["n"]    = n;
+        return o.dump();
+    }
     static void dump(const Dom& d) { std::string s = d.dump(); do_not_optimize(s); }
     static void pretty(const Dom& d) { std::string s = d.dump(2); do_not_optimize(s); }
     static std::string text(const Dom& d) { return d.dump(); }

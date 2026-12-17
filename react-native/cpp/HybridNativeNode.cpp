@@ -21,8 +21,10 @@
 #include <librats/subsystems/pubsub.h>
 #include <librats/subsystems/reconnection.h>
 #include <librats/subsystems/relay.h>
-#include <librats/util/json.h>
 #include <librats/util/network_utils.h>
+
+#include <degitx/json/parse.hpp>
+#include <degitx/json/writer.hpp>
 
 #include <chrono>
 #include <limits>
@@ -202,10 +204,10 @@ rats::Address resolve(const std::string& host, double port) {
   throw std::invalid_argument("cannot resolve host \"" + host + "\"");
 }
 
-rats::Json parseJson(const std::string& text) {
-  auto value = rats::Json::parse(text, nullptr, /*allow_exceptions=*/false);
-  if (value.is_discarded()) throw std::invalid_argument("not valid JSON");
-  return value;
+degitx::json::Value parseJson(const std::string& text) {
+  auto value = degitx::json::parse(text);
+  if (!value) throw std::invalid_argument(value.error().message());
+  return *std::move(value);
 }
 
 rats::NodeConfig toNodeConfig(const NodeConfig& c) {
@@ -531,8 +533,9 @@ void HybridNativeNode::enableJson() {
 void HybridNativeNode::watchJson(
     const std::string& type,
     const std::function<void(const std::string&, const std::string&, const std::string&)>& sink) {
-  require(json_, "enableJson()").on(type, [sink, type](const rats::PeerId& from, const rats::Json& data) {
-    sink(from.to_hex(), type, data.dump());
+  require(json_, "enableJson()").on(type, [sink, type](const rats::PeerId& from,
+                                                       const degitx::json::Value& data) {
+    sink(from.to_hex(), type, degitx::json::write(data));
   });
 }
 
@@ -551,7 +554,7 @@ bool HybridNativeNode::sendJson(const std::string& peerId, const std::string& ty
 }
 
 void HybridNativeNode::broadcastJson(const std::string& type, const std::string& json) {
-  require(json_, "enableJson()").send(type, parseJson(json));
+  require(json_, "enableJson()").broadcast(type, parseJson(json));
 }
 
 // ── file transfer ───────────────────────────────────────────────────────────
