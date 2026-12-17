@@ -1,6 +1,6 @@
 #include "librats/transport/udp_connection.h"
 #include "librats/core/io_poller.h"   // PollIn / PollOut / PollErr
-#include "librats/util/logger.h"
+#include "librats/core/log.h"
 
 #include <algorithm>
 #include <cstring>
@@ -188,7 +188,8 @@ void UdpConnection::on_long(const LongPacket& p, size_t len, Clock::time_point n
             // not count against the dial's attempts.
             hs_attempts_ = 0;
             send_initial(now);
-            LOG_DEBUG("udp", "Dial to " << remote_.to_string() << " re-sent with an address-validation token");
+            DEGITX_LOG_DEBUG(kLogUdp, "Dial to {} re-sent with an address-validation token",
+                             remote_.to_string());
             return;
 
         case LongType::Close:
@@ -198,7 +199,8 @@ void UdpConnection::on_long(const LongPacket& p, size_t len, Clock::time_point n
             // gets our last message it has none to seal a goodbye with, and one
             // that stops before then — a node going — can only say so unsealed.
             if (phase_ != Phase::Handshaking && confirmed_) return;
-            LOG_DEBUG("udp", "Handshake with " << remote_.to_string() << " refused (" << p.error << ")");
+            DEGITX_LOG_DEBUG(kLogUdp, "Handshake with {} refused ({})", remote_.to_string(),
+                             p.error);
             die(CloseReason::PeerReset);
             return;
 
@@ -237,7 +239,7 @@ void UdpConnection::consume_handshake(ByteView message, Clock::time_point now) {
     const uint8_t consumed = hs_expect_;
     hs_expect_ = static_cast<uint8_t>(consumed + 2);   // our reply takes the number between
     if (oc.status == Handshaker::Outcome::Failed || out.size() > kMaxHandshakeMessage) {
-        LOG_DEBUG("udp", "Handshake with " << remote_.to_string() << " failed");
+        DEGITX_LOG_DEBUG(kLogUdp, "Handshake with {} failed", remote_.to_string());
         fail(now, CloseReason::HandshakeFailed, kCloseRefused);
         return;
     }
@@ -279,7 +281,7 @@ void UdpConnection::establish(std::unique_ptr<Session> session, const PeerId& re
     if (role_ == ConnRole::Inbound) ping_owed_ = true;
     token_owed_ = true;
     raise(PollIn | PollOut);
-    LOG_DEBUG("udp", "Connection " << local_cid_ << " to " << remote_.to_string() << " established");
+    DEGITX_LOG_DEBUG(kLogUdp, "Connection {} to {} established", local_cid_, remote_.to_string());
 
     // What arrived before the keys did, in the order it came.
     std::vector<Bytes> early;
@@ -292,8 +294,8 @@ void UdpConnection::establish(std::unique_ptr<Session> session, const PeerId& re
 void UdpConnection::handshake_timer(Clock::time_point now) {
     if (hs_deadline_ == kNever || now < hs_deadline_) return;
     if (hs_attempts_ >= hs_max_attempts_) {
-        LOG_DEBUG("udp", "Dial to " << remote_.to_string() << " unanswered after " << hs_attempts_
-                  << " attempts");
+        DEGITX_LOG_DEBUG(kLogUdp, "Dial to {} unanswered after {} attempts", remote_.to_string(),
+                         hs_attempts_);
         die(heard_ ? CloseReason::HandshakeFailed : CloseReason::ConnectFailed);
         return;
     }
@@ -354,7 +356,7 @@ void UdpConnection::on_short(uint8_t* data, size_t len, const Address& from, Clo
     const bool reset = is_reset(data, len);
     const auto not_ours = [&] {
         if (!reset) return false;
-        LOG_DEBUG("udp", "Connection " << local_cid_ << " reset by " << remote_.to_string());
+        DEGITX_LOG_DEBUG(kLogUdp, "Connection {} reset by {}", local_cid_, remote_.to_string());
         die(CloseReason::PeerReset);
         return true;
     };
@@ -483,8 +485,8 @@ bool UdpConnection::apply_frames(const uint8_t* payload, size_t len, Clock::time
             case kClose:
                 // An orderly close comes once everything the peer sent has been
                 // acknowledged, so all of it is here: deliver it, then report the end.
-                LOG_DEBUG("udp", "Connection " << local_cid_ << " closed by " << remote_.to_string()
-                          << " (" << f.value << ")");
+                DEGITX_LOG_DEBUG(kLogUdp, "Connection {} closed by {} ({})", local_cid_,
+                                 remote_.to_string(), f.value);
                 if (f.value == kCloseOrderly) die(CloseReason::PeerClosed, /*keep_inbox=*/true);
                 else                          die(CloseReason::PeerReset);
                 return true;
@@ -519,8 +521,8 @@ bool UdpConnection::on_stream(const StreamFrame& f, Clock::time_point now, bool&
     // what the peer could make us hold.
     received_highest_ += lane->recv.highest() - high_before;
     if (received_highest_ > advertised_) {
-        LOG_DEBUG("udp", "Connection " << local_cid_ << ": " << remote_.to_string()
-                  << " sent past the window it was given");
+        DEGITX_LOG_DEBUG(kLogUdp, "Connection {}: {} sent past the window it was given",
+                         local_cid_, remote_.to_string());
         return false;
     }
     if (const uint64_t moved = lane->recv.in_order() - next_before; moved > 0) {
@@ -529,13 +531,13 @@ bool UdpConnection::on_stream(const StreamFrame& f, Clock::time_point now, bool&
         // In order is consumed as far as the window goes, but held until the
         // message is whole: that is bounded here, not by the window.
         if (!lane->recv.track_messages(framer::kMaxBlockSize)) {
-            LOG_DEBUG("udp", "Connection " << local_cid_ << ": " << remote_.to_string()
-                      << " announced a message past the size limit");
+            DEGITX_LOG_DEBUG(kLogUdp, "Connection {}: {} announced a message past the size limit",
+                             local_cid_, remote_.to_string());
             return false;
         }
         if (!unfinished_ok(*lane)) {
-            LOG_DEBUG("udp", "Connection " << local_cid_ << ": " << remote_.to_string()
-                      << " left more unfinished messages than it may");
+            DEGITX_LOG_DEBUG(kLogUdp, "Connection {}: {} left more unfinished messages than it may",
+                             local_cid_, remote_.to_string());
             return false;
         }
     }
@@ -557,8 +559,8 @@ bool UdpConnection::on_live(const LiveFrame& f, Clock::time_point now, bool& ref
             refused = true;
             return true;
         case LiveReceiver::Result::Invalid:
-            LOG_DEBUG("udp", "Connection " << local_cid_ << ": " << remote_.to_string()
-                      << " sent pieces of one live message that disagree");
+            DEGITX_LOG_DEBUG(kLogUdp, "Connection {}: {} sent pieces of one live message that "
+                             "disagree", local_cid_, remote_.to_string());
             return false;
     }
     return false;
@@ -575,8 +577,8 @@ bool UdpConnection::on_live_repair(const LiveRepairFrame& f, Clock::time_point n
             refused = true;
             return true;
         case LiveReceiver::Result::Invalid:
-            LOG_DEBUG("udp", "Connection " << local_cid_ << ": " << remote_.to_string()
-                      << " sent a repair symbol that disagrees with its live message");
+            DEGITX_LOG_DEBUG(kLogUdp, "Connection {}: {} sent a repair symbol that disagrees with "
+                             "its live message", local_cid_, remote_.to_string());
             return false;
     }
     return false;
@@ -701,8 +703,8 @@ void UdpConnection::move_to(const Address& to, size_t len, Clock::time_point now
         challenge_ = Challenge{};
         return;
     }
-    LOG_DEBUG("udp", "Connection " << local_cid_ << ": peer moved from " << remote_.to_string()
-              << " to " << to.to_string());
+    DEGITX_LOG_DEBUG(kLogUdp, "Connection {}: peer moved from {} to {}", local_cid_,
+                     remote_.to_string(), to.to_string());
     if (address_validated_) previous_ = remote_;
     remote_            = to;
     address_validated_ = false;
@@ -773,7 +775,7 @@ void UdpConnection::path_proven(Clock::time_point now) {
     // The peer received there, but its packets come from elsewhere by now: the
     // next of them starts over.
     if (remote_ != proven.to) return;
-    LOG_DEBUG("udp", "Connection " << local_cid_ << ": peer proven at " << remote_.to_string());
+    DEGITX_LOG_DEBUG(kLogUdp, "Connection {}: peer proven at {}", local_cid_, remote_.to_string());
     previous_.reset();
     address_validated_ = true;
     if (proven.new_ip) restart_path(now);
@@ -790,8 +792,8 @@ void UdpConnection::path_timer(Clock::time_point now) {
     }
     // Never answered: the peer is not there, or never was. Back to where it was
     // proven, if that is what it was moved from.
-    LOG_DEBUG("udp", "Connection " << local_cid_ << ": " << challenge_.to.to_string()
-              << " never answered its challenge");
+    DEGITX_LOG_DEBUG(kLogUdp, "Connection {}: {} never answered its challenge", local_cid_,
+                     challenge_.to.to_string());
     if (remote_ == challenge_.to && previous_) {
         remote_ = *previous_;
         previous_.reset();
@@ -1733,8 +1735,8 @@ std::optional<Clock::time_point> UdpConnection::next_deadline() const noexcept {
 void UdpConnection::tick(Clock::time_point now) {
     if (dead()) return;
     if (now - last_recv_ >= config_.idle_timeout) {
-        LOG_DEBUG("udp", "Connection " << local_cid_ << " to " << remote_.to_string() << " idle for "
-                  << config_.idle_timeout.count() << " ms; closing");
+        DEGITX_LOG_DEBUG(kLogUdp, "Connection {} to {} idle for {} ms; closing", local_cid_,
+                         remote_.to_string(), config_.idle_timeout.count());
         die(CloseReason::IdleTimeout);
         flush_events();
         return;
@@ -1756,8 +1758,8 @@ void UdpConnection::tick(Clock::time_point now) {
             send_probe(now);
             break;
         case Recovery::Timeout::GiveUp:
-            LOG_DEBUG("udp", "Connection " << local_cid_ << " to " << remote_.to_string()
-                      << " stopped answering");
+            DEGITX_LOG_DEBUG(kLogUdp, "Connection {} to {} stopped answering", local_cid_,
+                             remote_.to_string());
             die(CloseReason::PeerReset);
             flush_events();
             return;

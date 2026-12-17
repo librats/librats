@@ -1,5 +1,5 @@
 #include "librats/dht/krpc.h"
-#include "librats/util/logger.h"
+#include "librats/core/log.h"
 #include <sstream>
 #include <iomanip>
 #include <cstring>
@@ -15,10 +15,6 @@
 
 // KRPC module logging macros. Tagged "dht.krpc" to sit under the DHT dot-namespace
 // alongside dht.find / dht.route / dht.rpc — the codec is used only by the DHT.
-#define LOG_KRPC_DEBUG(message) LOG_DEBUG("dht.krpc", message)
-#define LOG_KRPC_INFO(message)  LOG_INFO("dht.krpc", message)
-#define LOG_KRPC_WARN(message)  LOG_WARN("dht.krpc", message)
-#define LOG_KRPC_ERROR(message) LOG_ERROR("dht.krpc", message)
 
 namespace librats {
 
@@ -140,7 +136,8 @@ std::vector<uint8_t> KrpcProtocol::encode_message(const KrpcMessage& message) {
             root = encode_error(message);
             break;
         default:
-            LOG_KRPC_ERROR("Unknown message type: " << static_cast<int>(message.type));
+            DEGITX_LOG_ERROR(kLogDhtKrpc, "Unknown message type: {}",
+                             static_cast<int>(message.type));
             return {};
     }
     
@@ -273,12 +270,12 @@ std::unique_ptr<KrpcMessage> KrpcProtocol::decode_message(const std::vector<uint
         BencodeValue root = bencode::decode(data);
         
         if (!root.is_dict()) {
-            LOG_KRPC_ERROR("Root is not a dictionary");
+            DEGITX_LOG_ERROR(kLogDhtKrpc, "Root is not a dictionary");
             return nullptr;
         }
         
         if (!root.has_key("t") || !root.has_key("y")) {
-            LOG_KRPC_ERROR("Missing required fields 't' or 'y'");
+            DEGITX_LOG_ERROR(kLogDhtKrpc, "Missing required fields 't' or 'y'");
             return nullptr;
         }
         
@@ -292,18 +289,18 @@ std::unique_ptr<KrpcMessage> KrpcProtocol::decode_message(const std::vector<uint
         } else if (message_type == "e") {
             return decode_error(root);
         } else {
-            LOG_KRPC_ERROR("Unknown message type: " << message_type);
+            DEGITX_LOG_ERROR(kLogDhtKrpc, "Unknown message type: {}", message_type);
             return nullptr;
         }
     } catch (const std::exception& e) {
-        LOG_KRPC_DEBUG("Failed to decode KRPC message: " << e.what());
+        DEGITX_LOG_DEBUG(kLogDhtKrpc, "Failed to decode KRPC message: {}", e.what());
         return nullptr;
     }
 }
 
 std::unique_ptr<KrpcMessage> KrpcProtocol::decode_query(const BencodeValue& data) {
     if (!data.has_key("q") || !data.has_key("a")) {
-        LOG_KRPC_ERROR("Missing required query fields 'q' or 'a'");
+        DEGITX_LOG_ERROR(kLogDhtKrpc, "Missing required query fields 'q' or 'a'");
         return nullptr;
     }
     
@@ -316,7 +313,7 @@ std::unique_ptr<KrpcMessage> KrpcProtocol::decode_query(const BencodeValue& data
     
     const BencodeValue& args = data["a"];
     if (!args.is_dict() || !args.has_key("id")) {
-        LOG_KRPC_ERROR("Invalid arguments in query");
+        DEGITX_LOG_ERROR(kLogDhtKrpc, "Invalid arguments in query");
         return nullptr;
     }
     
@@ -367,7 +364,7 @@ std::unique_ptr<KrpcMessage> KrpcProtocol::decode_query(const BencodeValue& data
 
 std::unique_ptr<KrpcMessage> KrpcProtocol::decode_response(const BencodeValue& data) {
     if (!data.has_key("r")) {
-        LOG_KRPC_ERROR("Missing required response field 'r'");
+        DEGITX_LOG_ERROR(kLogDhtKrpc, "Missing required response field 'r'");
         return nullptr;
     }
     
@@ -377,7 +374,7 @@ std::unique_ptr<KrpcMessage> KrpcProtocol::decode_response(const BencodeValue& d
     
     const BencodeValue& response = data["r"];
     if (!response.is_dict() || !response.has_key("id")) {
-        LOG_KRPC_ERROR("Invalid response data");
+        DEGITX_LOG_ERROR(kLogDhtKrpc, "Invalid response data");
         return nullptr;
     }
     
@@ -425,7 +422,7 @@ std::unique_ptr<KrpcMessage> KrpcProtocol::decode_response(const BencodeValue& d
 
 std::unique_ptr<KrpcMessage> KrpcProtocol::decode_error(const BencodeValue& data) {
     if (!data.has_key("e")) {
-        LOG_KRPC_ERROR("Missing required error field 'e'");
+        DEGITX_LOG_ERROR(kLogDhtKrpc, "Missing required error field 'e'");
         return nullptr;
     }
     
@@ -435,7 +432,7 @@ std::unique_ptr<KrpcMessage> KrpcProtocol::decode_error(const BencodeValue& data
     
     const BencodeValue& error = data["e"];
     if (!error.is_list() || error.size() < 2) {
-        LOG_KRPC_ERROR("Invalid error data");
+        DEGITX_LOG_ERROR(kLogDhtKrpc, "Invalid error data");
         return nullptr;
     }
     
@@ -524,7 +521,7 @@ std::vector<Address> KrpcProtocol::parse_compact_peer_info(const std::string& co
         record_size = 18;
         addr_len = 16;
     } else if (compact_info.size() % 6 != 0) {
-        LOG_KRPC_WARN("Invalid compact peer info size: " << compact_info.size());
+        DEGITX_LOG_WARN(kLogDhtKrpc, "Invalid compact peer info size: {}", compact_info.size());
         return peers;
     }
 
@@ -548,8 +545,8 @@ std::vector<KrpcNode> KrpcProtocol::parse_compact_node_info(const std::string& c
     const size_t record_size = 20 + addr_len + 2;  // 26 (IPv4) or 38 (IPv6)
 
     if (compact_info.size() % record_size != 0) {
-        LOG_KRPC_WARN("Invalid compact node info size: " << compact_info.size()
-                      << " (expected multiple of " << record_size << ")");
+        DEGITX_LOG_WARN(kLogDhtKrpc, "Invalid compact node info size: {} (expected multiple of {})",
+                        compact_info.size(), record_size);
         return nodes;
     }
 

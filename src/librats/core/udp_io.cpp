@@ -1,5 +1,5 @@
 #include "librats/core/udp_io.h"
-#include "librats/util/logger.h"
+#include "librats/core/log.h"
 
 #include <cstring>
 
@@ -46,8 +46,6 @@
     #endif
 #endif
 
-#define LOG_UDPIO_DEBUG(message) LOG_DEBUG("socket", message)
-#define LOG_UDPIO_INFO(message)  LOG_INFO("socket", message)
 
 namespace librats {
 
@@ -127,10 +125,9 @@ UdpOffload enable_udp_offload(socket_t socket) {
 #else
     (void)socket;
 #endif
-    LOG_UDPIO_DEBUG("UDP offload on socket " << socket << ": "
-                    << (offload.max_segments > 1 ? "segmented send" : "no segmented send")
-                    << ", " << (offload.coalesced_receive ? "coalesced receive"
-                                                          : "no coalesced receive"));
+    DEGITX_LOG_DEBUG(kLogSocket, "UDP offload on socket {}: {}, {}", socket,
+                     (offload.max_segments > 1 ? "segmented send" : "no segmented send"),
+                     (offload.coalesced_receive ? "coalesced receive" : "no coalesced receive"));
     return offload;
 }
 
@@ -194,8 +191,8 @@ void UdpSendBatch::disable_segmentation(int error) {
     max_segments_ = 1;
     // Once, and loudly enough to find: it is a property of the path's device
     // (no checksum offload, an IPsec or tunnel route), and it costs CPU, not data.
-    LOG_UDPIO_INFO("Kernel refused a segmented UDP send (error " << error
-                   << "); sending one datagram per packet on this socket from now on");
+    DEGITX_LOG_INFO(kLogSocket, "Kernel refused a segmented UDP send (error {}); sending one "
+                    "datagram per packet on this socket from now on", error);
 }
 
 #ifdef RATS_HAVE_MMSG
@@ -283,8 +280,8 @@ size_t UdpSendBatch::flush(socket_t socket, AddressFamily af) {
         }
         // About this destination alone (a route that went away, a firewall), so
         // only its message is dropped, not everyone's behind it.
-        LOG_UDPIO_DEBUG("Datagram to " << runs_[units[0].run].to.to_string()
-                        << " refused (errno " << error << ")");
+        DEGITX_LOG_DEBUG(kLogSocket, "Datagram to {} refused (errno {})",
+                         runs_[units[0].run].to.to_string(), error);
         run   = units[0].run;
         first = units[0].first + units[0].count;
         if (first >= runs_[run].count) { ++run; first = 0; }
@@ -450,7 +447,7 @@ std::ptrdiff_t UdpRecvBatch::receive(socket_t socket, size_t count) {
     // truncates the batch, which is why a short result is not proof of an empty
     // queue. Either way this concerns one destination, not the socket.
     if (error != EINTR && error != ECONNREFUSED)
-        LOG_UDPIO_DEBUG("Failed to receive a datagram batch (errno " << error << ")");
+        DEGITX_LOG_DEBUG(kLogSocket, "Failed to receive a datagram batch (errno {})", error);
     return kUdpRecvError;
 #else
     size_t got = 0;

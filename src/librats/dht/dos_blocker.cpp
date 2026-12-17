@@ -1,5 +1,5 @@
 #include "librats/dht/dos_blocker.h"
-#include "librats/dht/log.h"
+#include "librats/core/log.h"
 
 namespace librats {
 namespace dht {
@@ -31,7 +31,8 @@ bool DosBlocker::allow(const IpAddress& ip, TimePoint now) {
         // Logged once at the ban transition only — the top-of-function early return keeps
         // every subsequent packet from this IP from re-logging. DEBUG (not WARN) on purpose:
         // a spoofed-source flood could otherwise turn one ban per IP into log amplification.
-        LOG_DEBUG("dht", "rate-limit ban: " << ip.to_string() << " (" << e.count << " queries in window)");
+        DEGITX_LOG_DEBUG(kLogDht, "rate-limit ban: {} ({} queries in window)", ip.to_string(),
+                         e.count);
         return false;
     }
 

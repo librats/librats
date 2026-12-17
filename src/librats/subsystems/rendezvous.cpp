@@ -6,7 +6,7 @@
 #include "librats/peer/peer.h"
 #include "librats/subsystems/hole_punch_service.h"
 #include "librats/subsystems/relay_service.h"
-#include "librats/util/logger.h"
+#include "librats/core/log.h"
 #include "librats/util/network_utils.h"
 
 #include <algorithm>
@@ -406,10 +406,10 @@ void Rendezvous::on_hello(const PeerId& server) {
     // Said again when a link to the server lost a race to another (rerouted):
     // what went on the one lost may be lost with it.
     if (again) {
-        LOG_DEBUG("rendezvous", "Server " << server.short_hex() << " said Hello again");
+        DEGITX_LOG_DEBUG(kLogRendezvous, "Server {} said Hello again", server.short_hex());
     } else {
-        LOG_INFO("rendezvous", "Server " << server.short_hex() << " is up; registering "
-                 << keys << " key(s), watching " << watched);
+        DEGITX_LOG_INFO(kLogRendezvous, "Server {} is up; registering {} key(s), watching {}",
+                        server.short_hex(), keys, watched);
     }
     register_keys(server);
     send_watch(server);
@@ -455,8 +455,8 @@ void Rendezvous::set_keys(const std::vector<std::string>& keys) {
         if (running_.load()) servers.assign(servers_.begin(), servers_.end());
     }
     if (added.empty() && removed.empty()) return;
-    LOG_DEBUG("rendezvous", "Registering " << added.size() << " new key(s), taking back "
-              << removed.size() << ", with " << servers.size() << " server(s)");
+    DEGITX_LOG_DEBUG(kLogRendezvous, "Registering {} new key(s), taking back {}, with {} server(s)",
+                     added.size(), removed.size(), servers.size());
     for (const PeerId& server : servers) {
         unregister_keys(server, removed);
         register_keys(server, added);
@@ -473,7 +473,7 @@ void Rendezvous::set_watched(const std::vector<std::string>& keys) {
             watched.push_back({hashed, key});
     }
     if (watched.size() < keys.size())
-        LOG_DEBUG("rendezvous", "Watching " << watched.size() << " of " << keys.size() << " key(s)");
+        DEGITX_LOG_DEBUG(kLogRendezvous, "Watching {} of {} key(s)", watched.size(), keys.size());
     std::vector<PeerId> servers;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -587,8 +587,8 @@ void Rendezvous::on_register(const PeerId& peer, const Key& key) {
         const Bytes told = peers_message(kOpPeers, {peer}, known);
         for (const PeerId& other : others) network_->send(other, MessageType::Rendezvous, ByteView(told));
     }
-    LOG_DEBUG("rendezvous", "Peer " << peer.short_hex() << " registered, meeting "
-              << others.size() << " other(s)");
+    DEGITX_LOG_DEBUG(kLogRendezvous, "Peer {} registered, meeting {} other(s)", peer.short_hex(),
+                     others.size());
 }
 
 void Rendezvous::on_unregister(const PeerId& peer, const Key& key) {
@@ -610,7 +610,7 @@ void Rendezvous::on_unregister(const PeerId& peer, const Key& key) {
         tell_watchers(key, tell);
     }
     send_told(tell);
-    LOG_DEBUG("rendezvous", "Peer " << peer.short_hex() << " took a key back");
+    DEGITX_LOG_DEBUG(kLogRendezvous, "Peer {} took a key back", peer.short_hex());
 }
 
 void Rendezvous::on_watch(const PeerId& peer, ByteView body) {
@@ -662,8 +662,8 @@ void Rendezvous::on_watch(const PeerId& peer, ByteView body) {
     Tell tell;
     tell[peer] = std::move(answer);
     send_told(tell);
-    LOG_DEBUG("rendezvous", "Peer " << peer.short_hex() << " watches " << tell[peer].size()
-              << " key(s)");
+    DEGITX_LOG_DEBUG(kLogRendezvous, "Peer {} watches {} key(s)", peer.short_hex(),
+                     tell[peer].size());
 }
 
 void Rendezvous::tell_watchers(const Key& key, Tell& tell) const {
@@ -774,8 +774,8 @@ void Rendezvous::on_moved(const PeerId& peer) {
     for (const PeerId& other : others) network_->send(other, MessageType::Rendezvous, ByteView(told));
     const Bytes answer = peers_message(kOpMoved, others, known);
     network_->send(peer, MessageType::Rendezvous, ByteView(answer));
-    LOG_INFO("rendezvous", "Peer " << peer.short_hex() << " moved; telling "
-              << others.size() << " other(s)");
+    DEGITX_LOG_INFO(kLogRendezvous, "Peer {} moved; telling {} other(s)", peer.short_hex(),
+                    others.size());
 }
 
 void Rendezvous::on_path(const PeerId& peer, const PathStats& path) {
@@ -790,8 +790,8 @@ void Rendezvous::on_path(const PeerId& peer, const PathStats& path) {
         spoken_at_ = now;
         servers.assign(servers_.begin(), servers_.end());
     }
-    LOG_DEBUG("rendezvous", "The link to " << peer.short_hex()
-              << " went unanswered; registering again");
+    DEGITX_LOG_DEBUG(kLogRendezvous, "The link to {} went unanswered; registering again",
+                     peer.short_hex());
     for (const PeerId& server : servers) register_keys(server);
 }
 
@@ -873,8 +873,9 @@ void Rendezvous::on_peers(const PeerId& server, ByteView body, bool moved) {
         if (peer.id == network_->local_id() || peer.endpoints.empty() ||
             (!moved && std::find(connected.begin(), connected.end(), peer.id) != connected.end()))
             continue;
-        LOG_INFO("rendezvous", "Told of " << peer.id.short_hex() << (moved ? ", moved," : "")
-                  << " at " << peer.endpoints.front().to_string() << "; dialing");
+        DEGITX_LOG_INFO(kLogRendezvous, "Told of {}{} at {}; dialing", peer.id.short_hex(),
+                        (moved ? ", moved," : ""),
+                        peer.endpoints.front().to_string());
         bool dialed = false;
         if (dial_)
             for (const Address& at : peer.endpoints)
@@ -902,8 +903,8 @@ void Rendezvous::on_servers_told(const PeerId& server, ByteView body) {
             servers.push_back(*at);
     }
     if (servers.empty()) return;
-    LOG_DEBUG("rendezvous", "Server " << server.short_hex() << " told of " << servers.size()
-              << " other server(s)");
+    DEGITX_LOG_DEBUG(kLogRendezvous, "Server {} told of {} other server(s)", server.short_hex(),
+                     servers.size());
     for (const auto& handler : servers_handlers_) handler(server, servers);
 }
 
@@ -957,8 +958,8 @@ void Rendezvous::choose_servers() {
         server_dials_.push_back(
             ServerDial{HostEndpoint(at.ip.to_string(), at.port), at, {}, config_.redial});
     }
-    LOG_INFO("rendezvous", "Chose " << chosen.size() << " of " << candidates.size()
-             << " server(s) known");
+    DEGITX_LOG_INFO(kLogRendezvous, "Chose {} of {} server(s) known", chosen.size(),
+                    candidates.size());
 }
 
 void Rendezvous::dial_servers(Clock::time_point now) {
@@ -990,10 +991,11 @@ void Rendezvous::dial_servers(Clock::time_point now) {
             server_dials_[i].resolved = resolved;
         }
         if (!resolved) {
-            LOG_WARN("rendezvous", "Cannot resolve server " << at.to_string());
+            DEGITX_LOG_WARN(kLogRendezvous, "Cannot resolve server {}", at.to_string());
             continue;
         }
-        LOG_DEBUG("rendezvous", "Dialing server " << at.to_string() << " at " << resolved->to_string());
+        DEGITX_LOG_DEBUG(kLogRendezvous, "Dialing server {} at {}", at.to_string(),
+                         resolved->to_string());
         network_->connect(*resolved);
     }
 }
@@ -1021,8 +1023,8 @@ void Rendezvous::hand_on_unreached(Clock::time_point now) {
         if (moved ? network_->answers(peer)
                   : std::find(connected.begin(), connected.end(), peer) != connected.end())
             continue;
-        LOG_INFO("rendezvous", "Peer " << peer.short_hex() << " not reached by dialing; "
-                  << (relay ? "relaying" : "punching"));
+        DEGITX_LOG_INFO(kLogRendezvous, "Peer {} not reached by dialing; {}", peer.short_hex(),
+                        (relay ? "relaying" : "punching"));
         // The dials were a punch, timed by the server: a NAT they did not get
         // through most likely maps anew for each destination, where no punch
         // will. A relay is up in a round trip, and punches on over its circuit

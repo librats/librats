@@ -1,7 +1,7 @@
 #include "librats/dht/traversal.h"
 #include "librats/dht/bep42.h"
 #include "librats/dht/krpc.h"
-#include "librats/dht/log.h"
+#include "librats/core/log.h"
 
 #include <algorithm>
 #include <atomic>
@@ -174,10 +174,10 @@ bool Traversal::add_requests(TimePoint now) {
         ++round_;
 #if DHT_TRAVERSAL_DEBUG
         const int closest = sorted_ > 0 ? shared_prefix_bits(results_.front()->id(), target_) : 0;
-        LOG_DEBUG("dht.traversal", name() << " L" << id_ << ' ' << short_hex(target_) << " round "
-                              << round_ << ": +" << sent << " sent, " << invoke_count_
-                              << " in-flight, " << alive << '/' << kBucketSize << " alive, branch="
-                              << branch_factor_ << ", closest +" << closest << "b");
+        DEGITX_LOG_DEBUG(kLogDhtTraversal, "{} L{} {} round {}: +{} sent, {} in-flight, {}/{} "
+                         "alive, branch={}, closest +{}b", name(), id_,
+                         short_hex(target_), round_, sent, invoke_count_, alive,
+                         kBucketSize, branch_factor_, closest);
 #endif
     }
 
@@ -281,9 +281,9 @@ void Traversal::finish() {
         if (o->has(Observer::kAlive)) ++alive;
         if (o->has(Observer::kQueried)) ++queried;
     }
-    LOG_DEBUG("dht.find", name() << " L" << id_ << ' ' << short_hex(target_) << " converged in "
-                          << round_ << " round(s): " << alive << " alive / " << queried
-                          << " queried, " << results_.size() << " candidate(s)");
+    DEGITX_LOG_DEBUG(kLogDhtFind, "{} L{} {} converged in {} round(s): {} alive / {} queried, {} "
+                     "candidate(s)", name(), id_, short_hex(target_), round_, alive,
+                     queried, results_.size());
 
     // We complete as soon as the top-k have answered, but queries to farther nodes may
     // still be in flight (counted in invoke_count_, not in the top-k in_flight).

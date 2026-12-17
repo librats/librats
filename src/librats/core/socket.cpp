@@ -1,6 +1,6 @@
 #include "librats/core/socket.h"
 #include "librats/util/network_utils.h"
-#include "librats/util/logger.h"
+#include "librats/core/log.h"
 #include <iostream>
 #include <cstring>
 #include <mutex>
@@ -28,10 +28,6 @@
 #endif
 
 // Socket module logging macros
-#define LOG_SOCKET_DEBUG(message) LOG_DEBUG("socket", message)
-#define LOG_SOCKET_INFO(message)  LOG_INFO("socket", message)
-#define LOG_SOCKET_WARN(message)  LOG_WARN("socket", message)
-#define LOG_SOCKET_ERROR(message) LOG_ERROR("socket", message)
 
 namespace librats {
 
@@ -39,7 +35,7 @@ namespace librats {
 
 static bool validate_port(int port) {
     if (port < 0 || port > 65535) {
-        LOG_SOCKET_ERROR("Invalid port number: " << port << " (must be 0-65535)");
+        DEGITX_LOG_ERROR(kLogSocket, "Invalid port number: {} (must be 0-65535)", port);
         return false;
     }
     return true;
@@ -114,8 +110,8 @@ void suppress_sigpipe(socket_t socket) {
     int on = 1;
     if (setsockopt(socket, SOL_SOCKET, SO_NOSIGPIPE,
                    reinterpret_cast<const char*>(&on), sizeof(on)) != 0) {
-        LOG_SOCKET_WARN("Failed to set SO_NOSIGPIPE on socket " << socket << ": "
-                        << socket_error_string(get_last_socket_error()));
+        DEGITX_LOG_WARN(kLogSocket, "Failed to set SO_NOSIGPIPE on socket {}: {}", socket,
+                        socket_error_string(get_last_socket_error()));
     }
 #else
     (void)socket;
@@ -140,11 +136,11 @@ static void extract_sender_peer(const sockaddr_storage& sender_addr, Address& pe
 // ── Static TCP client helpers (IPv4 / IPv6) ─────────────────────────────────
 
 static socket_t create_tcp_client_v4(const std::string& host, int port, int timeout_ms) {
-    LOG_SOCKET_DEBUG("Creating TCP client socket (IPv4) for " << host << ":" << port);
+    DEGITX_LOG_DEBUG(kLogSocket, "Creating TCP client socket (IPv4) for {}:{}", host, port);
 
     socket_t client_socket = socket(AF_INET, SOCK_STREAM, 0);
     if (client_socket == RATS_INVALID_SOCKET) {
-        LOG_SOCKET_ERROR("Failed to create IPv4 client socket");
+        DEGITX_LOG_ERROR(kLogSocket, "Failed to create IPv4 client socket");
         return RATS_INVALID_SOCKET;
     }
     suppress_sigpipe(client_socket);
@@ -156,18 +152,18 @@ static socket_t create_tcp_client_v4(const std::string& host, int port, int time
 
     std::string resolved_ip = network_utils::resolve_hostname(host);
     if (resolved_ip.empty()) {
-        LOG_SOCKET_ERROR("Failed to resolve hostname: " << host);
+        DEGITX_LOG_ERROR(kLogSocket, "Failed to resolve hostname: {}", host);
         close_socket(client_socket);
         return RATS_INVALID_SOCKET;
     }
 
     if (inet_pton(AF_INET, resolved_ip.c_str(), &server_addr.sin_addr) <= 0) {
-        LOG_SOCKET_ERROR("Invalid address: " << resolved_ip);
+        DEGITX_LOG_ERROR(kLogSocket, "Invalid address: {}", resolved_ip);
         close_socket(client_socket);
         return RATS_INVALID_SOCKET;
     }
 
-    LOG_SOCKET_DEBUG("Connecting to " << resolved_ip << ":" << port);
+    DEGITX_LOG_DEBUG(kLogSocket, "Connecting to {}:{}", resolved_ip, port);
     bool ok;
     if (timeout_ms > 0) {
         ok = connect_with_timeout(client_socket, reinterpret_cast<sockaddr*>(&server_addr),
@@ -178,21 +174,21 @@ static socket_t create_tcp_client_v4(const std::string& host, int port, int time
     }
 
     if (!ok) {
-        LOG_SOCKET_DEBUG("Connection to " << resolved_ip << ":" << port << " failed");
+        DEGITX_LOG_DEBUG(kLogSocket, "Connection to {}:{} failed", resolved_ip, port);
         close_socket(client_socket);
         return RATS_INVALID_SOCKET;
     }
 
-    LOG_SOCKET_DEBUG("Successfully connected to " << resolved_ip << ":" << port);
+    DEGITX_LOG_DEBUG(kLogSocket, "Successfully connected to {}:{}", resolved_ip, port);
     return client_socket;
 }
 
 static socket_t create_tcp_client_v6(const std::string& host, int port, int timeout_ms) {
-    LOG_SOCKET_DEBUG("Creating TCP client socket (IPv6) for " << host << ":" << port);
+    DEGITX_LOG_DEBUG(kLogSocket, "Creating TCP client socket (IPv6) for {}:{}", host, port);
 
     socket_t client_socket = socket(AF_INET6, SOCK_STREAM, 0);
     if (client_socket == RATS_INVALID_SOCKET) {
-        LOG_SOCKET_ERROR("Failed to create IPv6 client socket");
+        DEGITX_LOG_ERROR(kLogSocket, "Failed to create IPv6 client socket");
         return RATS_INVALID_SOCKET;
     }
     suppress_sigpipe(client_socket);
@@ -204,18 +200,18 @@ static socket_t create_tcp_client_v6(const std::string& host, int port, int time
 
     std::string resolved_ip = network_utils::resolve_hostname_v6(host);
     if (resolved_ip.empty()) {
-        LOG_SOCKET_DEBUG("Failed to resolve hostname to IPv6: " << host);
+        DEGITX_LOG_DEBUG(kLogSocket, "Failed to resolve hostname to IPv6: {}", host);
         close_socket(client_socket);
         return RATS_INVALID_SOCKET;
     }
 
     if (inet_pton(AF_INET6, resolved_ip.c_str(), &server_addr.sin6_addr) <= 0) {
-        LOG_SOCKET_ERROR("Invalid IPv6 address: " << resolved_ip);
+        DEGITX_LOG_ERROR(kLogSocket, "Invalid IPv6 address: {}", resolved_ip);
         close_socket(client_socket);
         return RATS_INVALID_SOCKET;
     }
 
-    LOG_SOCKET_DEBUG("Connecting to IPv6 " << resolved_ip << ":" << port);
+    DEGITX_LOG_DEBUG(kLogSocket, "Connecting to IPv6 {}:{}", resolved_ip, port);
     bool ok;
     if (timeout_ms > 0) {
         ok = connect_with_timeout(client_socket, reinterpret_cast<sockaddr*>(&server_addr),
@@ -226,12 +222,12 @@ static socket_t create_tcp_client_v6(const std::string& host, int port, int time
     }
 
     if (!ok) {
-        LOG_SOCKET_DEBUG("Connection to IPv6 " << resolved_ip << ":" << port << " failed");
+        DEGITX_LOG_DEBUG(kLogSocket, "Connection to IPv6 {}:{} failed", resolved_ip, port);
         close_socket(client_socket);
         return RATS_INVALID_SOCKET;
     }
 
-    LOG_SOCKET_DEBUG("Successfully connected to IPv6 " << resolved_ip << ":" << port);
+    DEGITX_LOG_DEBUG(kLogSocket, "Successfully connected to IPv6 {}:{}", resolved_ip, port);
     return client_socket;
 }
 
@@ -251,14 +247,14 @@ bool init_socket_library() {
     WSADATA wsaData;
     int result = WSAStartup(MAKEWORD(2, 2), &wsaData);
     if (result != 0) {
-        LOG_SOCKET_ERROR("WSAStartup failed: " << result);
+        DEGITX_LOG_ERROR(kLogSocket, "WSAStartup failed: {}", result);
         return false;
     }
-    LOG_SOCKET_DEBUG("Windows Socket API initialized");
+    DEGITX_LOG_DEBUG(kLogSocket, "Windows Socket API initialized");
 #endif
 
     socket_library_initialized = true;
-    LOG_SOCKET_DEBUG("Socket library initialized");
+    DEGITX_LOG_DEBUG(kLogSocket, "Socket library initialized");
     return true;
 }
 
@@ -271,37 +267,38 @@ void cleanup_socket_library() {
 
 #ifdef _WIN32
     WSACleanup();
-    LOG_SOCKET_DEBUG("Windows Socket API cleaned up");
+    DEGITX_LOG_DEBUG(kLogSocket, "Windows Socket API cleaned up");
 #endif
 
     socket_library_initialized = false;
-    LOG_SOCKET_DEBUG("Socket library cleaned up");
+    DEGITX_LOG_DEBUG(kLogSocket, "Socket library cleaned up");
 }
 
 // ── connect_with_timeout ────────────────────────────────────────────────────
 
 bool connect_with_timeout(socket_t socket, struct sockaddr* addr, socklen_t addr_len, int timeout_ms) {
     if (!set_socket_nonblocking(socket)) {
-        LOG_SOCKET_ERROR("Failed to set socket to non-blocking mode for timeout connection");
+        DEGITX_LOG_ERROR(kLogSocket, "Failed to set socket to non-blocking mode for timeout "
+                         "connection");
         return false;
     }
 
     int result = connect(socket, addr, addr_len);
     if (result == 0) {
-        LOG_SOCKET_DEBUG("Connection succeeded immediately");
+        DEGITX_LOG_DEBUG(kLogSocket, "Connection succeeded immediately");
         return true;
     }
 
 #ifdef _WIN32
     int error = WSAGetLastError();
     if (error != WSAEWOULDBLOCK) {
-        LOG_SOCKET_ERROR("Connect failed immediately with error: " << error);
+        DEGITX_LOG_ERROR(kLogSocket, "Connect failed immediately with error: {}", error);
         return false;
     }
 #else
     int error = errno;
     if (error != EINPROGRESS) {
-        LOG_SOCKET_ERROR("Connect failed immediately with error: " << strerror(error));
+        DEGITX_LOG_ERROR(kLogSocket, "Connect failed immediately with error: {}", strerror(error));
         return false;
     }
 #endif
@@ -316,7 +313,7 @@ bool connect_with_timeout(socket_t socket, struct sockaddr* addr, socklen_t addr
     timeout.tv_sec = timeout_ms / 1000;
     timeout.tv_usec = (timeout_ms % 1000) * 1000;
 
-    LOG_SOCKET_DEBUG("Waiting for connection with timeout " << timeout_ms << "ms");
+    DEGITX_LOG_DEBUG(kLogSocket, "Waiting for connection with timeout {}ms", timeout_ms);
 #ifdef _WIN32
     const int nfds = 0;  // ignored by Winsock
 #else
@@ -325,15 +322,16 @@ bool connect_with_timeout(socket_t socket, struct sockaddr* addr, socklen_t addr
     int select_result = select(nfds, nullptr, &write_fds, &error_fds, &timeout);
 
     if (select_result == 0) {
-        LOG_SOCKET_DEBUG("Connection timeout after " << timeout_ms << "ms");
+        DEGITX_LOG_DEBUG(kLogSocket, "Connection timeout after {}ms", timeout_ms);
         return false;
     } else if (select_result < 0) {
-        LOG_SOCKET_ERROR("Select error during connect: " << socket_error_string(get_last_socket_error()));
+        DEGITX_LOG_ERROR(kLogSocket, "Select error during connect: {}",
+                         socket_error_string(get_last_socket_error()));
         return false;
     }
 
     if (FD_ISSET(socket, &error_fds)) {
-        LOG_SOCKET_DEBUG("Connection failed (error detected)");
+        DEGITX_LOG_DEBUG(kLogSocket, "Connection failed (error detected)");
         return false;
     }
 
@@ -341,24 +339,26 @@ bool connect_with_timeout(socket_t socket, struct sockaddr* addr, socklen_t addr
         int sock_error;
         socklen_t len = sizeof(sock_error);
         if (getsockopt(socket, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&sock_error), &len) < 0) {
-            LOG_SOCKET_ERROR("Failed to get socket error status");
+            DEGITX_LOG_ERROR(kLogSocket, "Failed to get socket error status");
             return false;
         }
 
         if (sock_error != 0) {
-            LOG_SOCKET_ERROR("Connection failed with error: " << socket_error_string(sock_error));
+            DEGITX_LOG_ERROR(kLogSocket, "Connection failed with error: {}",
+                             socket_error_string(sock_error));
             return false;
         }
 
         if (!set_socket_blocking(socket)) {
-            LOG_SOCKET_WARN("Failed to restore socket to blocking mode after connection");
+            DEGITX_LOG_WARN(kLogSocket, "Failed to restore socket to blocking mode after "
+                            "connection");
         }
 
-        LOG_SOCKET_DEBUG("Connection succeeded within timeout");
+        DEGITX_LOG_DEBUG(kLogSocket, "Connection succeeded within timeout");
         return true;
     }
 
-    LOG_SOCKET_ERROR("Unexpected select result state");
+    DEGITX_LOG_ERROR(kLogSocket, "Unexpected select result state");
     return false;
 }
 
@@ -408,7 +408,8 @@ static socket_t tcp_connect_start_family(int family, const std::string& resolved
 #else
     if (errno == EINPROGRESS) return s;  // In progress.
 #endif
-    LOG_SOCKET_DEBUG("Non-blocking connect to " << resolved_ip << ":" << port << " failed to start");
+    DEGITX_LOG_DEBUG(kLogSocket, "Non-blocking connect to {}:{} failed to start", resolved_ip,
+                     port);
     close_socket(s);
     return RATS_INVALID_SOCKET;
 }
@@ -453,24 +454,24 @@ int tcp_connect_result(socket_t socket) {
 socket_t create_tcp_client(const std::string& host, int port, int timeout_ms) {
     if (!validate_port(port)) return RATS_INVALID_SOCKET;
 
-    LOG_SOCKET_DEBUG("Creating TCP client socket (dual stack) for " << host << ":" << port);
+    DEGITX_LOG_DEBUG(kLogSocket, "Creating TCP client socket (dual stack) for {}:{}", host, port);
 
     // Try IPv6 first
     socket_t client_socket = create_tcp_client_v6(host, port, timeout_ms);
     if (client_socket != RATS_INVALID_SOCKET) {
-        LOG_SOCKET_DEBUG("Successfully connected using IPv6");
+        DEGITX_LOG_DEBUG(kLogSocket, "Successfully connected using IPv6");
         return client_socket;
     }
 
     // Fall back to IPv4
-    LOG_SOCKET_DEBUG("IPv6 connection failed, trying IPv4");
+    DEGITX_LOG_DEBUG(kLogSocket, "IPv6 connection failed, trying IPv4");
     client_socket = create_tcp_client_v4(host, port, timeout_ms);
     if (client_socket != RATS_INVALID_SOCKET) {
-        LOG_SOCKET_DEBUG("Successfully connected using IPv4");
+        DEGITX_LOG_DEBUG(kLogSocket, "Successfully connected using IPv4");
         return client_socket;
     }
 
-    LOG_SOCKET_DEBUG("Failed to connect using both IPv6 and IPv4");
+    DEGITX_LOG_DEBUG(kLogSocket, "Failed to connect using both IPv6 and IPv4");
     return RATS_INVALID_SOCKET;
 }
 
@@ -479,15 +480,15 @@ socket_t create_tcp_server(int port, int backlog, const std::string& bind_addres
 
     const char* af_label = (af == AddressFamily::IPv4) ? "IPv4" :
                            (af == AddressFamily::IPv6) ? "IPv6" : "dual stack";
-    LOG_SOCKET_DEBUG("Creating TCP server socket (" << af_label << ") on port " << port <<
+    DEGITX_LOG_DEBUG(kLogSocket, "Creating TCP server socket ({}) on port {}{}", af_label, port,
                      (bind_address.empty() ? "" : " bound to " + bind_address));
 
     int family = (af == AddressFamily::IPv4) ? AF_INET : AF_INET6;
 
     socket_t server_socket = socket(family, SOCK_STREAM, 0);
     if (server_socket == RATS_INVALID_SOCKET) {
-        LOG_SOCKET_ERROR("Failed to create " << af_label << " server socket (error: "
-                         << socket_error_string(get_last_socket_error()) << ")");
+        DEGITX_LOG_ERROR(kLogSocket, "Failed to create {} server socket (error: {})", af_label,
+                         socket_error_string(get_last_socket_error()));
         return RATS_INVALID_SOCKET;
     }
 
@@ -501,8 +502,8 @@ socket_t create_tcp_server(int port, int backlog, const std::string& bind_addres
     int opt = 1;
     if (setsockopt(server_socket, SOL_SOCKET, SO_REUSEADDR,
                    reinterpret_cast<char*>(&opt), sizeof(opt)) == RATS_SOCKET_ERROR) {
-        LOG_SOCKET_ERROR("Failed to set " << af_label << " socket options (error: "
-                         << socket_error_string(get_last_socket_error()) << ")");
+        DEGITX_LOG_ERROR(kLogSocket, "Failed to set {} socket options (error: {})", af_label,
+                         socket_error_string(get_last_socket_error()));
         close_socket(server_socket);
         return RATS_INVALID_SOCKET;
     }
@@ -514,8 +515,9 @@ socket_t create_tcp_server(int port, int backlog, const std::string& bind_addres
         if (setsockopt(server_socket, IPPROTO_IPV6, IPV6_V6ONLY,
                        reinterpret_cast<char*>(&ipv6_only), sizeof(ipv6_only)) == RATS_SOCKET_ERROR) {
             if (af == AddressFamily::DualStack) {
-                LOG_SOCKET_WARN("Failed to disable IPv6-only mode, will be IPv6 only (error: "
-                                << socket_error_string(get_last_socket_error()) << ")");
+                DEGITX_LOG_WARN(kLogSocket, "Failed to disable IPv6-only mode, will be IPv6 only "
+                                "(error: {})",
+                                socket_error_string(get_last_socket_error()));
             }
         }
     }
@@ -531,7 +533,7 @@ socket_t create_tcp_server(int port, int backlog, const std::string& bind_addres
             server_addr.sin_addr.s_addr = INADDR_ANY;
         } else {
             if (inet_pton(AF_INET, bind_address.c_str(), &server_addr.sin_addr) != 1) {
-                LOG_SOCKET_ERROR("Invalid IPv4 bind address: " << bind_address);
+                DEGITX_LOG_ERROR(kLogSocket, "Invalid IPv4 bind address: {}", bind_address);
                 close_socket(server_socket);
                 return RATS_INVALID_SOCKET;
             }
@@ -540,8 +542,8 @@ socket_t create_tcp_server(int port, int backlog, const std::string& bind_addres
         if (bind(server_socket, reinterpret_cast<sockaddr*>(&server_addr),
                  sizeof(server_addr)) == RATS_SOCKET_ERROR) {
             const int error = get_last_socket_error();
-            LOG_SOCKET_ERROR("Failed to bind " << af_label << " server socket to port " << port
-                             << " (error: " << socket_error_string(error) << ")");
+            DEGITX_LOG_ERROR(kLogSocket, "Failed to bind {} server socket to port {} (error: {})",
+                             af_label, port, socket_error_string(error));
             return fail_socket(server_socket, error);
         }
     } else {
@@ -554,7 +556,7 @@ socket_t create_tcp_server(int port, int backlog, const std::string& bind_addres
             server_addr.sin6_addr = in6addr_any;
         } else {
             if (inet_pton(AF_INET6, bind_address.c_str(), &server_addr.sin6_addr) != 1) {
-                LOG_SOCKET_ERROR("Invalid IPv6 bind address: " << bind_address);
+                DEGITX_LOG_ERROR(kLogSocket, "Invalid IPv6 bind address: {}", bind_address);
                 close_socket(server_socket);
                 return RATS_INVALID_SOCKET;
             }
@@ -563,20 +565,21 @@ socket_t create_tcp_server(int port, int backlog, const std::string& bind_addres
         if (bind(server_socket, reinterpret_cast<sockaddr*>(&server_addr),
                  sizeof(server_addr)) == RATS_SOCKET_ERROR) {
             const int error = get_last_socket_error();
-            LOG_SOCKET_ERROR("Failed to bind " << af_label << " server socket to port " << port
-                             << " (error: " << socket_error_string(error) << ")");
+            DEGITX_LOG_ERROR(kLogSocket, "Failed to bind {} server socket to port {} (error: {})",
+                             af_label, port, socket_error_string(error));
             return fail_socket(server_socket, error);
         }
     }
 
     if (listen(server_socket, backlog) == RATS_SOCKET_ERROR) {
-        LOG_SOCKET_ERROR("Failed to listen on " << af_label << " server socket (error: "
-                         << socket_error_string(get_last_socket_error()) << ")");
+        DEGITX_LOG_ERROR(kLogSocket, "Failed to listen on {} server socket (error: {})", af_label,
+                         socket_error_string(get_last_socket_error()));
         close_socket(server_socket);
         return RATS_INVALID_SOCKET;
     }
 
-    LOG_SOCKET_DEBUG(af_label << " server listening on port " << port << " (backlog: " << backlog << ")");
+    DEGITX_LOG_DEBUG(kLogSocket, "{} server listening on port {} (backlog: {})", af_label, port,
+                     backlog);
     return server_socket;
 }
 
@@ -586,7 +589,7 @@ socket_t accept_client(socket_t server_socket) {
 
     socket_t client_socket = accept(server_socket, reinterpret_cast<sockaddr*>(&client_addr), &client_addr_len);
     if (client_socket == RATS_INVALID_SOCKET) {
-        LOG_SOCKET_ERROR("Failed to accept client connection");
+        DEGITX_LOG_ERROR(kLogSocket, "Failed to accept client connection");
         return RATS_INVALID_SOCKET;
     }
     suppress_sigpipe(client_socket);
@@ -595,14 +598,16 @@ socket_t accept_client(socket_t server_socket) {
         char client_ip[INET_ADDRSTRLEN];
         auto* addr_in = reinterpret_cast<sockaddr_in*>(&client_addr);
         inet_ntop(AF_INET, &addr_in->sin_addr, client_ip, INET_ADDRSTRLEN);
-        LOG_SOCKET_DEBUG("Client connected from " << client_ip << ":" << ntohs(addr_in->sin_port));
+        DEGITX_LOG_DEBUG(kLogSocket, "Client connected from {}:{}", client_ip,
+                         ntohs(addr_in->sin_port));
     } else if (client_addr.ss_family == AF_INET6) {
         char client_ip[INET6_ADDRSTRLEN];
         auto* addr_in6 = reinterpret_cast<sockaddr_in6*>(&client_addr);
         inet_ntop(AF_INET6, &addr_in6->sin6_addr, client_ip, INET6_ADDRSTRLEN);
-        LOG_SOCKET_DEBUG("Client connected from IPv6 [" << client_ip << "]:" << ntohs(addr_in6->sin6_port));
+        DEGITX_LOG_DEBUG(kLogSocket, "Client connected from IPv6 [{}]:{}", client_ip,
+                         ntohs(addr_in6->sin6_port));
     } else {
-        LOG_SOCKET_DEBUG("Client connected from unknown address family");
+        DEGITX_LOG_DEBUG(kLogSocket, "Client connected from unknown address family");
     }
 
     return client_socket;
@@ -613,7 +618,7 @@ std::string get_peer_address(socket_t socket) {
     socklen_t peer_addr_len = sizeof(peer_addr);
 
     if (getpeername(socket, reinterpret_cast<sockaddr*>(&peer_addr), &peer_addr_len) == RATS_SOCKET_ERROR) {
-        LOG_SOCKET_ERROR("Failed to get peer address for socket " << socket);
+        DEGITX_LOG_ERROR(kLogSocket, "Failed to get peer address for socket {}", socket);
         return "";
     }
 
@@ -633,7 +638,7 @@ std::string get_peer_address(socket_t socket) {
         peer_ip = ip_str;
         peer_port = ntohs(addr_in6->sin6_port);
     } else {
-        LOG_SOCKET_ERROR("Unknown address family for socket " << socket);
+        DEGITX_LOG_ERROR(kLogSocket, "Unknown address family for socket {}", socket);
         return "";
     }
 
@@ -693,7 +698,7 @@ std::ptrdiff_t send_vectored(socket_t socket, const ByteView* slices, size_t cou
 }
 
 int send_tcp_data(socket_t socket, const std::vector<uint8_t>& data) {
-    LOG_SOCKET_DEBUG("Sending " << data.size() << " bytes to TCP socket " << socket);
+    DEGITX_LOG_DEBUG(kLogSocket, "Sending {} bytes to TCP socket {}", data.size(), socket);
 
     size_t total_sent = 0;
     const char* buffer = reinterpret_cast<const char*>(data.data());
@@ -712,27 +717,29 @@ int send_tcp_data(socket_t socket, const std::vector<uint8_t>& data) {
 #else
             if (error == EAGAIN || error == EWOULDBLOCK) { continue; }
             if (error == EPIPE || error == ECONNRESET || error == ENOTCONN) {
-                LOG_SOCKET_DEBUG("Connection closed during send to socket " << socket
-                                 << " (error: " << strerror(error) << ")");
+                DEGITX_LOG_DEBUG(kLogSocket, "Connection closed during send to socket {} (error: "
+                                 "{})", socket, strerror(error));
                 return -1;
             }
 #endif
-            LOG_SOCKET_ERROR("Failed to send TCP data to socket " << socket
-                             << " (error: " << socket_error_string(error) << ")");
+            DEGITX_LOG_ERROR(kLogSocket, "Failed to send TCP data to socket {} (error: {})",
+                             socket, socket_error_string(error));
             return -1;
         }
 
         if (bytes_sent == 0) {
-            LOG_SOCKET_ERROR("Connection closed by peer during send on socket " << socket);
+            DEGITX_LOG_ERROR(kLogSocket, "Connection closed by peer during send on socket {}",
+                             socket);
             return -1;
         }
 
         total_sent += static_cast<size_t>(bytes_sent);
         remaining -= static_cast<size_t>(bytes_sent);
-        LOG_SOCKET_DEBUG("Sent " << bytes_sent << " bytes, " << remaining << " remaining");
+        DEGITX_LOG_DEBUG(kLogSocket, "Sent {} bytes, {} remaining", bytes_sent, remaining);
     }
 
-    LOG_SOCKET_DEBUG("Successfully sent all " << total_sent << " bytes to TCP socket " << socket);
+    DEGITX_LOG_DEBUG(kLogSocket, "Successfully sent all {} bytes to TCP socket {}", total_sent,
+                     socket);
     return static_cast<int>(total_sent);
 }
 
@@ -780,8 +787,8 @@ std::vector<uint8_t> receive_tcp_data(socket_t socket, size_t buffer_size, int t
             // the caller re-check its own deadline instead of declaring failure.
             if (error == EINTR) { report(TcpRecvStatus::Timeout); return {}; }
 #endif
-            LOG_SOCKET_ERROR("Select error while waiting for TCP data on socket " << socket
-                             << ": " << socket_error_string(error));
+            DEGITX_LOG_ERROR(kLogSocket, "Select error while waiting for TCP data on socket {}: {}",
+                             socket, socket_error_string(error));
             report(TcpRecvStatus::Error);
             return {};
         }
@@ -804,19 +811,19 @@ std::vector<uint8_t> receive_tcp_data(socket_t socket, size_t buffer_size, int t
         if (error == EAGAIN || error == EWOULDBLOCK) { report(TcpRecvStatus::Timeout); return {}; }
         if (error == EINTR) { report(TcpRecvStatus::Timeout); return {}; }
 #endif
-        LOG_SOCKET_ERROR("Failed to receive TCP data from socket " << socket
-                         << " (error: " << socket_error_string(error) << ")");
+        DEGITX_LOG_ERROR(kLogSocket, "Failed to receive TCP data from socket {} (error: {})",
+                         socket, socket_error_string(error));
         report(TcpRecvStatus::Error);
         return {};
     }
 
     if (bytes_received == 0) {
-        LOG_SOCKET_DEBUG("Connection closed by peer on socket " << socket);
+        DEGITX_LOG_DEBUG(kLogSocket, "Connection closed by peer on socket {}", socket);
         report(TcpRecvStatus::Closed);
         return {};
     }
 
-    LOG_SOCKET_DEBUG("Received " << bytes_received << " bytes from TCP socket " << socket);
+    DEGITX_LOG_DEBUG(kLogSocket, "Received {} bytes from TCP socket {}", bytes_received, socket);
     buffer.resize(static_cast<size_t>(bytes_received));
     return buffer;
 }
@@ -832,17 +839,18 @@ int send_tcp_message(socket_t socket, const std::vector<uint8_t>& message) {
                                      reinterpret_cast<const uint8_t*>(&length_prefix) + 4);
     int prefix_sent = send_tcp_data(socket, prefix_data);
     if (prefix_sent != 4) {
-        LOG_SOCKET_ERROR("Failed to send message length prefix to socket " << socket);
+        DEGITX_LOG_ERROR(kLogSocket, "Failed to send message length prefix to socket {}", socket);
         return -1;
     }
 
     int message_sent = send_tcp_data(socket, message);
     if (message_sent != static_cast<int>(message.size())) {
-        LOG_SOCKET_ERROR("Failed to send complete message to socket " << socket);
+        DEGITX_LOG_ERROR(kLogSocket, "Failed to send complete message to socket {}", socket);
         return -1;
     }
 
-    LOG_SOCKET_DEBUG("Successfully sent framed message (" << message.size() << " bytes) to socket " << socket);
+    DEGITX_LOG_DEBUG(kLogSocket, "Successfully sent framed message ({} bytes) to socket {}",
+                     message.size(), socket);
     return prefix_sent + message_sent;
 }
 
@@ -869,13 +877,14 @@ static std::vector<uint8_t> receive_exact_bytes(socket_t socket, size_t num_byte
                 continue;
             }
 #endif
-            LOG_SOCKET_ERROR("Failed to receive exact bytes from socket " << socket
-                             << " (error: " << socket_error_string(error) << ")");
+            DEGITX_LOG_ERROR(kLogSocket, "Failed to receive exact bytes from socket {} (error: {})",
+                             socket, socket_error_string(error));
             return {};
         }
 
         if (bytes_received == 0) {
-            LOG_SOCKET_DEBUG("Connection closed by peer while receiving exact bytes on socket " << socket);
+            DEGITX_LOG_DEBUG(kLogSocket, "Connection closed by peer while receiving exact bytes "
+                             "on socket {}", socket);
             return {};
         }
 
@@ -883,7 +892,8 @@ static std::vector<uint8_t> receive_exact_bytes(socket_t socket, size_t num_byte
         total_received += static_cast<size_t>(bytes_received);
     }
 
-    LOG_SOCKET_DEBUG("Successfully received " << total_received << " exact bytes from socket " << socket);
+    DEGITX_LOG_DEBUG(kLogSocket, "Successfully received {} exact bytes from socket {}",
+                     total_received, socket);
     return result;
 }
 
@@ -892,8 +902,8 @@ std::vector<uint8_t> receive_tcp_message(socket_t socket) {
     std::vector<uint8_t> length_data = receive_exact_bytes(socket, 4);
     if (length_data.size() != 4) {
         if (!length_data.empty()) {
-            LOG_SOCKET_ERROR("Failed to receive complete length prefix from socket " << socket
-                             << " (got " << length_data.size() << " bytes)");
+            DEGITX_LOG_ERROR(kLogSocket, "Failed to receive complete length prefix from socket {} "
+                             "(got {} bytes)", socket, length_data.size());
         }
         return {};
     }
@@ -903,23 +913,26 @@ std::vector<uint8_t> receive_tcp_message(socket_t socket) {
     uint32_t message_length = ntohl(length_prefix);
 
     if (message_length == 0) {
-        LOG_SOCKET_DEBUG("Received keep-alive message (length 0) from socket " << socket);
+        DEGITX_LOG_DEBUG(kLogSocket, "Received keep-alive message (length 0) from socket {}",
+                         socket);
         return {};
     }
 
     if (message_length > 100 * 1024 * 1024) { // 100MB limit
-        LOG_SOCKET_ERROR("Message length too large: " << message_length << " bytes from socket " << socket);
+        DEGITX_LOG_ERROR(kLogSocket, "Message length too large: {} bytes from socket {}",
+                         message_length, socket);
         return {};
     }
 
     std::vector<uint8_t> message = receive_exact_bytes(socket, message_length);
     if (message.size() != message_length) {
-        LOG_SOCKET_ERROR("Failed to receive complete message from socket " << socket
-                         << " (expected " << message_length << " bytes, got " << message.size() << ")");
+        DEGITX_LOG_ERROR(kLogSocket, "Failed to receive complete message from socket {} (expected "
+                         "{} bytes, got {})", socket, message_length, message.size());
         return {};
     }
 
-    LOG_SOCKET_DEBUG("Successfully received framed message (" << message_length << " bytes) from socket " << socket);
+    DEGITX_LOG_DEBUG(kLogSocket, "Successfully received framed message ({} bytes) from socket {}",
+                     message_length, socket);
     return message;
 }
 
@@ -938,15 +951,15 @@ socket_t create_udp_socket(int port, const std::string& bind_address, AddressFam
 
     const char* af_label = (af == AddressFamily::IPv4) ? "IPv4" :
                            (af == AddressFamily::IPv6) ? "IPv6" : "dual stack";
-    LOG_SOCKET_DEBUG("Creating " << af_label << " UDP socket on port " << port <<
+    DEGITX_LOG_DEBUG(kLogSocket, "Creating {} UDP socket on port {}{}", af_label, port,
                      (bind_address.empty() ? "" : " bound to " + bind_address));
 
     int family = (af == AddressFamily::IPv4) ? AF_INET : AF_INET6;
 
     socket_t udp_socket = socket(family, SOCK_DGRAM, 0);
     if (udp_socket == RATS_INVALID_SOCKET) {
-        LOG_SOCKET_ERROR("Failed to create " << af_label << " UDP socket (error: "
-                         << socket_error_string(get_last_socket_error()) << ")");
+        DEGITX_LOG_ERROR(kLogSocket, "Failed to create {} UDP socket (error: {})", af_label,
+                         socket_error_string(get_last_socket_error()));
         return RATS_INVALID_SOCKET;
     }
 
@@ -984,8 +997,8 @@ socket_t create_udp_socket(int port, const std::string& bind_address, AddressFam
         int opt = 1;
         if (setsockopt(udp_socket, SOL_SOCKET, SO_REUSEADDR,
                        reinterpret_cast<char*>(&opt), sizeof(opt)) == RATS_SOCKET_ERROR) {
-            LOG_SOCKET_ERROR("Failed to set " << af_label << " UDP socket options (error: "
-                             << socket_error_string(get_last_socket_error()) << ")");
+            DEGITX_LOG_ERROR(kLogSocket, "Failed to set {} UDP socket options (error: {})",
+                             af_label, socket_error_string(get_last_socket_error()));
             close_socket(udp_socket);
             return RATS_INVALID_SOCKET;
         }
@@ -997,9 +1010,9 @@ socket_t create_udp_socket(int port, const std::string& bind_address, AddressFam
         int opt = 1;
         if (setsockopt(udp_socket, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
                        reinterpret_cast<char*>(&opt), sizeof(opt)) == RATS_SOCKET_ERROR) {
-            LOG_SOCKET_DEBUG("SO_EXCLUSIVEADDRUSE unavailable on " << af_label
-                             << " UDP socket (error: "
-                             << socket_error_string(get_last_socket_error()) << ")");
+            DEGITX_LOG_DEBUG(kLogSocket, "SO_EXCLUSIVEADDRUSE unavailable on {} UDP socket "
+                             "(error: {})", af_label,
+                             socket_error_string(get_last_socket_error()));
         }
     }
 #endif
@@ -1010,8 +1023,9 @@ socket_t create_udp_socket(int port, const std::string& bind_address, AddressFam
         if (setsockopt(udp_socket, IPPROTO_IPV6, IPV6_V6ONLY,
                        reinterpret_cast<char*>(&ipv6_only), sizeof(ipv6_only)) == RATS_SOCKET_ERROR) {
             if (af == AddressFamily::DualStack) {
-                LOG_SOCKET_WARN("Failed to disable IPv6-only mode, will be IPv6 only (error: "
-                                << socket_error_string(get_last_socket_error()) << ")");
+                DEGITX_LOG_WARN(kLogSocket, "Failed to disable IPv6-only mode, will be IPv6 only "
+                                "(error: {})",
+                                socket_error_string(get_last_socket_error()));
             }
         }
     }
@@ -1027,7 +1041,7 @@ socket_t create_udp_socket(int port, const std::string& bind_address, AddressFam
             addr.sin_addr.s_addr = INADDR_ANY;
         } else {
             if (inet_pton(AF_INET, bind_address.c_str(), &addr.sin_addr) != 1) {
-                LOG_SOCKET_ERROR("Invalid IPv4 bind address: " << bind_address);
+                DEGITX_LOG_ERROR(kLogSocket, "Invalid IPv4 bind address: {}", bind_address);
                 close_socket(udp_socket);
                 return RATS_INVALID_SOCKET;
             }
@@ -1038,12 +1052,11 @@ socket_t create_udp_socket(int port, const std::string& bind_address, AddressFam
             // An Exclusive bind losing a contested port is the question being
             // answered, not a fault: the caller asked precisely so it could move.
             if (mode == UdpPortMode::Exclusive) {
-                LOG_SOCKET_DEBUG("Port " << port << " already held, " << af_label
-                                 << " UDP bind declined (error: "
-                                 << socket_error_string(error) << ")");
+                DEGITX_LOG_DEBUG(kLogSocket, "Port {} already held, {} UDP bind declined (error: "
+                                 "{})", port, af_label, socket_error_string(error));
             } else {
-                LOG_SOCKET_ERROR("Failed to bind " << af_label << " UDP socket to port " << port
-                                 << " (error: " << socket_error_string(error) << ")");
+                DEGITX_LOG_ERROR(kLogSocket, "Failed to bind {} UDP socket to port {} (error: {})",
+                                 af_label, port, socket_error_string(error));
             }
             return fail_socket(udp_socket, error);
         }
@@ -1057,7 +1070,7 @@ socket_t create_udp_socket(int port, const std::string& bind_address, AddressFam
             addr.sin6_addr = in6addr_any;
         } else {
             if (inet_pton(AF_INET6, bind_address.c_str(), &addr.sin6_addr) != 1) {
-                LOG_SOCKET_ERROR("Invalid IPv6 bind address: " << bind_address);
+                DEGITX_LOG_ERROR(kLogSocket, "Invalid IPv6 bind address: {}", bind_address);
                 close_socket(udp_socket);
                 return RATS_INVALID_SOCKET;
             }
@@ -1068,12 +1081,11 @@ socket_t create_udp_socket(int port, const std::string& bind_address, AddressFam
             // An Exclusive bind losing a contested port is the question being
             // answered, not a fault: the caller asked precisely so it could move.
             if (mode == UdpPortMode::Exclusive) {
-                LOG_SOCKET_DEBUG("Port " << port << " already held, " << af_label
-                                 << " UDP bind declined (error: "
-                                 << socket_error_string(error) << ")");
+                DEGITX_LOG_DEBUG(kLogSocket, "Port {} already held, {} UDP bind declined (error: "
+                                 "{})", port, af_label, socket_error_string(error));
             } else {
-                LOG_SOCKET_ERROR("Failed to bind " << af_label << " UDP socket to port " << port
-                                 << " (error: " << socket_error_string(error) << ")");
+                DEGITX_LOG_ERROR(kLogSocket, "Failed to bind {} UDP socket to port {} (error: {})",
+                                 af_label, port, socket_error_string(error));
             }
             return fail_socket(udp_socket, error);
         }
@@ -1083,12 +1095,14 @@ socket_t create_udp_socket(int port, const std::string& bind_address, AddressFam
     if (port == 0) {
         int actual_port = get_bound_port(udp_socket);
         if (actual_port > 0) {
-            LOG_SOCKET_DEBUG(af_label << " UDP socket bound to ephemeral port " << actual_port);
+            DEGITX_LOG_DEBUG(kLogSocket, "{} UDP socket bound to ephemeral port {}", af_label,
+                             actual_port);
         } else {
-            LOG_SOCKET_DEBUG(af_label << " UDP socket bound to ephemeral port (unknown)");
+            DEGITX_LOG_DEBUG(kLogSocket, "{} UDP socket bound to ephemeral port (unknown)",
+                             af_label);
         }
     } else {
-        LOG_SOCKET_DEBUG(af_label << " UDP socket bound to port " << port);
+        DEGITX_LOG_DEBUG(kLogSocket, "{} UDP socket bound to port {}", af_label, port);
     }
 
     return udp_socket;
@@ -1109,7 +1123,7 @@ static bool build_udp_dest_addr(const std::string& host, int port, AddressFamily
     } else if (af == AddressFamily::IPv6) {
         ipv6_host = network_utils::resolve_hostname_v6(host);
         if (ipv6_host.empty()) {
-            LOG_SOCKET_DEBUG("Failed to resolve hostname to IPv6: " << host);
+            DEGITX_LOG_DEBUG(kLogSocket, "Failed to resolve hostname to IPv6: {}", host);
             return false;
         }
     }
@@ -1118,7 +1132,7 @@ static bool build_udp_dest_addr(const std::string& host, int port, AddressFamily
         a6->sin6_family = AF_INET6;
         a6->sin6_port = htons(static_cast<uint16_t>(port));
         if (inet_pton(AF_INET6, ipv6_host.c_str(), &a6->sin6_addr) <= 0) {
-            LOG_SOCKET_ERROR("Invalid IPv6 address: " << ipv6_host);
+            DEGITX_LOG_ERROR(kLogSocket, "Invalid IPv6 address: {}", ipv6_host);
             return false;
         }
         addr_len = sizeof(sockaddr_in6);
@@ -1128,7 +1142,7 @@ static bool build_udp_dest_addr(const std::string& host, int port, AddressFamily
     // Resolve IPv4 / hostname
     std::string resolved_ip = network_utils::resolve_hostname(host);
     if (resolved_ip.empty()) {
-        LOG_SOCKET_ERROR("Failed to resolve hostname: " << host);
+        DEGITX_LOG_ERROR(kLogSocket, "Failed to resolve hostname: {}", host);
         return false;
     }
 
@@ -1138,7 +1152,7 @@ static bool build_udp_dest_addr(const std::string& host, int port, AddressFamily
         a4->sin_family = AF_INET;
         a4->sin_port = htons(static_cast<uint16_t>(port));
         if (inet_pton(AF_INET, resolved_ip.c_str(), &a4->sin_addr) <= 0) {
-            LOG_SOCKET_ERROR("Invalid IPv4 address: " << resolved_ip);
+            DEGITX_LOG_ERROR(kLogSocket, "Invalid IPv4 address: {}", resolved_ip);
             return false;
         }
         addr_len = sizeof(sockaddr_in);
@@ -1150,7 +1164,7 @@ static bool build_udp_dest_addr(const std::string& host, int port, AddressFamily
 
         struct in_addr ipv4_addr;
         if (inet_pton(AF_INET, resolved_ip.c_str(), &ipv4_addr) <= 0) {
-            LOG_SOCKET_ERROR("Invalid IPv4 address: " << resolved_ip);
+            DEGITX_LOG_ERROR(kLogSocket, "Invalid IPv4 address: {}", resolved_ip);
             return false;
         }
         a6->sin6_addr.s6_addr[10] = 0xff;
@@ -1163,7 +1177,7 @@ static bool build_udp_dest_addr(const std::string& host, int port, AddressFamily
 
 int send_udp_data(socket_t socket, const std::vector<uint8_t>& data,
                   const std::string& host, int port, AddressFamily af) {
-    LOG_SOCKET_DEBUG("Sending " << data.size() << " bytes to " << host << ":" << port);
+    DEGITX_LOG_DEBUG(kLogSocket, "Sending {} bytes to {}:{}", data.size(), host, port);
 
     sockaddr_storage dest_addr;
     socklen_t addr_len;
@@ -1175,12 +1189,12 @@ int send_udp_data(socket_t socket, const std::vector<uint8_t>& data,
         sendto(socket, reinterpret_cast<const char*>(data.data()), socket_io_length(data.size()), 0,
                reinterpret_cast<sockaddr*>(&dest_addr), addr_len);
     if (bytes_sent == RATS_SOCKET_ERROR) {
-        LOG_SOCKET_ERROR("Failed to send UDP data to " << host << ":" << port
-                         << " (error: " << socket_error_string(get_last_socket_error()) << ")");
+        DEGITX_LOG_ERROR(kLogSocket, "Failed to send UDP data to {}:{} (error: {})", host, port,
+                         socket_error_string(get_last_socket_error()));
         return -1;
     }
 
-    LOG_SOCKET_DEBUG("Successfully sent " << bytes_sent << " bytes to " << host << ":" << port);
+    DEGITX_LOG_DEBUG(kLogSocket, "Successfully sent {} bytes to {}:{}", bytes_sent, host, port);
     return static_cast<int>(bytes_sent);  // one datagram: at most 64 KiB
 }
 
@@ -1229,8 +1243,8 @@ int send_udp_data(socket_t socket, const std::vector<uint8_t>& data,
         sendto(socket, reinterpret_cast<const char*>(data.data()), socket_io_length(data.size()), 0,
                reinterpret_cast<sockaddr*>(&dest_addr), addr_len);
     if (bytes_sent == RATS_SOCKET_ERROR) {
-        LOG_SOCKET_ERROR("Failed to send UDP data to " << dest.to_string()
-                         << " (error: " << socket_error_string(get_last_socket_error()) << ")");
+        DEGITX_LOG_ERROR(kLogSocket, "Failed to send UDP data to {} (error: {})", dest.to_string(),
+                         socket_error_string(get_last_socket_error()));
         return -1;
     }
     return static_cast<int>(bytes_sent);  // one datagram: at most 64 KiB
@@ -1241,13 +1255,13 @@ bool set_socket_buffer_sizes(socket_t socket, int recv_bytes, int send_bytes) {
     if (recv_bytes > 0 &&
         setsockopt(socket, SOL_SOCKET, SO_RCVBUF,
                    reinterpret_cast<const char*>(&recv_bytes), sizeof(recv_bytes)) != 0) {
-        LOG_SOCKET_DEBUG("Could not set SO_RCVBUF to " << recv_bytes);
+        DEGITX_LOG_DEBUG(kLogSocket, "Could not set SO_RCVBUF to {}", recv_bytes);
         ok = false;
     }
     if (send_bytes > 0 &&
         setsockopt(socket, SOL_SOCKET, SO_SNDBUF,
                    reinterpret_cast<const char*>(&send_bytes), sizeof(send_bytes)) != 0) {
-        LOG_SOCKET_DEBUG("Could not set SO_SNDBUF to " << send_bytes);
+        DEGITX_LOG_DEBUG(kLogSocket, "Could not set SO_SNDBUF to {}", send_bytes);
         ok = false;
     }
     return ok;
@@ -1257,7 +1271,7 @@ bool set_tcp_nodelay(socket_t socket) {
     const int on = 1;
     if (setsockopt(socket, IPPROTO_TCP, TCP_NODELAY,
                    reinterpret_cast<const char*>(&on), sizeof(on)) != 0) {
-        LOG_SOCKET_DEBUG("Could not disable Nagle on socket " << socket);
+        DEGITX_LOG_DEBUG(kLogSocket, "Could not disable Nagle on socket {}", socket);
         return false;
     }
     return true;
@@ -1267,7 +1281,7 @@ bool set_tcp_notsent_lowat(socket_t socket, int bytes) {
 #ifdef TCP_NOTSENT_LOWAT
     if (setsockopt(socket, IPPROTO_TCP, TCP_NOTSENT_LOWAT,
                    reinterpret_cast<const char*>(&bytes), sizeof(bytes)) != 0) {
-        LOG_SOCKET_DEBUG("Could not set TCP_NOTSENT_LOWAT on socket " << socket);
+        DEGITX_LOG_DEBUG(kLogSocket, "Could not set TCP_NOTSENT_LOWAT on socket {}", socket);
         return false;
     }
     return true;
@@ -1298,8 +1312,8 @@ std::ptrdiff_t send_udp_to(socket_t socket, const void* data, size_t len,
     // connected socket, a route that just went away) asynchronously on a later call.
     // They say nothing about the socket itself, so they are the caller's business,
     // not a fatal condition — hence a debug log rather than an error.
-    LOG_SOCKET_DEBUG("Failed to send datagram to " << dest.to_string()
-                     << " (error: " << socket_error_string(error) << ")");
+    DEGITX_LOG_DEBUG(kLogSocket, "Failed to send datagram to {} (error: {})", dest.to_string(),
+                     socket_error_string(error));
     return -1;
 }
 
@@ -1325,7 +1339,7 @@ std::ptrdiff_t recv_udp_from(socket_t socket, void* buffer, size_t len, Address&
     if (error == EAGAIN || error == EWOULDBLOCK) return kUdpRecvWouldBlock;
     if (error == EINTR || error == ECONNREFUSED) return kUdpRecvError;
 #endif
-    LOG_SOCKET_DEBUG("Failed to receive datagram: " << socket_error_string(error));
+    DEGITX_LOG_DEBUG(kLogSocket, "Failed to receive datagram: {}", socket_error_string(error));
     return kUdpRecvError;
 }
 
@@ -1379,7 +1393,8 @@ std::vector<uint8_t> receive_udp_data(socket_t socket, size_t buffer_size, Addre
             // a perfectly healthy socket. Report "no data" and let it poll again.
             if (error == EINTR) { return {}; }
 #endif
-            LOG_SOCKET_ERROR("Select error while waiting for UDP data: " << socket_error_string(error));
+            DEGITX_LOG_ERROR(kLogSocket, "Select error while waiting for UDP data: {}",
+                             socket_error_string(error));
             if (error_out) *error_out = true;
             return {};
         }
@@ -1410,7 +1425,8 @@ std::vector<uint8_t> receive_udp_data(socket_t socket, size_t buffer_size, Addre
         // not a reason to declare the receive path broken. Same classification as
         // recv_udp_from().
         if (error == WSAECONNRESET || error == WSAENETRESET) {
-            LOG_SOCKET_DEBUG("Transient UDP receive error: " << socket_error_string(error));
+            DEGITX_LOG_DEBUG(kLogSocket, "Transient UDP receive error: {}",
+                             socket_error_string(error));
             return {};
         }
 #else
@@ -1419,23 +1435,25 @@ std::vector<uint8_t> receive_udp_data(socket_t socket, size_t buffer_size, Addre
         // destination — neither says anything about the socket itself. Same
         // classification as recv_udp_from().
         if (error == EINTR || error == ECONNREFUSED) {
-            LOG_SOCKET_DEBUG("Transient UDP receive error: " << socket_error_string(error));
+            DEGITX_LOG_DEBUG(kLogSocket, "Transient UDP receive error: {}",
+                             socket_error_string(error));
             return {};
         }
 #endif
-        LOG_SOCKET_DEBUG("Failed to receive UDP data: " << socket_error_string(error));
+        DEGITX_LOG_DEBUG(kLogSocket, "Failed to receive UDP data: {}", socket_error_string(error));
         if (error_out) *error_out = true;
         return {};
     }
 
     if (bytes_received == 0) {
-        LOG_SOCKET_DEBUG("Received empty UDP packet");
+        DEGITX_LOG_DEBUG(kLogSocket, "Received empty UDP packet");
         return {};
     }
 
     extract_sender_peer(sender_addr, sender_peer);
 
-    LOG_SOCKET_DEBUG("Received " << bytes_received << " bytes from " << sender_peer.to_string());
+    DEGITX_LOG_DEBUG(kLogSocket, "Received {} bytes from {}", bytes_received,
+                     sender_peer.to_string());
 
     buffer.resize(static_cast<size_t>(bytes_received));
     return buffer;
@@ -1445,7 +1463,7 @@ std::vector<uint8_t> receive_udp_data(socket_t socket, size_t buffer_size, Addre
 
 void close_socket(socket_t socket, bool force) {
     if (is_valid_socket(socket)) {
-        LOG_SOCKET_DEBUG("Closing socket " << socket);
+        DEGITX_LOG_DEBUG(kLogSocket, "Closing socket {}", socket);
 
         if (force) {
             struct linger lin;
@@ -1454,7 +1472,7 @@ void close_socket(socket_t socket, bool force) {
             setsockopt(socket, SOL_SOCKET, SO_LINGER,
                        reinterpret_cast<const char*>(&lin), sizeof(lin));
 
-            LOG_SOCKET_DEBUG("Performing shutdown for TCP socket " << socket);
+            DEGITX_LOG_DEBUG(kLogSocket, "Performing shutdown for TCP socket {}", socket);
 #ifdef _WIN32
             shutdown(socket, SD_BOTH);
 #else
@@ -1478,26 +1496,26 @@ bool set_socket_nonblocking(socket_t socket) {
 #ifdef _WIN32
     unsigned long mode = 1;
     if (ioctlsocket(socket, static_cast<long>(FIONBIO), &mode) != 0) {
-        LOG_SOCKET_ERROR("Failed to set socket to non-blocking mode (error: "
-                         << socket_error_string(get_last_socket_error()) << ")");
+        DEGITX_LOG_ERROR(kLogSocket, "Failed to set socket to non-blocking mode (error: {})",
+                         socket_error_string(get_last_socket_error()));
         return false;
     }
 #else
     int flags = fcntl(socket, F_GETFL, 0);
     if (flags == -1) {
-        LOG_SOCKET_ERROR("Failed to get socket flags (error: "
-                         << socket_error_string(get_last_socket_error()) << ")");
+        DEGITX_LOG_ERROR(kLogSocket, "Failed to get socket flags (error: {})",
+                         socket_error_string(get_last_socket_error()));
         return false;
     }
 
     if (fcntl(socket, F_SETFL, flags | O_NONBLOCK) == -1) {
-        LOG_SOCKET_ERROR("Failed to set socket to non-blocking mode (error: "
-                         << socket_error_string(get_last_socket_error()) << ")");
+        DEGITX_LOG_ERROR(kLogSocket, "Failed to set socket to non-blocking mode (error: {})",
+                         socket_error_string(get_last_socket_error()));
         return false;
     }
 #endif
 
-    LOG_SOCKET_DEBUG("Socket set to non-blocking mode");
+    DEGITX_LOG_DEBUG(kLogSocket, "Socket set to non-blocking mode");
     return true;
 }
 
@@ -1505,26 +1523,26 @@ bool set_socket_blocking(socket_t socket) {
 #ifdef _WIN32
     unsigned long mode = 0;
     if (ioctlsocket(socket, static_cast<long>(FIONBIO), &mode) != 0) {
-        LOG_SOCKET_ERROR("Failed to set socket to blocking mode (error: "
-                         << socket_error_string(get_last_socket_error()) << ")");
+        DEGITX_LOG_ERROR(kLogSocket, "Failed to set socket to blocking mode (error: {})",
+                         socket_error_string(get_last_socket_error()));
         return false;
     }
 #else
     int flags = fcntl(socket, F_GETFL, 0);
     if (flags == -1) {
-        LOG_SOCKET_ERROR("Failed to get socket flags (error: "
-                         << socket_error_string(get_last_socket_error()) << ")");
+        DEGITX_LOG_ERROR(kLogSocket, "Failed to get socket flags (error: {})",
+                         socket_error_string(get_last_socket_error()));
         return false;
     }
 
     if (fcntl(socket, F_SETFL, flags & ~O_NONBLOCK) == -1) {
-        LOG_SOCKET_ERROR("Failed to set socket to blocking mode (error: "
-                         << socket_error_string(get_last_socket_error()) << ")");
+        DEGITX_LOG_ERROR(kLogSocket, "Failed to set socket to blocking mode (error: {})",
+                         socket_error_string(get_last_socket_error()));
         return false;
     }
 #endif
 
-    LOG_SOCKET_DEBUG("Socket set to blocking mode");
+    DEGITX_LOG_DEBUG(kLogSocket, "Socket set to blocking mode");
     return true;
 }
 

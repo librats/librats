@@ -1,6 +1,6 @@
 #include "librats/bittorrent/utp_manager.h"
 
-#include "librats/bittorrent/log.h"
+#include "librats/core/log.h"
 
 #include <algorithm>
 #include <degitx/core/random.hpp>
@@ -52,7 +52,7 @@ bool Manager::open(std::uint16_t port, const std::string& bind_address) {
         return false;
     }
     tick_timer_ = reactor_.schedule(kTickInterval, [this] { tick(); });
-    LOG_INFO("bt.utp", "uTP listening on UDP port " << port_);
+    DEGITX_LOG_INFO(kLogBtUtp, "uTP listening on UDP port {}", port_);
     return true;
 }
 
@@ -184,8 +184,7 @@ void Manager::handle_datagram(const std::uint8_t* data, std::size_t len, const A
         raw->reset(now);
         return;
     }
-    LOG_DEBUG("bt.utp", "inbound uTP stream from " << from.to_string()
-                        << " (id " << recv_id << ')');
+    DEGITX_LOG_DEBUG(kLogBtUtp, "inbound uTP stream from {} (id {})", from.to_string(), recv_id);
     if (accept_) accept_(*raw);
 
     // The handler takes ownership by installing an observer. If it declined — the

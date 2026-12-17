@@ -1,6 +1,6 @@
 #include "librats/wire/message_router.h"
 
-#include "librats/util/logger.h"
+#include "librats/core/log.h"
 
 namespace librats {
 
@@ -19,8 +19,8 @@ void MessageRouter::on_channel(std::string_view name, Handler handler) {
     const uint16_t id = channel_id(name);
     auto existing = channel_names_.find(id);
     if (existing != channel_names_.end() && existing->second != name) {
-        LOG_WARN("router", "Channel id collision: '" << name << "' and '" << existing->second
-                                                     << "' both hash to " << id);
+        DEGITX_LOG_WARN(kLogRouter, "Channel id collision: '{}' and '{}' both hash to {}", name,
+                        existing->second, id);
     }
     channel_names_[id] = std::string(name);
     by_channel_[id] = std::move(handler);

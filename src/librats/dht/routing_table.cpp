@@ -1,6 +1,6 @@
 #include "librats/dht/routing_table.h"
 #include "librats/dht/bep42.h"
-#include "librats/dht/log.h"
+#include "librats/core/log.h"
 
 #include <algorithm>
 #include <array>
@@ -196,9 +196,9 @@ void RoutingTable::split_bucket() {
     // Structural milestone, not per-packet churn: a bucket deepens only a bounded number
     // of times as the table grows, so this stays quiet (unlike add/seen/fail, which must
     // never log). The live composition over time is the heartbeat's describe() job.
-    LOG_DEBUG("dht.route", "bucket split → " << buckets_.size() << " bucket(s): #" << last
-                           << " keeps " << bucket_at(last).live.size() << ", #" << (last + 1)
-                           << " gets " << bucket_at(last + 1).live.size() << " live");
+    DEGITX_LOG_DEBUG(kLogDhtRoute, "bucket split → {} bucket(s): #{} keeps {}, #{} gets {} live",
+                     buckets_.size(), last, bucket_at(last).live.size(), (last + 1),
+                     bucket_at(last + 1).live.size());
 }
 
 bool RoutingTable::replace_for_spread(Bucket& b, int index, int limit, const NodeEntry& e) {

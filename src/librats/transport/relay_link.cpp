@@ -1,7 +1,7 @@
 #include "librats/transport/relay_link.h"
 
 #include "librats/core/io_poller.h"   // PollIn / PollOut / PollErr
-#include "librats/util/logger.h"
+#include "librats/core/log.h"
 
 #include <algorithm>
 #include <cstring>
@@ -49,9 +49,9 @@ uint32_t Circuit::on_data(ByteView bytes) {
     // merely impolite — it is doing the thing the window exists to prevent. Fail
     // the circuit rather than accept the bytes.
     if (bytes.size() > recv_window_ - recv_in_flight_) {
-        LOG_WARN("relay", "Circuit " << id_ << " overran its receive window ("
-                 << bytes.size() << " B with " << (recv_window_ - recv_in_flight_)
-                 << " B granted); failing it");
+        DEGITX_LOG_WARN(kLogRelay, "Circuit {} overran its receive window ({} B with {} B "
+                        "granted); failing it", id_, bytes.size(),
+                        (recv_window_ - recv_in_flight_));
         return on_closed(CloseReason::ProtocolError, /*orderly=*/false);
     }
     recv_in_flight_ += static_cast<uint32_t>(bytes.size());

@@ -1,156 +1,143 @@
+// The C ABI's logging: the level, the file and the callback (rats.h, "Logging"). The logger
+// itself is degitx common's and tested there; these tests cover what librats adds to it.
+// Each test case runs as its own process (gtest_discover_tests), so the process-wide logger
+// starts clean in every one.
+
+#include "librats/bindings/rats.h"
+#include "librats/core/log.h"
+
 #include <gtest/gtest.h>
 
-#include "librats/util/logger.h"
-#include "test_paths.h"
-
-#include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <system_error>
+#include <vector>
 
-using namespace librats;
+#include "test_paths.h"
 
 namespace {
 
-std::string read_file(const std::string& path) {
-    std::ifstream f(path, std::ios::binary);
-    std::ostringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
+struct Captured {
+    rats_log_level_t level = RATS_LOG_DEBUG;
+    std::string category;
+    std::string message;
+};
+
+void capture(void* user, rats_log_level_t level, const char* category, const char* message) {
+    static_cast<std::vector<Captured>*>(user)->push_back({level, category, message});
 }
 
-bool contains(const std::string& haystack, const std::string& needle) {
-    return haystack.find(needle) != std::string::npos;
+std::string read_file(const std::filesystem::path& path) {
+    const std::ifstream file(path, std::ios::binary);
+    std::ostringstream text;
+    text << file.rdbuf();
+    return text.str();
 }
 
-// The Logger is a process-global singleton, so every test snapshots nothing and
-// instead resets it to documented defaults in TearDown, and routes output to a
-// private file (console off) so assertions are deterministic and quiet.
 class LoggingTest : public ::testing::Test {
 protected:
-    Logger& log = Logger::getInstance();
-    // Named after the running case: SetUp/TearDown delete this file and its
-    // rotations, and ctest runs the cases as concurrent processes sharing one
-    // working directory, so a fixed name would have them deleting each other's log.
-    const std::string path = librats_test::scratch_name("test_logging_out") + ".log";
-
-    void SetUp() override {
-        remove_logs();
-        log.set_console_logging_enabled(false);
-        log.set_timestamps_enabled(true);
-        log.set_log_rotation_size(10 * 1024 * 1024);
-        log.set_log_retention_count(5);
-        log.set_rotate_on_startup(false);
-        log.set_log_level(LogLevel::DEBUG);
-    }
+    void SetUp() override { rats_set_log_callback(&capture, &records_); }
 
     void TearDown() override {
-        log.set_file_logging_enabled(false);  // close the handle before deleting
-        log.set_log_file_path("");
-        log.set_log_level(LogLevel::INFO);
-        log.set_console_logging_enabled(true);
-        log.set_rotate_on_startup(false);
-        log.set_log_rotation_size(10 * 1024 * 1024);
-        log.set_log_retention_count(5);
-        remove_logs();
+        rats_set_log_file(nullptr);
+        rats_set_log_callback(nullptr, nullptr);
+        rats_set_log_level(RATS_LOG_INFO);
     }
 
-    void remove_logs() {
-        std::remove(path.c_str());
-        for (int i = 1; i <= 6; ++i) std::remove((path + "." + std::to_string(i)).c_str());
-    }
-
-    void enable_file() {
-        log.set_log_file_path(path);
-        log.set_file_logging_enabled(true);
-    }
+    std::vector<Captured> records_;
 };
 
 } // namespace
 
-// The minimum level actually filters: messages below it never reach the sink.
-TEST_F(LoggingTest, LevelFilteringDropsLowerLevels) {
-    log.set_log_level(LogLevel::WARN);
-    enable_file();
+TEST_F(LoggingTest, CallbackGetsLevelCategoryAndMessage) {
+    DEGITX_LOG_WARN(librats::kLogNode, "listening on port {}", 9000);
 
-    LOG_DEBUG("filt", "debug-line");
-    LOG_INFO("filt", "info-line");
-    LOG_WARN("filt", "warn-line");
-    LOG_ERROR("filt", "error-line");
-    log.set_file_logging_enabled(false);  // flush + close
-
-    const std::string out = read_file(path);
-    EXPECT_FALSE(contains(out, "debug-line")) << "DEBUG leaked past WARN threshold";
-    EXPECT_FALSE(contains(out, "info-line"))  << "INFO leaked past WARN threshold";
-    EXPECT_TRUE(contains(out, "warn-line"));
-    EXPECT_TRUE(contains(out, "error-line"));
+    ASSERT_EQ(records_.size(), 1U);
+    EXPECT_EQ(records_[0].level, RATS_LOG_WARN);
+    EXPECT_EQ(records_[0].category, "rats.node");
+    EXPECT_EQ(records_[0].message, "listening on port 9000");
 }
 
-// The file path round-trips through the getter and output is actually written.
-TEST_F(LoggingTest, FilePathSetGetAndWrites) {
-    log.set_log_file_path(path);
-    EXPECT_EQ(log.get_log_file_path(), path);
-    log.set_file_logging_enabled(true);
-    EXPECT_TRUE(log.is_file_logging_enabled());
+TEST_F(LoggingTest, LevelFiltersEveryCategory) {
+    rats_set_log_level(RATS_LOG_WARN);
+    DEGITX_LOG_INFO(librats::kLogNode, "info");
+    DEGITX_LOG_DEBUG(librats::kLogDhtFind, "debug");
+    DEGITX_LOG_ERROR(librats::kLogUdp, "error");
 
-    LOG_INFO("netmon", "started up");
-    log.set_file_logging_enabled(false);
+    ASSERT_EQ(records_.size(), 1U);
+    EXPECT_EQ(records_[0].level, RATS_LOG_ERROR);
+    EXPECT_EQ(records_[0].category, "rats.udp");
 
-    const std::string out = read_file(path);
-    EXPECT_TRUE(contains(out, "netmon"));      // module tag present
-    EXPECT_TRUE(contains(out, "started up"));  // message present
+    rats_set_log_level(RATS_LOG_DEBUG);
+    DEGITX_LOG_DEBUG(librats::kLogDhtFind, "now shown");
+    ASSERT_EQ(records_.size(), 2U);
+    EXPECT_EQ(records_[1].level, RATS_LOG_DEBUG);
+    EXPECT_EQ(records_[1].category, "rats.dht.find");
 }
 
-// File lines carry a timestamp + level + module tag, and never ANSI colour codes.
-TEST_F(LoggingTest, FileLineFormat) {
-    enable_file();
-    LOG_WARN("fmt", "shape-check");
-    log.set_file_logging_enabled(false);
-
-    const std::string out = read_file(path);
-    ASSERT_FALSE(out.empty());
-    EXPECT_TRUE(contains(out, "[WARN ]"));        // padded level tag
-    EXPECT_TRUE(contains(out, "[fmt]"));          // module tag
-    EXPECT_TRUE(contains(out, "shape-check"));
-    EXPECT_TRUE(contains(out, "[20"));            // a 20xx timestamp (file lines always stamp)
-    EXPECT_EQ(out.find('\033'), std::string::npos) << "ANSI colour codes must not reach the file";
+TEST_F(LoggingTest, OutOfRangeLevelIsIgnored) {
+    rats_set_log_level(RATS_LOG_ERROR);
+    rats_set_log_level(static_cast<rats_log_level_t>(7));
+    DEGITX_LOG_WARN(librats::kLogNode, "still filtered");
+    EXPECT_TRUE(records_.empty());
 }
 
-// Crossing the rotation size threshold rolls the active file over to ".1".
-TEST_F(LoggingTest, SizeBasedRotation) {
-    log.set_log_rotation_size(1024);   // tiny, so a handful of lines trips it
-    log.set_log_retention_count(3);
-    enable_file();
+// Messages quote what peers send, so the callback never sees a raw control character.
+TEST_F(LoggingTest, MessagesAreEscapedToOneLine) {
+    DEGITX_LOG_WARN(librats::kLogNode, "name {}", std::string("a\nb\x1b[31m\xff"));
 
-    const std::string filler(200, 'x');
-    for (int i = 0; i < 40; ++i) LOG_ERROR("rot", filler << " " << i);
-    log.set_file_logging_enabled(false);
-
-    EXPECT_TRUE(std::ifstream(path + ".1").good()) << "no rotated .1 file was produced";
+    ASSERT_EQ(records_.size(), 1U);
+    EXPECT_EQ(records_[0].message, "name a\\nb\\x1b[31m\xEF\xBF\xBD");
 }
 
-// rotate_on_startup is off by default and reflects its setter.
-TEST_F(LoggingTest, RotateOnStartupToggle) {
-    EXPECT_FALSE(log.is_rotate_on_startup_enabled());
-    log.set_rotate_on_startup(true);
-    EXPECT_TRUE(log.is_rotate_on_startup_enabled());
-    log.set_rotate_on_startup(false);
-    EXPECT_FALSE(log.is_rotate_on_startup_enabled());
+TEST_F(LoggingTest, ClearedCallbackIsNotCalled) {
+    rats_set_log_callback(nullptr, nullptr);
+    DEGITX_LOG_ERROR(librats::kLogNode, "to the console");
+    EXPECT_TRUE(records_.empty());
 }
 
-// With rotate_on_startup enabled, opening over a non-empty existing log preserves
-// the old content as ".1" before the fresh session begins.
-TEST_F(LoggingTest, RotateOnStartupRotatesExistingLog) {
-    // Seed a non-empty log file at the path.
-    { std::ofstream seed(path, std::ios::binary); seed << "previous session line\n"; }
-    ASSERT_TRUE(std::ifstream(path).good());
+TEST_F(LoggingTest, ReplacedCallbackIsNotCalled) {
+    std::vector<Captured> second;
+    rats_set_log_callback(&capture, &second);
+    DEGITX_LOG_WARN(librats::kLogNode, "second");
 
-    log.set_rotate_on_startup(true);
-    enable_file();  // opening triggers the startup rotation
-    LOG_INFO("startup", "fresh session");
-    log.set_file_logging_enabled(false);
+    EXPECT_TRUE(records_.empty());
+    ASSERT_EQ(second.size(), 1U);
+    rats_set_log_callback(&capture, &records_); // before `second` goes away
+}
 
-    EXPECT_TRUE(std::ifstream(path + ".1").good()) << "existing log was not rotated to .1";
-    EXPECT_TRUE(contains(read_file(path + ".1"), "previous session line"));
-    EXPECT_TRUE(contains(read_file(path), "fresh session"));  // new file holds the new line
+TEST_F(LoggingTest, FileGetsLinesAndItsDirectoryIsCreated) {
+    const std::filesystem::path dir = librats_test::scratch_name("log_dir");
+    std::error_code ignored;
+    std::filesystem::remove_all(dir, ignored);
+    const std::filesystem::path path = dir / "nested" / "rats.log";
+
+    rats_set_log_file(path.string().c_str());
+    DEGITX_LOG_WARN(librats::kLogRelay, "to the file");
+    rats_set_log_file(nullptr); // closes it
+    DEGITX_LOG_WARN(librats::kLogRelay, "not to the file");
+
+    const std::string text = read_file(path);
+    EXPECT_NE(text.find("WARN"), std::string::npos) << text;
+    EXPECT_NE(text.find("rats.relay: to the file\n"), std::string::npos) << text;
+    EXPECT_EQ(text.find("not to the file"), std::string::npos) << text;
+    // The file comes in addition to the callback.
+    EXPECT_EQ(records_.size(), 2U);
+    std::filesystem::remove_all(dir, ignored);
+}
+
+TEST_F(LoggingTest, FileThatCannotBeOpenedIsReported) {
+    const std::filesystem::path dir = librats_test::scratch_name("log_dir");
+    std::filesystem::create_directories(dir);
+
+    rats_set_log_file(dir.string().c_str()); // a directory, not a file
+
+    ASSERT_EQ(records_.size(), 1U);
+    EXPECT_EQ(records_[0].level, RATS_LOG_WARN);
+    EXPECT_EQ(records_[0].category, "rats.capi");
+    EXPECT_NE(records_[0].message.find("Not logging to"), std::string::npos) << records_[0].message;
+    std::error_code ignored;
+    std::filesystem::remove_all(dir, ignored);
 }

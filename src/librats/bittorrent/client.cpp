@@ -1,5 +1,5 @@
 #include "librats/bittorrent/client.h"
-#include "librats/bittorrent/log.h"
+#include "librats/core/log.h"
 
 #include <algorithm>
 #include <chrono>
@@ -122,14 +122,14 @@ void Client::open_listener() {
     // there is nothing left for a mux to do, so we do not open one.
     if (want_utp && !utp_.is_open() && config_.enable_outgoing_utp) {
         if (!utp_.open(0)) {
-            LOG_WARN("bt.client", "no UDP port available — running without uTP");
+            DEGITX_LOG_WARN(kLogBtClient, "no UDP port available — running without uTP");
         } else if (actual_port_ != 0) {
-            LOG_WARN("bt.client", "UDP port " << actual_port_ << " is held by another socket — "
-                                  "uTP on port " << utp_.port() << " instead: dialling out works, "
-                                  "inbound uTP does not");
+            DEGITX_LOG_WARN(kLogBtClient, "UDP port {} is held by another socket — uTP on port {} "
+                            "instead: dialling out works, inbound uTP does not",
+                            actual_port_, utp_.port());
         } else {
             // No listener at all, so there is no advertised number to have missed.
-            LOG_WARN("bt.client", "uTP on port " << utp_.port() << ", outgoing only");
+            DEGITX_LOG_WARN(kLogBtClient, "uTP on port {}, outgoing only", utp_.port());
         }
     }
 
@@ -145,17 +145,15 @@ void Client::open_listener() {
     if (!is_valid_socket(listener_)) {
         // Outgoing uTP may well be up, so this is not the end of the session — but
         // nobody can reach us, which is worth an error either way.
-        LOG_ERROR("bt.client", "failed to bind listen port " << config_.listen_port
-                               << " — inbound peers disabled");
+        DEGITX_LOG_ERROR(kLogBtClient, "failed to bind listen port {} — inbound peers disabled",
+                         config_.listen_port);
         return;
     }
     set_socket_nonblocking(listener_);
     reactor_.add(listener_, PollIn, [this](std::uint32_t) { on_accept(); });
 
-    LOG_INFO("bt.client", "listening on port " << actual_port_
-                          << (utp_inbound              ? " (TCP + uTP)"
-                              : utp_.is_open()         ? " (TCP, uTP outgoing only)"
-                                                       : " (TCP)"));
+    DEGITX_LOG_INFO(kLogBtClient, "listening on port {}{}", actual_port_,
+                    (utp_inbound ? " (TCP + uTP)" : utp_.is_open() ? " (TCP, uTP outgoing only)" : " (TCP)"));
 }
 
 void Client::on_accept() {
@@ -168,7 +166,8 @@ void Client::on_accept() {
         // Cap total connections so an inbound flood can't exhaust memory / fds (H3).
         // Keep draining the accept queue, but immediately drop anything over the cap.
         if (connections_.size() >= kMaxConnections) {
-            LOG_DEBUG("bt.client", "connection cap " << kMaxConnections << " reached, dropping inbound");
+            DEGITX_LOG_DEBUG(kLogBtClient, "connection cap {} reached, dropping inbound",
+                             kMaxConnections);
             close_socket(s);
             continue;
         }
@@ -205,7 +204,7 @@ void Client::adopt_inbound(std::unique_ptr<PeerLink> link, std::string ip, std::
         [this](const std::uint8_t* obfuscated, const std::uint8_t* req3, InfoHash& out) {
             return resolve_mse_skey(obfuscated, req3, out);
         };
-    LOG_DEBUG("bt.client", "inbound connection from " << ip << ':' << port);
+    DEGITX_LOG_DEBUG(kLogBtClient, "inbound connection from {}:{}", ip, port);
     auto pc = std::make_unique<PeerConnection>(reactor_, std::move(link), peer_id_,
                                                std::move(resolver), std::move(ip), port,
                                                config_.in_enc_policy, std::move(skey));
@@ -219,8 +218,8 @@ void Client::on_utp_accept(utp::Stream& stream) {
     // stream we refuse here is simply left without an observer, which is exactly
     // what tells the manager to reap it on its next pass.
     if (connections_.size() >= kMaxConnections) {
-        LOG_DEBUG("bt.client", "connection cap " << kMaxConnections
-                               << " reached, dropping inbound uTP");
+        DEGITX_LOG_DEBUG(kLogBtClient, "connection cap {} reached, dropping inbound uTP",
+                         kMaxConnections);
         return;
     }
     const Address& from = stream.remote();
@@ -292,7 +291,7 @@ bool Client::connect_peer_utp(Torrent& torrent, const PeerList::Endpoint& peer, 
                                                /*outgoing=*/true, torrent.info_hash(), peer_id_,
                                                torrent.num_pieces(), &torrent,
                                                peer.ip, peer.port, opts);
-    LOG_DEBUG("bt.client", "dialing " << peer.ip << ':' << peer.port << " over uTP");
+    DEGITX_LOG_DEBUG(kLogBtClient, "dialing {}:{} over uTP", peer.ip, peer.port);
     PeerConnection* raw = pc.get();
     connections_.push_back(std::move(pc));
     raw->start();
@@ -318,8 +317,8 @@ void Client::connect_peer_tcp(Torrent& torrent, const PeerList::Endpoint& endpoi
         if (pending_connects_.erase(s) == 0) return;  // the connect already completed
         reactor_.remove(s);
         close_socket(s);
-        LOG_DEBUG("bt.client", "connect to " << ip << ':' << port << " timed out after "
-                               << config_.connect_timeout.count() << " ms");
+        DEGITX_LOG_DEBUG(kLogBtClient, "connect to {}:{} timed out after {} ms", ip, port,
+                         config_.connect_timeout.count());
         auto it = torrents_.find(ih);
         if (it != torrents_.end()) it->second->on_connect_failed(ip, port);
     });
@@ -399,7 +398,7 @@ Torrent* Client::add_torrent(const TorrentInfo& info, const std::string& save_pa
 
 Torrent* Client::add_torrent_impl(const TorrentInfo& info, const std::string& save_path) {
     if (!info.is_valid() || !info.has_metadata()) {
-        LOG_WARN("bt.client", "rejected invalid/incomplete torrent");
+        DEGITX_LOG_WARN(kLogBtClient, "rejected invalid/incomplete torrent");
         return nullptr;
     }
     const InfoHash ih = info.info_hash();
@@ -409,7 +408,8 @@ Torrent* Client::add_torrent_impl(const TorrentInfo& info, const std::string& sa
     auto t = std::make_unique<Torrent>(reactor_, *this, info, path);
     Torrent* raw = t.get();
     torrents_.emplace(ih, std::move(t));
-    LOG_INFO("bt.client", "added torrent " << short_hash(ih) << " \"" << info.name() << "\" → " << path);
+    DEGITX_LOG_INFO(kLogBtClient, "added torrent {} \"{}\" → {}", short_hash(ih), info.name(),
+                    path);
     raw->start();
     return raw;
 }
@@ -425,7 +425,7 @@ Torrent* Client::add_magnet_resumed(const std::string& magnet_uri, const std::st
 Torrent* Client::add_magnet_impl(const std::string& magnet_uri, const std::string& save_path, bool resume) {
     auto info = TorrentInfo::from_magnet(magnet_uri);
     if (!info || !info->is_valid()) {
-        LOG_WARN("bt.client", "rejected invalid magnet uri");
+        DEGITX_LOG_WARN(kLogBtClient, "rejected invalid magnet uri");
         return nullptr;
     }
     const InfoHash ih = info->info_hash();
@@ -438,8 +438,9 @@ Torrent* Client::add_magnet_impl(const std::string& magnet_uri, const std::strin
     // Resume must be applied before start(); it completes the metadata + trusted have
     // set if a resume file exists next to the download.
     if (resume && raw->try_load_resume_data())
-        LOG_INFO("bt.client", "restored resume data for " << short_hash(ih));
-    LOG_INFO("bt.client", "added magnet" << (resume ? " (resumed) " : " ") << short_hash(ih) << " → " << path);
+        DEGITX_LOG_INFO(kLogBtClient, "restored resume data for {}", short_hash(ih));
+    DEGITX_LOG_INFO(kLogBtClient, "added magnet{}{} → {}", (resume ? " (resumed) " : " "),
+                    short_hash(ih), path);
     raw->start();
     return raw;
 }
@@ -490,7 +491,7 @@ void Client::remove_torrent(const InfoHash& info_hash, bool /*delete_files*/) {
 void Client::remove_torrent_impl(const InfoHash& info_hash) {
     auto it = torrents_.find(info_hash);
     if (it == torrents_.end()) return;
-    LOG_INFO("bt.client", "removed torrent " << short_hash(info_hash));
+    DEGITX_LOG_INFO(kLogBtClient, "removed torrent {}", short_hash(info_hash));
     it->second->stop();  // closes the peers the torrent has registered in its peer list
     // stop() only closes connections the torrent knows about (its peers_ list). An
     // *outgoing* connection that has completed connect() but not yet the wire

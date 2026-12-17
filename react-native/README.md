@@ -214,5 +214,5 @@ reinstalled.
 - **Android blocks netlink for apps.** SELinux denies `bind` on a netlink route
   socket for `untrusted_app`. librats logs this and falls back to polling for
   network changes, so the `avc: denied` line in logcat is expected. Logs go to
-  logcat through `__android_log_print`, tagged by module (`node`, `socket`,
-  `noise`, …).
+  logcat under the tag `librats`, each line starting with its category
+  (`rats.node`, `rats.socket`, `rats.noise`, …).

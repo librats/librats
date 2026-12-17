@@ -6,7 +6,7 @@
 #include "librats/nat/upnp.h"
 #include "librats/core/socket.h"
 #include "librats/util/http.h"
-#include "librats/util/logger.h"
+#include "librats/core/log.h"
 
 #include <degitx/core/random.hpp>
 #include <degitx/sys/random.hpp>
@@ -18,10 +18,6 @@
 #include <cctype>
 #include <sstream>
 
-#define LOG_UPNP_DEBUG(message) LOG_DEBUG("upnp", message)
-#define LOG_UPNP_INFO(message)  LOG_INFO("upnp", message)
-#define LOG_UPNP_WARN(message)  LOG_WARN("upnp", message)
-#define LOG_UPNP_ERROR(message) LOG_ERROR("upnp", message)
 
 namespace librats {
 
@@ -186,8 +182,8 @@ void UpnpClient::add_mapping(PortMapProtocol protocol, uint16_t internal_port, u
     m.external_port = external_port == 0 ? internal_port : external_port;
     m.description = description;
     mappings_.push_back(m);
-    LOG_UPNP_DEBUG("Registered mapping " << to_string(protocol) << " internal=" << internal_port
-                   << " external=" << m.external_port);
+    DEGITX_LOG_DEBUG(kLogUpnp, "Registered mapping {} internal={} external={}",
+                     to_string(protocol), internal_port, m.external_port);
     // Wake the worker to install the new mapping immediately. wake_worker_ must be
     // set under cv_mutex_ (the mutex the worker waits on) so the notification can't
     // be lost in the gap between the worker evaluating its predicate and blocking.
@@ -255,7 +251,7 @@ void UpnpClient::notify(const Mapping& m, bool success, const std::string& error
 bool UpnpClient::discover_device(Device& out) {
     socket_t sock = create_udp_socket(0, "", AddressFamily::IPv4);
     if (!is_valid_socket(sock)) {
-        LOG_UPNP_ERROR("Failed to create SSDP socket");
+        DEGITX_LOG_ERROR(kLogUpnp, "Failed to create SSDP socket");
         return false;
     }
 
@@ -312,7 +308,8 @@ bool UpnpClient::discover_device(Device& out) {
             tried.push_back(location);
 
             std::string local_ip = local_ip_for_destination(from.ip.to_string(), from.port);
-            LOG_UPNP_DEBUG("SSDP reply from " << from.ip.to_string() << " location=" << location);
+            DEGITX_LOG_DEBUG(kLogUpnp, "SSDP reply from {} location={}", from.ip.to_string(),
+                             location);
             if (fetch_description(location, local_ip, out)) {
                 found = true;
                 break;
@@ -337,7 +334,8 @@ bool UpnpClient::fetch_description(const std::string& location, const std::strin
     // printer, a cast box), and one of those holding the connection open must not
     // outlive stop().
     if (!http_request(host, port, "GET", path, "", "", status, body, wakeup_.fd()) || status != 200) {
-        LOG_UPNP_DEBUG("Failed to fetch device description from " << location << " (status " << status << ")");
+        DEGITX_LOG_DEBUG(kLogUpnp, "Failed to fetch device description from {} (status {})",
+                         location, status);
         return false;
     }
 
@@ -366,7 +364,7 @@ bool UpnpClient::fetch_description(const std::string& location, const std::strin
     }
 
     if (service_type.empty() || control_url.empty()) {
-        LOG_UPNP_DEBUG("No WAN connection service found at " << location);
+        DEGITX_LOG_DEBUG(kLogUpnp, "No WAN connection service found at {}", location);
         return false;
     }
 
@@ -387,8 +385,8 @@ bool UpnpClient::fetch_description(const std::string& location, const std::strin
     out.control_path = c_path;
     out.local_ip = !local_ip.empty() ? local_ip : local_ip_for_destination(c_host, c_port);
 
-    LOG_UPNP_INFO("Found UPnP IGD: service=" << service_type << " control=" << control_absolute
-                  << " localIP=" << out.local_ip);
+    DEGITX_LOG_INFO(kLogUpnp, "Found UPnP IGD: service={} control={} localIP={}", service_type,
+                    control_absolute, out.local_ip);
     return out.valid();
 }
 
@@ -422,13 +420,13 @@ bool UpnpClient::soap_action(const Device& dev, const std::string& action,
     if (!err_code.empty()) {
         int code = std::atoi(err_code.c_str());
         if (upnp_error) *upnp_error = code;
-        LOG_UPNP_DEBUG("SOAP " << action << " returned status " << status
-                       << " upnp errorCode " << code);
+        DEGITX_LOG_DEBUG(kLogUpnp, "SOAP {} returned status {} upnp errorCode {}", action, status,
+                         code);
         return false;
     }
 
     if (status != 200) {
-        LOG_UPNP_DEBUG("SOAP " << action << " returned status " << status);
+        DEGITX_LOG_DEBUG(kLogUpnp, "SOAP {} returned status {}", action, status);
         return false;
     }
     return true;
@@ -463,9 +461,9 @@ bool UpnpClient::add_port_mapping(const Device& dev, Mapping& m) {
             if (refresh < 60) refresh = 60;
             m.expires = std::chrono::steady_clock::now() + std::chrono::seconds(refresh);
 
-            LOG_UPNP_INFO("UPnP mapped " << to_string(m.protocol) << " external " << m.external_port
-                          << " -> " << dev.local_ip << ":" << m.internal_port
-                          << " (lease " << lease << "s)");
+            DEGITX_LOG_INFO(kLogUpnp, "UPnP mapped {} external {} -> {}:{} (lease {}s)",
+                            to_string(m.protocol), m.external_port, dev.local_ip,
+                            m.internal_port, lease);
             notify(m, true, "");
             return true;
         }
@@ -474,7 +472,8 @@ bool UpnpClient::add_port_mapping(const Device& dev, Mapping& m) {
 
         if (upnp_error == 725 && !permanent_lease_only_) {
             // IGD only supports permanent leases: switch and retry immediately.
-            LOG_UPNP_DEBUG("IGD supports permanent leases only; retrying without a lease");
+            DEGITX_LOG_DEBUG(kLogUpnp, "IGD supports permanent leases only; retrying without a "
+                             "lease");
             permanent_lease_only_ = true;
             continue;
         }
@@ -485,8 +484,8 @@ bool UpnpClient::add_port_mapping(const Device& dev, Mapping& m) {
             // thread_local: a plain static generator raced between mapping threads.
             static thread_local degitx::Xoshiro256PlusPlus rng{degitx::sys::secure_random_u64()};
             const uint16_t new_port = degitx::uniform_int<uint16_t>(rng, 49152, 65535);
-            LOG_UPNP_DEBUG("External port " << m.external_port << " conflicts (error " << upnp_error
-                           << "); retrying with " << new_port);
+            DEGITX_LOG_DEBUG(kLogUpnp, "External port {} conflicts (error {}); retrying with {}",
+                             m.external_port, upnp_error, new_port);
             m.external_port = new_port;
             continue;
         }
@@ -497,7 +496,8 @@ bool UpnpClient::add_port_mapping(const Device& dev, Mapping& m) {
 
     std::string err = "AddPortMapping failed";
     if (last_error) err += " (UPnP error " + std::to_string(last_error) + ")";
-    LOG_UPNP_WARN("UPnP " << err << " for " << to_string(m.protocol) << " port " << m.internal_port);
+    DEGITX_LOG_WARN(kLogUpnp, "UPnP {} for {} port {}", err, to_string(m.protocol),
+                    m.internal_port);
     notify(m, false, err);
     return false;
 }
@@ -510,7 +510,8 @@ bool UpnpClient::delete_port_mapping(const Device& dev, const Mapping& m) {
     std::string resp;
     bool ok = soap_action(dev, "DeletePortMapping", args.str(), resp);
     if (ok) {
-        LOG_UPNP_INFO("UPnP removed mapping " << to_string(m.protocol) << " external " << m.external_port);
+        DEGITX_LOG_INFO(kLogUpnp, "UPnP removed mapping {} external {}", to_string(m.protocol),
+                        m.external_port);
     }
     return ok;
 }
@@ -524,7 +525,7 @@ bool UpnpClient::query_external_ip(const Device& dev) {
     if (!ip.empty()) {
         std::lock_guard<std::mutex> lock(mutex_);
         external_ip_ = ip;
-        LOG_UPNP_INFO("UPnP external IP: " << ip);
+        DEGITX_LOG_INFO(kLogUpnp, "UPnP external IP: {}", ip);
         return true;
     }
     return false;
@@ -544,11 +545,11 @@ void UpnpClient::remove_all_mappings(const Device& dev) {
 }
 
 void UpnpClient::worker_loop() {
-    LOG_UPNP_DEBUG("UPnP worker started");
+    DEGITX_LOG_DEBUG(kLogUpnp, "UPnP worker started");
 
     Device dev;
     if (!discover_device(dev)) {
-        LOG_UPNP_WARN("UPnP disabled: no Internet Gateway Device found");
+        DEGITX_LOG_WARN(kLogUpnp, "UPnP disabled: no Internet Gateway Device found");
         running_.store(false);
         return;
     }
@@ -609,7 +610,7 @@ void UpnpClient::worker_loop() {
     }
 
     remove_all_mappings(dev);
-    LOG_UPNP_DEBUG("UPnP worker stopped");
+    DEGITX_LOG_DEBUG(kLogUpnp, "UPnP worker stopped");
 }
 
 } // namespace librats

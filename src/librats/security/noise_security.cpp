@@ -1,7 +1,7 @@
 #include "librats/security/noise_security.h"
 
+#include "librats/core/log.h"
 #include "librats/crypto/noise.h"
-#include "librats/util/logger.h"
 
 #include <degitx/core/endian.hpp>
 #include <degitx/crypto/chacha20.hpp>
@@ -150,7 +150,8 @@ private:
         // block layer admits frames up to kMaxBlockSize (64 MB), so without
         // this an oversized handshake frame would be fed straight in.
         if (received_len > librats::NOISE_MAX_MESSAGE_SIZE) {
-            LOG_DEBUG("noise", "Rejecting oversized handshake message (" << received_len << " B)");
+            DEGITX_LOG_DEBUG(kLogNoise, "Rejecting oversized handshake message ({} B)",
+                             received_len);
             return false;
         }
 
@@ -160,9 +161,8 @@ private:
         const auto err =
             session_->handshake_step(received, received_len, buffer.data(), &len, &need_to_send);
         if (err != librats::NoiseError::OK) {
-            LOG_DEBUG("noise", "Handshake step failed: " << noise_error_name(err) << " ("
-                                                         << (initiator_ ? "initiator" : "responder")
-                                                         << ")");
+            DEGITX_LOG_DEBUG(kLogNoise, "Handshake step failed: {} ({})", noise_error_name(err),
+                             (initiator_ ? "initiator" : "responder"));
             return false;
         }
         if (need_to_send) {

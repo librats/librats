@@ -432,7 +432,7 @@ librats/
 ├── src/                        # Include root — nothing lives here directly
 │   ├── librats/                # Everything installed, mirrors include/librats/
 │   │   ├── core/              # Sockets, buffers, IOPoller, MPSC/timer queues,
-│   │   │                      #   EventBus, ServiceRegistry
+│   │   │                      #   EventBus, ServiceRegistry, log categories
 │   │   ├── wire/              # Two-level framing + MessageRouter
 │   │   ├── transport/         # ReactorPool, Reactor, Connection, TCP/UDP links
 │   │   ├── security/          # Identity, Handshaker/Session, Noise & plaintext
@@ -442,12 +442,11 @@ librats/
 │   │   ├── dht/               # Kademlia + KRPC
 │   │   ├── mdns/              # Multicast DNS
 │   │   ├── nat/               # STUN, UPnP, NAT-PMP
-│   │   ├── crypto/            # curve25519 / chacha / poly1305 / blake2 / sha
-│   │   │                      #   + the Noise framework
+│   │   ├── crypto/            # the Noise framework (primitives are degitx common's)
 │   │   ├── bittorrent/        # BitTorrent (gated by RATS_BITTORRENT)
 │   │   ├── storage/           # Distributed KV store (gated by RATS_STORAGE)
 │   │   ├── bindings/          # rats.{h,cpp} — the C ABI all FFI bindings use
-│   │   └── util/              # Logger, JSON, filesystem, OS helpers
+│   │   └── util/              # JSON, filesystem, OS helpers
 │   └── main.cpp                # rats-client reference app — not library code
 ├── tests/                      # Unit tests
 │   ├── test_main.cpp          # Test runner

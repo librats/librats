@@ -46,13 +46,15 @@
 #include "librats/subsystems/reconnection.h"
 #include "librats/subsystems/relay.h"
 #include "librats/subsystems/rendezvous.h"
-#include "librats/util/logger.h"
 #ifdef RATS_BITTORRENT
     #include "librats/subsystems/bittorrent.h"
 #endif
 #ifdef RATS_STORAGE
     #include "librats/storage/storage.h"
 #endif
+
+#include <degitx/log/logger.hpp>
+#include <degitx/log/sinks.hpp>
 
 #include <chrono>
 #include <cstdio>
@@ -384,7 +386,9 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
-    Logger::getInstance().set_log_level(LogLevel::ERROR);
+    // Library errors only, on stderr: at INFO it logs a line per socket and connection.
+    degitx::log::add_sink(degitx::log::console_sink());
+    static_cast<void>(degitx::log::set_levels("error")); // a bare level is always valid
 
     const int rounds = bench::detail::state().repetitions > 0 ? bench::detail::state().repetitions : 3;
     if (!bench::listing())

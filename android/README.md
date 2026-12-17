@@ -186,9 +186,9 @@ The three file callbacks hold one handler each; registering again replaces it.
 ## Process-wide
 
 `RatsNode.setLogLevel(LogLevel)`, `setLogFile(String)`, `version()`,
-`versionInfo()`, `gitDescribe()`, `abi()`. Native log lines go to logcat, tagged
-with the module that wrote them (`node`, `reactor`, `dht`, …); the JNI bridge's
-own errors are tagged `LibRatsJNI`.
+`versionInfo()`, `gitDescribe()`, `abi()`. Native log lines go to logcat under
+the tag `librats`, each starting with the category that wrote it (`rats.node`,
+`rats.reactor`, `rats.dht`, …); the JNI bridge's own errors are tagged `LibRatsJNI`.
 
 ## Not wrapped
 

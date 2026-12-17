@@ -2,7 +2,7 @@
 #include "librats/node/dial_service.h"
 #include "librats/node/node_context.h"
 #include "librats/peer/peer_info.h"
-#include "librats/util/logger.h"
+#include "librats/core/log.h"
 
 #include <algorithm>
 #include <optional>
@@ -205,8 +205,8 @@ Status HolePunch::punch(const PeerId& target) {
 
     if (config_.skip_when_endpoint_dependent && external_ &&
         external_->udp_mapping() == NatMapping::EndpointDependent) {
-        LOG_DEBUG("punch", "Not punching to " << target.short_hex()
-                  << ": our own mapping is per-destination (symmetric NAT)");
+        DEGITX_LOG_DEBUG(kLogPunch, "Not punching to {}: our own mapping is per-destination "
+                         "(symmetric NAT)", target.short_hex());
         // Nothing about this will improve with time or retries: no endpoint we can
         // advertise is the one the target's packets would arrive on. This is
         // exactly the case a relayed path exists for.
@@ -216,8 +216,8 @@ Status HolePunch::punch(const PeerId& target) {
 
     const auto addresses = own_punch_addresses();
     if (addresses.empty()) {
-        LOG_DEBUG("punch", "Not punching to " << target.short_hex()
-                  << ": no external datagram endpoint to advertise yet");
+        DEGITX_LOG_DEBUG(kLogPunch, "Not punching to {}: no external datagram endpoint to "
+                         "advertise yet", target.short_hex());
         escalate_to_relay(target);
         return Error{Errc::invalid_state, "no external datagram endpoint is known yet"};
     }
@@ -246,7 +246,7 @@ Status HolePunch::punch(const PeerId& target) {
         escalate_to_relay(target);
         return Error{Errc::not_found, "no connected peer can carry the rendezvous"};
     }
-    LOG_DEBUG("punch", "Punch rendezvous started with " << target.short_hex());
+    DEGITX_LOG_DEBUG(kLogPunch, "Punch rendezvous started with {}", target.short_hex());
     return {};
 }
 
@@ -339,7 +339,7 @@ void HolePunch::handle_relay_request(const Peer& from, const PeerId& dst, ByteVi
     if (std::find(peers.begin(), peers.end(), dst) == peers.end()) return;
 
     if (!relay_budget_ok(from.id())) {
-        LOG_DEBUG("punch", "Dropping relay from " << from.id().short_hex() << ": over budget");
+        DEGITX_LOG_DEBUG(kLogPunch, "Dropping relay from {}: over budget", from.id().short_hex());
         return;
     }
 
@@ -453,11 +453,12 @@ void HolePunch::handle_sync(const PeerId& src) {
 
 void HolePunch::fire_punch(const PeerId& target, const std::vector<Address>& addresses) {
     if (!dialer_) return;
-    LOG_DEBUG("punch", "Punching to " << target.short_hex() << " at " << addresses.size()
-              << " endpoint(s)");
+    DEGITX_LOG_DEBUG(kLogPunch, "Punching to {} at {} endpoint(s)", target.short_hex(),
+                     addresses.size());
     for (const Address& addr : addresses) {
         if (Status dialed = dialer_->dial_direct(addr, TransportKind::Udp, config_.profile); !dialed)
-            LOG_DEBUG("punch", "Not punching to " << addr.to_string() << ": " << dialed.error().message());
+            DEGITX_LOG_DEBUG(kLogPunch, "Not punching to {}: {}", addr.to_string(),
+                             dialed.error().message());
     }
     punches_started_.fetch_add(1, std::memory_order_relaxed);
 }
@@ -518,7 +519,7 @@ void HolePunch::service_sessions() {
         for (auto it = sessions_.begin(); it != sessions_.end();) {
             const PeerId& target = it->first;
             if (std::find(connected.begin(), connected.end(), target) != connected.end()) {
-                LOG_INFO("punch", "Punch to " << target.short_hex() << " succeeded");
+                DEGITX_LOG_INFO(kLogPunch, "Punch to {} succeeded", target.short_hex());
                 it = sessions_.erase(it);
                 continue;
             }
@@ -530,7 +531,7 @@ void HolePunch::service_sessions() {
             // one thing that makes a punch work — starting together.
             const bool initiator = it->second.initiator;
             if (!initiator || ++it->second.attempt >= config_.attempts) {
-                LOG_INFO("punch", "Giving up on " << target.short_hex() << " for now");
+                DEGITX_LOG_INFO(kLogPunch, "Giving up on {} for now", target.short_hex());
                 // Cooldown is the INITIATOR's verdict on a target and nobody else's.
                 // A responder round ending means only that the Sync never came — the
                 // initiator is very likely mid-retry at that exact moment (its round
@@ -573,8 +574,8 @@ void HolePunch::escalate_to_relay(const PeerId& target) {
     if (!relay) return;   // no Relay attached, or the fallback is off
     if (!relay->connect_via_relay(target)) return;
 
-    LOG_DEBUG("punch", "Punching to " << target.short_hex()
-              << " is not going to work; looking for a relay instead");
+    DEGITX_LOG_DEBUG(kLogPunch, "Punching to {} is not going to work; looking for a relay instead",
+                     target.short_hex());
 
     // The target has just changed hands, and the cooldown a give-up started must not
     // outlive that. It exists to stop us hammering a peer we cannot reach — a job

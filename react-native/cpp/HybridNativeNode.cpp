@@ -2,6 +2,7 @@
 
 #include <librats/core/address.h>
 #include <librats/core/bytes.h>
+#include <librats/core/log_output.h>
 #include <librats/core/types.h>
 #include <librats/node/config.h>
 #include <librats/node/nat_status.h>
@@ -310,6 +311,8 @@ void HybridNativeNode::configure(const NodeConfig& config) {
   if (node_ != nullptr) throw std::logic_error("configure() may be called once");
   auto cfg = toNodeConfig(config);
   dataDir_ = cfg.data_dir;
+  // The library's log goes to logcat (stderr on iOS), as it does through every binding.
+  rats::log_output::use_defaults();
   node_ = std::make_unique<rats::Node>(std::move(cfg));
 }
 

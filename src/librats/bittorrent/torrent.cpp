@@ -1,7 +1,7 @@
 #include "librats/bittorrent/torrent.h"
 
 #include "librats/bittorrent/byte_io.h"
-#include "librats/bittorrent/log.h"
+#include "librats/core/log.h"
 #include "librats/util/fs.h"
 
 #include <algorithm>
@@ -43,15 +43,17 @@ void Torrent::start() {
             info_, save_path_,
             [this](std::function<void()> fn) { post(std::move(fn)); });
         state_ = State::Checking;
-        LOG_INFO("bt.torrent", short_hash(info_hash()) << " \"" << info_.name() << "\" → Checking ("
-                               << info_.num_pieces() << " pieces, " << info_.total_size() << " bytes)");
+        DEGITX_LOG_INFO(kLogBtTorrent, "{} \"{}\" → Checking ({} pieces, {} bytes)",
+                        short_hash(info_hash()), info_.name(), info_.num_pieces(),
+                        info_.total_size());
         // Pieces in resume_have_ are trusted (skip the hash); the rest are verified.
         disk_->async_check_files(resume_have_, nullptr,
                                  [this](Bitfield have) { on_check_complete(std::move(have)); });
     } else {
         // Magnet: no metadata yet — fetch the info dict from peers (BEP 9) first.
         state_ = State::Metadata;
-        LOG_INFO("bt.torrent", short_hash(info_hash()) << " → Metadata (magnet, awaiting info dict)");
+        DEGITX_LOG_INFO(kLogBtTorrent, "{} → Metadata (magnet, awaiting info dict)",
+                        short_hash(info_hash()));
     }
 
     // Trackers come from the .torrent or the magnet link; announce to find peers
@@ -70,7 +72,7 @@ void Torrent::stop() {
     if (!running_) return;
     running_ = false;
     paused_  = false;
-    LOG_INFO("bt.torrent", short_hash(info_hash()) << " stopped (" << peers_.size() << " peers)");
+    DEGITX_LOG_INFO(kLogBtTorrent, "{} stopped ({} peers)", short_hash(info_hash()), peers_.size());
     if (tick_timer_ != kInvalidTimerId) { reactor_.cancel(tick_timer_); tick_timer_ = kInvalidTimerId; }
     if (trackers_) {
         announce_trackers(TrackerEvent::Stopped);  // tell trackers we're leaving (H12)
@@ -134,12 +136,12 @@ void Torrent::on_check_complete(Bitfield have) {
     }
 
     if (state_ == State::Seeding)
-        LOG_INFO("bt.torrent", short_hash(info_hash()) << " check complete: all "
-                               << info_.num_pieces() << " pieces present → Seeding");
+        DEGITX_LOG_INFO(kLogBtTorrent, "{} check complete: all {} pieces present → Seeding",
+                        short_hash(info_hash()), info_.num_pieces());
     else
-        LOG_INFO("bt.torrent", short_hash(info_hash()) << " check complete: " << picker_->num_have()
-                               << '/' << info_.num_pieces() << " pieces (" << int(progress() * 100)
-                               << "%) → Downloading");
+        DEGITX_LOG_INFO(kLogBtTorrent, "{} check complete: {}/{} pieces ({}%) → Downloading",
+                        short_hash(info_hash()), picker_->num_have(),
+                        info_.num_pieces(), int(progress() * 100));
 
     try_connect();
 }
@@ -147,7 +149,8 @@ void Torrent::on_check_complete(Bitfield have) {
 void Torrent::pause() {
     if (!running_ || paused_) return;
     paused_ = true;
-    LOG_INFO("bt.torrent", short_hash(info_hash()) << " paused (" << peers_.size() << " peers dropped)");
+    DEGITX_LOG_INFO(kLogBtTorrent, "{} paused ({} peers dropped)", short_hash(info_hash()),
+                    peers_.size());
     // Drop all peers and their per-peer request state, but keep picker_/disk_ so a
     // later resume() does not have to re-hash what is already on disk.
     //
@@ -176,7 +179,7 @@ void Torrent::pause() {
 void Torrent::resume() {
     if (!running_ || !paused_) return;
     paused_ = false;
-    LOG_INFO("bt.torrent", short_hash(info_hash()) << " resumed");
+    DEGITX_LOG_INFO(kLogBtTorrent, "{} resumed", short_hash(info_hash()));
     // Rejoin the swarm: a fresh Started announce repopulates the peer list (the DHT
     // get_peers / periodic announces resume with the tick).
     announce_trackers(TrackerEvent::Started);
@@ -228,7 +231,7 @@ void Torrent::tick() {
 
     // Ask the DHT for fresh peers periodically (every ~30 s).
     if (tick_count_ % 30 == 1) {
-        LOG_DEBUG("bt.torrent", short_hash(info_hash()) << " → DHT get_peers");
+        DEGITX_LOG_DEBUG(kLogBtTorrent, "{} → DHT get_peers", short_hash(info_hash()));
         host_.find_peers_via_dht(info_hash(), dht_peer_sink());
     }
     // Announce ourselves to the DHT so others can find us — promptly on startup,
@@ -239,8 +242,8 @@ void Torrent::tick() {
     // for the *next* find_peers round (~30 s) to be told about addresses the node
     // already had in hand — half the wait before the first live peer, for nothing.
     if (tick_count_ % 900 == 5) {
-        LOG_DEBUG("bt.torrent", short_hash(info_hash()) << " → DHT announce_peer port "
-                                << host_.listen_port());
+        DEGITX_LOG_DEBUG(kLogBtTorrent, "{} → DHT announce_peer port {}", short_hash(info_hash()),
+                         host_.listen_port());
         host_.announce_to_dht(info_hash(), host_.listen_port(), dht_peer_sink());
     }
     // Re-announce when the tracker's requested interval has elapsed (H13).
@@ -282,8 +285,8 @@ void Torrent::on_handshake(PeerConnection& pc, const InfoHash&, const PeerId&) {
     // Milestone: the first peer on a torrent is worth an INFO line; the rest are
     // routine (each peer's handshake is already logged at DEBUG in bt.peer).
     if (peers_.size() == 1)
-        LOG_INFO("bt.torrent", short_hash(info_hash()) << " first peer connected "
-                               << pc.remote_ip() << ':' << pc.remote_port());
+        DEGITX_LOG_INFO(kLogBtTorrent, "{} first peer connected {}:{}", short_hash(info_hash()),
+                        pc.remote_ip(), pc.remote_port());
 
     if (pc.peer_supports_extensions()) send_extended_handshake(pc);
     // Only announce a bitfield once we know the piece count (i.e. have metadata).
@@ -354,9 +357,9 @@ void Torrent::refill(PeerConnection& pc) {
         ++outstanding_[&pc];
     }
     if (!blocks.empty())
-        LOG_DEBUG("bt.torrent", short_hash(info_hash()) << " → request " << blocks.size()
-                                << " block(s) from " << pc.remote_ip() << ':' << pc.remote_port()
-                                << " (" << outstanding_[&pc] << " in flight)");
+        DEGITX_LOG_DEBUG(kLogBtTorrent, "{} → request {} block(s) from {}:{} ({} in flight)",
+                         short_hash(info_hash()), blocks.size(), pc.remote_ip(),
+                         pc.remote_port(), outstanding_[&pc]);
     // Start the stall clock when a previously-idle peer gets a fresh batch. If it
     // already had requests in flight, keep the older timestamp so a peer that
     // stops delivering can't hide behind newly-added requests.
@@ -373,15 +376,15 @@ void Torrent::on_piece(PeerConnection& pc, std::uint32_t piece, std::uint32_t of
     // could otherwise drive an out-of-bounds access via mark_writing()/mark_finished().
     const std::uint32_t piece_bytes = info_.piece_size(piece);
     if (offset % kBlockSize != 0 || offset >= piece_bytes) {
-        LOG_WARN("bt.torrent", short_hash(info_hash()) << " ✗ bad block from " << pc.remote_ip()
-                               << ':' << pc.remote_port() << " piece " << piece << " off " << offset
-                               << " (misaligned/out of range), dropped");
+        DEGITX_LOG_WARN(kLogBtTorrent, "{} ✗ bad block from {}:{} piece {} off {} (misaligned/out "
+                        "of range), dropped", short_hash(info_hash()),
+                        pc.remote_ip(), pc.remote_port(), piece, offset);
         return;
     }
     if (data.size() != picker_->block_size(piece, offset / kBlockSize)) {
-        LOG_WARN("bt.torrent", short_hash(info_hash()) << " ✗ bad block from " << pc.remote_ip()
-                               << ':' << pc.remote_port() << " piece " << piece
-                               << " wrong size " << data.size() << ", dropped");
+        DEGITX_LOG_WARN(kLogBtTorrent, "{} ✗ bad block from {}:{} piece {} wrong size {}, dropped",
+                        short_hash(info_hash()), pc.remote_ip(), pc.remote_port(),
+                        piece, data.size());
         return;
     }
 
@@ -442,8 +445,8 @@ void Torrent::check_request_timeouts() {
         outstanding_[pc] = 0;
         request_time_.erase(pc);
     }
-    LOG_WARN("bt.torrent", short_hash(info_hash()) << " snubbed " << stalled.size()
-                           << " stalled peer(s), freed their blocks for re-request");
+    DEGITX_LOG_WARN(kLogBtTorrent, "{} snubbed {} stalled peer(s), freed their blocks for "
+                    "re-request", short_hash(info_hash()), stalled.size());
 
     // Re-request the freed blocks from peers that are actually delivering.
     for (PeerConnection* pc : peers_) {
@@ -455,8 +458,8 @@ void Torrent::check_request_timeouts() {
 void Torrent::on_block_written(PieceBlock block, bool ok) {
     if (!running_ || !picker_) return;
     if (!ok) {
-        LOG_ERROR("bt.torrent", short_hash(info_hash()) << " ✗ disk write failed for piece "
-                                << block.piece << ", will refetch");
+        DEGITX_LOG_ERROR(kLogBtTorrent, "{} ✗ disk write failed for piece {}, will refetch",
+                         short_hash(info_hash()), block.piece);
         picker_->restore_piece(block.piece);
         return;
     }
@@ -484,8 +487,8 @@ void Torrent::verify_piece(std::uint32_t piece) {
 void Torrent::on_piece_hashed(std::uint32_t piece, bool ok, std::array<std::uint8_t, 20> hash) {
     if (!running_ || !picker_) return;
     if (!ok || hash != info_.piece_hash(piece)) {
-        LOG_WARN("bt.torrent", short_hash(info_hash()) << " ✗ piece " << piece
-                               << " hash mismatch, refetch");
+        DEGITX_LOG_WARN(kLogBtTorrent, "{} ✗ piece {} hash mismatch, refetch",
+                        short_hash(info_hash()), piece);
         picker_->restore_piece(piece);  // corrupt — fetch it again
         return;
     }
@@ -497,20 +500,21 @@ void Torrent::on_piece_hashed(std::uint32_t piece, bool ok, std::array<std::uint
         update_interest(*pc);  // we may no longer need some peers
     }
 
-    LOG_DEBUG("bt.torrent", short_hash(info_hash()) << " ✓ piece " << piece << " verified ("
-                            << picker_->num_have() << '/' << info_.num_pieces() << ')');
+    DEGITX_LOG_DEBUG(kLogBtTorrent, "{} ✓ piece {} verified ({}/{})", short_hash(info_hash()),
+                     piece, picker_->num_have(), info_.num_pieces());
     // Progress milestone: log once per 10% crossed, not once per piece (H: keep INFO
     // readable as a clean per-torrent story instead of thousands of lines).
     const int pct = int(progress() * 100);
     if (pct / 10 > progress_logged_ && pct < 100) {
         progress_logged_ = pct / 10;
-        LOG_INFO("bt.torrent", short_hash(info_hash()) << " progress " << (progress_logged_ * 10) << '%');
+        DEGITX_LOG_INFO(kLogBtTorrent, "{} progress {}%", short_hash(info_hash()),
+                        (progress_logged_ * 10));
     }
 
     if (picker_->is_finished() && !completed_announced_) {
         completed_announced_ = true;
         state_ = State::Seeding;
-        LOG_INFO("bt.torrent", short_hash(info_hash()) << " ✓ download complete → Seeding");
+        DEGITX_LOG_INFO(kLogBtTorrent, "{} ✓ download complete → Seeding", short_hash(info_hash()));
         announce_trackers(TrackerEvent::Completed);  // tell trackers we're now a seed (H12)
         if (on_complete_) on_complete_();
     }
@@ -666,8 +670,8 @@ void Torrent::ensure_metadata_buffer(std::uint32_t total_size) {
     // message), so reject an implausible value before allocating — otherwise a
     // hostile peer advertising ~4 GiB drives an out-of-memory allocation (C3).
     if (total_size > kMaxMetadataSize) {
-        LOG_WARN("bt.meta", short_hash(info_hash()) << " ✗ rejected oversize metadata "
-                            << total_size << " bytes (> " << kMaxMetadataSize << ')');
+        DEGITX_LOG_WARN(kLogBtMeta, "{} ✗ rejected oversize metadata {} bytes (> {})",
+                        short_hash(info_hash()), total_size, kMaxMetadataSize);
         return;
     }
     metadata_size_     = total_size;
@@ -730,13 +734,15 @@ void Torrent::on_metadata_piece(std::uint32_t piece, std::uint32_t total_size, B
 void Torrent::try_complete_metadata() {
     if (info_.set_metadata(metadata_buf_)) {       // verifies SHA-1 == info-hash
         has_metadata_ = true;
-        LOG_INFO("bt.meta", short_hash(info_hash()) << " ✓ metadata resolved: \"" << info_.name()
-                            << "\" " << info_.num_pieces() << " pieces, " << info_.total_size() << " bytes");
+        DEGITX_LOG_INFO(kLogBtMeta, "{} ✓ metadata resolved: \"{}\" {} pieces, {} bytes",
+                        short_hash(info_hash()), info_.name(), info_.num_pieces(),
+                        info_.total_size());
         if (on_metadata_) on_metadata_(info_);
         promote_to_downloading();
     } else {
         // Verification failed — discard and re-request from every peer.
-        LOG_WARN("bt.meta", short_hash(info_hash()) << " ✗ metadata verification failed, re-requesting");
+        DEGITX_LOG_WARN(kLogBtMeta, "{} ✗ metadata verification failed, re-requesting",
+                        short_hash(info_hash()));
         std::fill(metadata_have_.begin(), metadata_have_.end(), false);
         metadata_received_ = 0;
         for (PeerConnection* pc : peers_) request_metadata(*pc);
@@ -852,8 +858,8 @@ void Torrent::announce_trackers(TrackerEvent event) {
         int added = 0;
         for (const Address& a : peers)
             if (peer_list_.add(a.ip.to_string(), a.port, PeerSource::Tracker)) ++added;
-        LOG_INFO("bt.tracker", short_hash(info_hash()) << " ← " << peers.size() << " peers (+"
-                               << added << " new), next announce in " << interval << "s");
+        DEGITX_LOG_INFO(kLogBtTracker, "{} ← {} peers (+{} new), next announce in {}s",
+                        short_hash(info_hash()), peers.size(), added, interval);
         if (added) try_connect();
     });
 }

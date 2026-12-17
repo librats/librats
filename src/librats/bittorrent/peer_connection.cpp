@@ -1,6 +1,6 @@
 #include "librats/bittorrent/peer_connection.h"
 #include "librats/bittorrent/byte_io.h"
-#include "librats/bittorrent/log.h"
+#include "librats/core/log.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -115,12 +115,12 @@ void PeerConnection::start() {
             // it rides inside step 3 of the MSE handshake as the initial payload.
             handshake_sent_ = true;
             mse_ = std::make_unique<mse::Handshake>(info_hash_, build_handshake(), mse::kBoth);
-            LOG_DEBUG("bt.peer", remote_ip_ << ':' << remote_port_ << " → MSE handshake sent ("
-                                 << short_hash(info_hash_) << ')');
+            DEGITX_LOG_DEBUG(kLogBtPeer, "{}:{} → MSE handshake sent ({})", remote_ip_,
+                             remote_port_, short_hash(info_hash_));
             pump_mse(mse::Handshake::Status::NeedMore);
         } else {
-            LOG_DEBUG("bt.peer", remote_ip_ << ':' << remote_port_ << " → handshake sent ("
-                                 << short_hash(info_hash_) << ')');
+            DEGITX_LOG_DEBUG(kLogBtPeer, "{}:{} → handshake sent ({})", remote_ip_, remote_port_,
+                             short_hash(info_hash_));
             send_handshake();
         }
     }
@@ -157,7 +157,7 @@ void PeerConnection::close(const std::string& reason) {
     closed_ = true;
     // Single choke point for every teardown path (protocol error, timeout, slow
     // consumer, remote close, torrent stop): one greppable line per disconnect.
-    LOG_DEBUG("bt.peer", remote_ip_ << ':' << remote_port_ << " disconnect: " << reason);
+    DEGITX_LOG_DEBUG(kLogBtPeer, "{}:{} disconnect: {}", remote_ip_, remote_port_, reason);
     if (tick_timer_ != kInvalidTimerId) { reactor_.cancel(tick_timer_); tick_timer_ = kInvalidTimerId; }
     link_->close();
     // Drop the send backlog; rx_ is deliberately left alone — close() can be called
@@ -260,7 +260,7 @@ bool PeerConnection::detect_inbound_encryption() {
     // Obfuscated. Hand the state machine everything received so far and take the
     // bytes out of rx_ — from here until finish_mse() the stream is entirely its.
     mse_ = std::make_unique<mse::Handshake>(skey_, mse::kBoth);
-    LOG_DEBUG("bt.peer", remote_ip_ << ':' << remote_port_ << " ← MSE handshake");
+    DEGITX_LOG_DEBUG(kLogBtPeer, "{}:{} ← MSE handshake", remote_ip_, remote_port_);
     const auto status = mse_->consume(rx_.data(), rx_.size());
     rx_.consume(rx_.size());
     pump_mse(status);
@@ -298,8 +298,8 @@ void PeerConnection::finish_mse() {
     mse_.reset();
     if (rc4_active_ && !rest.empty()) rc4_recv_.process(rest.data(), rest.size());
 
-    LOG_DEBUG("bt.peer", remote_ip_ << ':' << remote_port_ << " MSE established ("
-                         << (rc4_active_ ? "rc4" : "plaintext payload") << ')');
+    DEGITX_LOG_DEBUG(kLogBtPeer, "{}:{} MSE established ({})", remote_ip_, remote_port_,
+                     (rc4_active_ ? "rc4" : "plaintext payload"));
 
     for (const Bytes* b : {&ia, &rest}) {
         if (b->empty()) continue;
@@ -382,8 +382,8 @@ bool PeerConnection::parse_handshake() {
     // An incoming connection now knows which torrent it is for and replies.
     if (!outgoing_ && !handshake_sent_) send_handshake();
 
-    LOG_DEBUG("bt.peer", remote_ip_ << ':' << remote_port_ << " ← handshake "
-                         << identify_client(peer_id_) << " (" << short_hash(info_hash_) << ')');
+    DEGITX_LOG_DEBUG(kLogBtPeer, "{}:{} ← handshake {} ({})", remote_ip_, remote_port_,
+                     identify_client(peer_id_), short_hash(info_hash_));
     if (obs_) obs_->on_handshake(*this, info_hash_, peer_id_);
     return true;
 }

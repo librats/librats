@@ -5,14 +5,10 @@
 
 #include "librats/nat/natpmp.h"
 #include "librats/util/network_utils.h"
-#include "librats/util/logger.h"
+#include "librats/core/log.h"
 
 #include <cstring>
 
-#define LOG_NATPMP_DEBUG(message) LOG_DEBUG("natpmp", message)
-#define LOG_NATPMP_INFO(message)  LOG_INFO("natpmp", message)
-#define LOG_NATPMP_WARN(message)  LOG_WARN("natpmp", message)
-#define LOG_NATPMP_ERROR(message) LOG_ERROR("natpmp", message)
 
 namespace librats {
 
@@ -86,8 +82,8 @@ void NatPmpClient::add_mapping(PortMapProtocol protocol, uint16_t internal_port,
     m.internal_port = internal_port;
     m.external_port = external_port == 0 ? internal_port : external_port;
     mappings_.push_back(m);
-    LOG_NATPMP_DEBUG("Registered mapping " << to_string(protocol) << " internal=" << internal_port
-                     << " external=" << m.external_port);
+    DEGITX_LOG_DEBUG(kLogNatpmp, "Registered mapping {} internal={} external={}",
+                     to_string(protocol), internal_port, m.external_port);
     // If the worker is already running, wake it up to install the new mapping.
     // wake_worker_ must be set under cv_mutex_ (the mutex the worker waits on) so
     // the notification can't be lost in the gap between the worker evaluating its
@@ -163,7 +159,7 @@ bool NatPmpClient::ensure_gateway() {
     }
 
     if (candidates.empty()) {
-        LOG_NATPMP_WARN("No gateway candidates found for NAT-PMP");
+        DEGITX_LOG_WARN(kLogNatpmp, "No gateway candidates found for NAT-PMP");
         return false;
     }
 
@@ -203,8 +199,8 @@ bool NatPmpClient::ensure_gateway() {
         if (answered) {
             std::lock_guard<std::mutex> lock(mutex_);
             gateway_ = gw;
-            LOG_NATPMP_INFO("NAT-PMP gateway responding at " << gw
-                            << (external_ip_.empty() ? "" : " (external IP " + external_ip_ + ")"));
+            DEGITX_LOG_INFO(kLogNatpmp, "NAT-PMP gateway responding at {}{}", gw,
+                            (external_ip_.empty() ? "" : " (external IP " + external_ip_ + ")"));
             return true;
         }
     }
@@ -214,7 +210,8 @@ bool NatPmpClient::ensure_gateway() {
         std::lock_guard<std::mutex> lock(mutex_);
         gateway_ = candidates.front();
     }
-    LOG_NATPMP_DEBUG("No NAT-PMP external-IP reply; will still try MAP against " << candidates.front());
+    DEGITX_LOG_DEBUG(kLogNatpmp, "No NAT-PMP external-IP reply; will still try MAP against {}",
+                     candidates.front());
     return true;
 }
 
@@ -282,8 +279,8 @@ bool NatPmpClient::send_map_request(socket_t sock, Mapping& m, bool remove) {
             if (send_udp_data(sock, req, gw, NATPMP_PORT, AddressFamily::IPv4) >= 0) sent = true;
         }
         if (sent) {
-            LOG_NATPMP_INFO("NAT-PMP delete request sent (best-effort) for "
-                            << to_string(m.protocol) << " port " << m.internal_port);
+            DEGITX_LOG_INFO(kLogNatpmp, "NAT-PMP delete request sent (best-effort) for {} port {}",
+                            to_string(m.protocol), m.internal_port);
         }
         return sent;
     }
@@ -305,8 +302,8 @@ bool NatPmpClient::send_map_request(socket_t sock, Mapping& m, bool remove) {
 
         if (result != 0) {
             std::string err = result_message(result);
-            LOG_NATPMP_WARN("NAT-PMP map " << to_string(m.protocol) << " port " << m.internal_port
-                            << " failed: " << err);
+            DEGITX_LOG_WARN(kLogNatpmp, "NAT-PMP map {} port {} failed: {}", to_string(m.protocol),
+                            m.internal_port, err);
             notify(m, false, err);
             return false;
         }
@@ -321,13 +318,14 @@ bool NatPmpClient::send_map_request(socket_t sock, Mapping& m, bool remove) {
         if (refresh < 30) refresh = 30;
         m.expires = std::chrono::steady_clock::now() + std::chrono::seconds(refresh);
 
-        LOG_NATPMP_INFO("NAT-PMP mapped " << to_string(m.protocol) << " internal " << m.internal_port
-                        << " -> external " << mapped_external << " (lease " << granted_lifetime << "s)");
+        DEGITX_LOG_INFO(kLogNatpmp, "NAT-PMP mapped {} internal {} -> external {} (lease {}s)",
+                        to_string(m.protocol), m.internal_port, mapped_external,
+                        granted_lifetime);
         notify(m, true, "");
         return true;
     }
 
-    LOG_NATPMP_DEBUG("NAT-PMP map request timed out for port " << m.internal_port);
+    DEGITX_LOG_DEBUG(kLogNatpmp, "NAT-PMP map request timed out for port {}", m.internal_port);
     return false;
 }
 
@@ -348,10 +346,10 @@ void NatPmpClient::remove_all_mappings() {
 }
 
 void NatPmpClient::worker_loop() {
-    LOG_NATPMP_DEBUG("NAT-PMP worker started");
+    DEGITX_LOG_DEBUG(kLogNatpmp, "NAT-PMP worker started");
 
     if (!ensure_gateway()) {
-        LOG_NATPMP_WARN("NAT-PMP disabled: no usable gateway");
+        DEGITX_LOG_WARN(kLogNatpmp, "NAT-PMP disabled: no usable gateway");
         running_.store(false);
         return;
     }
@@ -359,7 +357,7 @@ void NatPmpClient::worker_loop() {
     while (!stop_requested_.load()) {
         socket_t sock = create_udp_socket(0, "", AddressFamily::IPv4);
         if (!is_valid_socket(sock)) {
-            LOG_NATPMP_ERROR("Failed to create NAT-PMP UDP socket");
+            DEGITX_LOG_ERROR(kLogNatpmp, "Failed to create NAT-PMP UDP socket");
             break;
         }
 
@@ -413,7 +411,7 @@ void NatPmpClient::worker_loop() {
 
     // Clean up mappings on the way out.
     remove_all_mappings();
-    LOG_NATPMP_DEBUG("NAT-PMP worker stopped");
+    DEGITX_LOG_DEBUG(kLogNatpmp, "NAT-PMP worker stopped");
 }
 
 } // namespace librats

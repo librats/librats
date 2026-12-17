@@ -1,5 +1,5 @@
 #include "librats/core/io_poller.h"
-#include "librats/util/logger.h"
+#include "librats/core/log.h"
 
 #include <cstring>
 #include <algorithm>
@@ -51,10 +51,6 @@
 #endif
 
 // Logging macros
-#define LOG_POLLER_DEBUG(msg) LOG_DEBUG("IOPoller", msg)
-#define LOG_POLLER_INFO(msg)  LOG_INFO("IOPoller", msg)
-#define LOG_POLLER_WARN(msg)  LOG_WARN("IOPoller", msg)
-#define LOG_POLLER_ERROR(msg) LOG_ERROR("IOPoller", msg)
 
 namespace librats {
 
@@ -69,9 +65,9 @@ public:
     EpollPoller() {
         epfd_ = epoll_create1(EPOLL_CLOEXEC);
         if (epfd_ < 0) {
-            LOG_POLLER_ERROR("epoll_create1 failed: " + std::string(strerror(errno)));
+            DEGITX_LOG_ERROR(kLogPoller, "epoll_create1 failed: {}", strerror(errno));
         } else {
-            LOG_POLLER_DEBUG("Created epoll instance (fd=" + std::to_string(epfd_) + ")");
+            DEGITX_LOG_DEBUG(kLogPoller, "Created epoll instance (fd={})", epfd_);
         }
     }
     
@@ -88,8 +84,7 @@ public:
         ev.events = to_epoll_events(events);
         
         if (epoll_ctl(epfd_, EPOLL_CTL_ADD, fd, &ev) < 0) {
-            LOG_POLLER_ERROR("epoll_ctl ADD failed for fd " + std::to_string(fd) + 
-                            ": " + std::string(strerror(errno)));
+            DEGITX_LOG_ERROR(kLogPoller, "epoll_ctl ADD failed for fd {}: {}", fd, strerror(errno));
             return false;
         }
         return true;
@@ -105,12 +100,11 @@ public:
             // ENOENT is expected during disconnect races —
             // another thread removed the fd between lookup and modify
             if (errno == ENOENT) {
-                LOG_POLLER_DEBUG("epoll_ctl MOD: fd " + std::to_string(fd) + 
-                                " already removed (race with disconnect)");
+                DEGITX_LOG_DEBUG(kLogPoller, "epoll_ctl MOD: fd {} already removed (race with disconnect)",
+                                 fd);
                 return false;
             }
-            LOG_POLLER_ERROR("epoll_ctl MOD failed for fd " + std::to_string(fd) + 
-                            ": " + std::string(strerror(errno)));
+            DEGITX_LOG_ERROR(kLogPoller, "epoll_ctl MOD failed for fd {}: {}", fd, strerror(errno));
             return false;
         }
         return true;
@@ -120,8 +114,8 @@ public:
         if (epoll_ctl(epfd_, EPOLL_CTL_DEL, fd, nullptr) < 0) {
             // ENOENT is expected if fd was already closed/removed
             if (errno != ENOENT) {
-                LOG_POLLER_ERROR("epoll_ctl DEL failed for fd " + std::to_string(fd) + 
-                                ": " + std::string(strerror(errno)));
+                DEGITX_LOG_ERROR(kLogPoller, "epoll_ctl DEL failed for fd {}: {}", fd,
+                                 strerror(errno));
             }
             return false;
         }
@@ -138,7 +132,7 @@ public:
         
         if (n < 0) {
             if (errno != EINTR) {
-                LOG_POLLER_ERROR("epoll_wait failed: " + std::string(strerror(errno)));
+                DEGITX_LOG_ERROR(kLogPoller, "epoll_wait failed: {}", strerror(errno));
             }
             return -1;
         }
@@ -187,9 +181,9 @@ public:
     KqueuePoller() {
         kqfd_ = kqueue();
         if (kqfd_ < 0) {
-            LOG_POLLER_ERROR("kqueue() failed: " + std::string(strerror(errno)));
+            DEGITX_LOG_ERROR(kLogPoller, "kqueue() failed: {}", strerror(errno));
         } else {
-            LOG_POLLER_DEBUG("Created kqueue instance (fd=" + std::to_string(kqfd_) + ")");
+            DEGITX_LOG_DEBUG(kLogPoller, "Created kqueue instance (fd={})", kqfd_);
         }
     }
     
@@ -235,8 +229,7 @@ public:
         // Apply changes (ignore ENOENT errors from deleting non-existent filters)
         int ret = kevent(kqfd_, changes, nchanges, nullptr, 0, nullptr);
         if (ret < 0 && errno != ENOENT) {
-            LOG_POLLER_ERROR("kevent modify failed for fd " + std::to_string(fd) + 
-                            ": " + std::string(strerror(errno)));
+            DEGITX_LOG_ERROR(kLogPoller, "kevent modify failed for fd {}: {}", fd, strerror(errno));
             return false;
         }
         return true;
@@ -277,7 +270,7 @@ public:
         
         if (n < 0) {
             if (errno != EINTR) {
-                LOG_POLLER_ERROR("kevent wait failed: " + std::string(strerror(errno)));
+                DEGITX_LOG_ERROR(kLogPoller, "kevent wait failed: {}", strerror(errno));
             }
             return -1;
         }
@@ -354,8 +347,8 @@ private:
         if (nchanges == 0) return true;
         
         if (kevent(kqfd_, changes, nchanges, nullptr, 0, nullptr) < 0) {
-            LOG_POLLER_ERROR("kevent add/modify failed for fd " + std::to_string(fd) + 
-                            ": " + std::string(strerror(errno)));
+            DEGITX_LOG_ERROR(kLogPoller, "kevent add/modify failed for fd {}: {}", fd,
+                             strerror(errno));
             return false;
         }
         return true;
@@ -517,17 +510,13 @@ HANDLE open_afd_helper(HANDLE iocp) {
                                              FILE_SHARE_READ | FILE_SHARE_WRITE, kFileOpen, 0,
                                              nullptr, 0);
     if (status != kStatusSuccess) {
-        LOG_POLLER_ERROR("Opening the AFD driver failed (NTSTATUS 0x" +
-                         [](unsigned long v) {
-                             char buf[16];
-                             std::snprintf(buf, sizeof buf, "%08lx", v);
-                             return std::string(buf);
-                         }(static_cast<unsigned long>(status)) + ")");
+        DEGITX_LOG_ERROR(kLogPoller, "Opening the AFD driver failed (NTSTATUS 0x{:08x})",
+                         static_cast<unsigned long>(status));
         return nullptr;
     }
     if (!CreateIoCompletionPort(helper, iocp, 0, 0)) {
-        LOG_POLLER_ERROR("Associating the AFD helper with the completion port failed: " +
-                         std::to_string(GetLastError()));
+        DEGITX_LOG_ERROR(kLogPoller, "Associating the AFD helper with the completion port failed: {}",
+                         GetLastError());
         CloseHandle(helper);
         return nullptr;
     }
@@ -576,10 +565,10 @@ public:
     IocpPoller() {
         iocp_ = CreateIoCompletionPort(INVALID_HANDLE_VALUE, nullptr, 0, 1);
         if (!iocp_) {
-            LOG_POLLER_ERROR("CreateIoCompletionPort failed: " + std::to_string(GetLastError()));
+            DEGITX_LOG_ERROR(kLogPoller, "CreateIoCompletionPort failed: {}", GetLastError());
             return;
         }
-        LOG_POLLER_DEBUG("Created IOCP poller (AFD poll)");
+        DEGITX_LOG_DEBUG(kLogPoller, "Created IOCP poller (AFD poll)");
     }
 
     ~IocpPoller() override {
@@ -595,8 +584,8 @@ public:
         if (in_flight() > 0) {
             // Not seen to end within the drain's budget. Leaking the states is the
             // only safe thing left: freeing them would hand the kernel freed memory.
-            LOG_POLLER_ERROR("IOCP poller destroyed with poll requests still in flight; "
-                             "leaking their state");
+            DEGITX_LOG_ERROR(kLogPoller, "IOCP poller destroyed with poll requests still in "
+                             "flight; leaking their state");
             for (auto& state : all_states_) (void)state.release();
         }
         all_states_.clear();
@@ -613,7 +602,7 @@ public:
         // reach for modify(). Overwriting active_[fd] would orphan the old state
         // with its request still in flight.
         if (active_.find(fd) != active_.end()) {
-            LOG_POLLER_DEBUG("add: fd " + std::to_string(fd) + " is already registered; use modify()");
+            DEGITX_LOG_DEBUG(kLogPoller, "add: fd {} is already registered; use modify()", fd);
             return false;
         }
         if (!iocp_) return false;
@@ -628,7 +617,7 @@ public:
         all_states_.push_back(std::move(state_ptr));
 
         update(state);
-        LOG_POLLER_DEBUG("add: fd " + std::to_string(fd) + " (events " + std::to_string(events) + ")");
+        DEGITX_LOG_DEBUG(kLogPoller, "add: fd {} (events {})", fd, events);
         return true;
     }
 
@@ -690,7 +679,7 @@ public:
                 !GetQueuedCompletionStatusEx(iocp_, entries, room, &dequeued, timeout, FALSE)) {
                 const DWORD err = GetLastError();
                 if (err != WAIT_TIMEOUT && err != ERROR_ABANDONED_WAIT_0)
-                    LOG_POLLER_ERROR("GetQueuedCompletionStatusEx failed: " + std::to_string(err));
+                    DEGITX_LOG_ERROR(kLogPoller, "GetQueuedCompletionStatusEx failed: {}", err);
                 dequeued = 0;
             }
 
@@ -838,8 +827,8 @@ private:
             state->polled     = want;
             return;
         }
-        LOG_POLLER_WARN("AFD poll on fd " + std::to_string(state->fd) + " failed (NTSTATUS " +
-                        std::to_string(static_cast<long>(status)) + "); reporting an error");
+        DEGITX_LOG_WARN(kLogPoller, "AFD poll on fd {} failed (NTSTATUS {}); reporting an error",
+                        state->fd, static_cast<long>(status));
         failed_.push_back(state->fd);
     }
 
@@ -966,7 +955,7 @@ private:
 class PollPoller final : public IOPoller {
 public:
     PollPoller() {
-        LOG_POLLER_DEBUG("Created poll() poller");
+        DEGITX_LOG_DEBUG(kLogPoller, "Created poll() poller");
     }
     
     ~PollPoller() override = default;
@@ -1018,7 +1007,7 @@ public:
         
         if (n < 0) {
             if (errno != EINTR) {
-                LOG_POLLER_ERROR("poll() failed: " + std::string(strerror(errno)));
+                DEGITX_LOG_ERROR(kLogPoller, "poll() failed: {}", strerror(errno));
             }
             return -1;
         }

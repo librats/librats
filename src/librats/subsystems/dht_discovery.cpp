@@ -7,7 +7,7 @@
 #include "librats/crypto/digest.h"
 #include "librats/util/fs.h"
 #include "librats/util/network_utils.h"
-#include "librats/util/logger.h"
+#include "librats/core/log.h"
 
 #include <algorithm>
 
@@ -157,7 +157,7 @@ Result<std::unique_ptr<DhtClient>> DhtDiscovery::make_client(AddressFamily famil
                                               config_.data_dir, family);
     client->set_seed_directory(config_.seed_dir);
     if (Status started = client->start(); !started) return std::move(started).error();
-    LOG_INFO("dht-discovery", label << " DHT on UDP port " << client->get_port());
+    DEGITX_LOG_INFO(kLogDhtDiscovery, "{} DHT on UDP port {}", label, client->get_port());
     return client;
 }
 
@@ -192,8 +192,8 @@ Status DhtDiscovery::start() {
             (v6 ? dht6_ : dht_) = std::move(*client);
             continue;
         }
-        LOG_WARN("dht-discovery", (v6 ? "IPv6" : "IPv4") << " DHT did not start: "
-                                  << client.error().message());
+        DEGITX_LOG_WARN(kLogDhtDiscovery, "{} DHT did not start: {}", (v6 ? "IPv6" : "IPv4"),
+                        client.error().message());
         if (!failure) failure = std::move(client).error();
     }
     if (!dht_ && !dht6_) {
@@ -203,8 +203,9 @@ Status DhtDiscovery::start() {
 
     refresh_own_ips();
     thread_ = std::thread(&DhtDiscovery::loop, this);
-    LOG_INFO("dht-discovery", "Started (" << (dht_ ? "IPv4" : "") << (dht_ && dht6_ ? "+" : "")
-             << (dht6_ ? "IPv6" : "") << "), " << discovery_hashes().size() << " key(s)");
+    DEGITX_LOG_INFO(kLogDhtDiscovery, "Started ({}{}{}), {} key(s)", (dht_ ? "IPv4" : ""),
+                    (dht_ && dht6_ ? "+" : ""), (dht6_ ? "IPv6" : ""),
+                    discovery_hashes().size());
     return {};
 }
 
@@ -356,15 +357,16 @@ bool DhtDiscovery::probe_external_ip() {
             // A second server, asked once: a NAT that maps the socket anew for it
             // does so for every peer (symmetric), and no peer's dial gets through.
             if (seen->port != first->port)
-                LOG_WARN("dht-discovery", "The NAT maps our socket to another port for each destination ("
-                         << first->port << ", " << seen->port << "): peers cannot dial it");
+                DEGITX_LOG_WARN(kLogDhtDiscovery, "The NAT maps our socket to another port for "
+                                "each destination ({}, {}): peers cannot dial it",
+                                first->port, seen->port);
             return true;
         }
         first = seen;
         const std::string ip = seen->ip.to_string();
         if (seen != last_seen_) {
-            LOG_INFO("dht-discovery", "STUN reflexive address " << (shared ? seen->to_string() : ip)
-                     << " (via " << s.host << ":" << s.port << ")");
+            DEGITX_LOG_INFO(kLogDhtDiscovery, "STUN reflexive address {} (via {}:{})",
+                            (shared ? seen->to_string() : ip), s.host, s.port);
         }
         last_seen_ = seen;
         {
@@ -378,7 +380,7 @@ bool DhtDiscovery::probe_external_ip() {
         if (!shared || mapping_checked_) return true;
         mapping_checked_ = true;  // and on to the next server, once
     }
-    if (!first) LOG_DEBUG("dht-discovery", "STUN external-IP discovery failed; relying on DHT ip voting");
+    if (!first) DEGITX_LOG_DEBUG(kLogDhtDiscovery, "STUN external-IP discovery failed; relying on DHT ip voting");
     return first.has_value();
 }
 
@@ -412,7 +414,7 @@ void DhtDiscovery::loop() {
     while (running_.load()) {
         // Network changed: re-learn our public IP and force an immediate re-announce.
         if (recover_pending_.exchange(false)) {
-            LOG_INFO("dht-discovery", "Network changed — re-probing STUN and re-announcing");
+            DEGITX_LOG_INFO(kLogDhtDiscovery, "Network changed — re-probing STUN and re-announcing");
             refresh_own_ips();
             if (config_.discover_external_ip) ask_stun();
             announce_all();
@@ -420,7 +422,7 @@ void DhtDiscovery::loop() {
         }
         const bool moved = config_.discover_external_ip && Clock::now() >= stun_due && ask_stun();
         if (announce_pending_.exchange(false) || moved) {
-            LOG_INFO("dht-discovery", "Announcing port " << announced_port());
+            DEGITX_LOG_INFO(kLogDhtDiscovery, "Announcing port {}", announced_port());
             announce_all();
         }
         if (keys_pending_.exchange(false)) hold_retry = kHoldFirst;
@@ -536,7 +538,7 @@ void DhtDiscovery::punch_due(std::chrono::steady_clock::time_point now) {
             dialed_.connected(peer);
             continue;
         }
-        LOG_DEBUG("dht-discovery", "Punching discovered peer " << peer.to_string());
+        DEGITX_LOG_DEBUG(kLogDhtDiscovery, "Punching discovered peer {}", peer.to_string());
         if (!dial_ || !dial_->dial_direct(peer, TransportKind::Udp, DialProfile::punch()))
             network_->connect(peer);
     }
@@ -572,12 +574,12 @@ void DhtDiscovery::on_peers(const std::vector<Address>& peers, const InfoHash& i
         }
         if (dial == Redials::Dial::None) continue;
         if (dial == Redials::Dial::First) {
-            LOG_INFO("dht-discovery", "Dialing discovered peer " << peer.to_string());
+            DEGITX_LOG_INFO(kLogDhtDiscovery, "Dialing discovered peer {}", peer.to_string());
             // Its punches from now on are the loop's to time.
             punch_pending_.store(true);
             wake();
         } else {
-            LOG_DEBUG("dht-discovery", "Punching discovered peer " << peer.to_string());
+            DEGITX_LOG_DEBUG(kLogDhtDiscovery, "Punching discovered peer {}", peer.to_string());
         }
         // The first dial races TCP in, for a network that blocks UDP; a punch is
         // the shared datagram socket's alone.

@@ -1,5 +1,5 @@
 #include "librats/transport/stream_transport.h"
-#include "librats/util/logger.h"
+#include "librats/core/log.h"
 
 #include <algorithm>
 
@@ -241,7 +241,7 @@ bool StreamTransport::on_writable() {
     // end accepted), then begin the handshake.
     if (phase_ == Phase::Connecting) {
         if (!link_->connect_completed()) {
-            LOG_DEBUG("transport", "Connect over " << to_string(kind()) << " failed");
+            DEGITX_LOG_DEBUG(kLogTransport, "Connect over {} failed", to_string(kind()));
             return fail(CloseReason::ConnectFailed);
         }
         if (!begin_handshake()) return false;

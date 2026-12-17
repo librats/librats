@@ -4,7 +4,7 @@
  */
 
 #include "librats/util/http.h"
-#include "librats/util/logger.h"
+#include "librats/core/log.h"
 
 #include <algorithm>
 #include <cctype>
@@ -12,7 +12,6 @@
 #include <cstdlib>
 #include <sstream>
 
-#define LOG_HTTP_DEBUG(message) LOG_DEBUG("http", message)
 
 namespace librats {
 namespace http {
@@ -250,18 +249,19 @@ bool read_response(socket_t sock, const std::string& method, const Options& opt,
         header_end = r.buf().find("\r\n\r\n");
         if (header_end != std::string::npos) break;
         if (r.buf().size() > kMaxHeaderBytes) {
-            LOG_HTTP_DEBUG("response headers exceed " << kMaxHeaderBytes << " bytes");
+            DEGITX_LOG_DEBUG(kLogHttp, "response headers exceed {} bytes", kMaxHeaderBytes);
             return false;
         }
         if (r.fill() != Reader::Fill::Appended) {
-            LOG_HTTP_DEBUG("no complete response headers (" << r.buf().size() << " bytes read)");
+            DEGITX_LOG_DEBUG(kLogHttp, "no complete response headers ({} bytes read)",
+                             r.buf().size());
             return false;
         }
     }
 
     Head head;
     if (!parse_head(r.buf(), header_end, head)) {
-        LOG_HTTP_DEBUG("malformed HTTP response");
+        DEGITX_LOG_DEBUG(kLogHttp, "malformed HTTP response");
         return false;
     }
     out.status = head.status;
@@ -341,7 +341,7 @@ bool request(const Request& req, const Options& opt, Response& out) {
 
     socket_t sock = create_tcp_client(req.host, req.port, opt.connect_timeout_ms);
     if (!is_valid_socket(sock)) {
-        LOG_HTTP_DEBUG("connect to " << req.host << ":" << req.port << " failed");
+        DEGITX_LOG_DEBUG(kLogHttp, "connect to {}:{} failed", req.host, req.port);
         return false;
     }
 
@@ -356,7 +356,7 @@ bool request(const Request& req, const Options& opt, Response& out) {
     wire << "\r\n" << req.body;
 
     if (send_tcp_string(sock, wire.str()) < 0) {
-        LOG_HTTP_DEBUG("failed to send request to " << req.host << ":" << req.port);
+        DEGITX_LOG_DEBUG(kLogHttp, "failed to send request to {}:{}", req.host, req.port);
         close_socket(sock);
         return false;
     }
@@ -369,11 +369,11 @@ bool request(const Request& req, const Options& opt, Response& out) {
 bool get(const std::string& url, const Options& opt, Response& out) {
     Url parsed;
     if (!parse_url(url, parsed)) {
-        LOG_HTTP_DEBUG("unparsable URL: " << url);
+        DEGITX_LOG_DEBUG(kLogHttp, "unparsable URL: {}", url);
         return false;
     }
     if (parsed.scheme != "http") {
-        LOG_HTTP_DEBUG("unsupported scheme '" << parsed.scheme << "' (no TLS here)");
+        DEGITX_LOG_DEBUG(kLogHttp, "unsupported scheme '{}' (no TLS here)", parsed.scheme);
         return false;
     }
 

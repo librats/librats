@@ -1,7 +1,7 @@
 #include "librats/dht/dht_runner.h"
 #include "librats/dht/node.h"
 #include "librats/dht/udp_transport.h"
-#include "librats/dht/log.h"
+#include "librats/core/log.h"
 
 #include <chrono>
 #include <utility>

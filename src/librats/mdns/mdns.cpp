@@ -1,5 +1,5 @@
 #include "librats/mdns/mdns.h"
-#include "librats/mdns/log.h"
+#include "librats/core/log.h"
 #include "librats/util/network_utils.h"
 #include "librats/util/os.h"
 #include "librats/core/socket.h"
@@ -42,7 +42,8 @@ MdnsClient::MdnsClient(const std::string& service_instance_name, uint16_t servic
     local_hostname_ = get_local_hostname();
     local_ip_address_ = get_local_ip_address();
     
-    LOG_MDNS_INFO("Created mDNS client with hostname: " << local_hostname_ << ", IP: " << local_ip_address_);
+    DEGITX_LOG_INFO(kLogMdns, "Created mDNS client with hostname: {}, IP: {}", local_hostname_,
+                    local_ip_address_);
 }
 
 MdnsClient::~MdnsClient() {
@@ -51,11 +52,11 @@ MdnsClient::~MdnsClient() {
 
 Status MdnsClient::start() {
     if (running_.load()) {
-        LOG_MDNS_WARN("mDNS client is already running");
+        DEGITX_LOG_WARN(kLogMdns, "mDNS client is already running");
         return {};
     }
     
-    LOG_MDNS_INFO("Starting mDNS client");
+    DEGITX_LOG_INFO(kLogMdns, "Starting mDNS client");
     
     // Initialize socket library (safe to call multiple times)
     if (!init_socket_library())
@@ -76,7 +77,7 @@ Status MdnsClient::start() {
     // Start receiver thread
     receiver_thread_ = std::thread(&MdnsClient::receiver_loop, this);
     
-    LOG_MDNS_INFO("mDNS client started successfully");
+    DEGITX_LOG_INFO(kLogMdns, "mDNS client started successfully");
     return {};
 }
 
@@ -85,7 +86,7 @@ void MdnsClient::stop() {
         return;
     }
     
-    LOG_MDNS_INFO("Stopping mDNS client");
+    DEGITX_LOG_INFO(kLogMdns, "Stopping mDNS client");
     
     // Trigger immediate shutdown of all background threads
     shutdown_immediate();
@@ -115,11 +116,11 @@ void MdnsClient::stop() {
         discovered_services_.clear();
     }
     
-    LOG_MDNS_INFO("mDNS client stopped");
+    DEGITX_LOG_INFO(kLogMdns, "mDNS client stopped");
 }
 
 void MdnsClient::shutdown_immediate() {
-    LOG_MDNS_INFO("Triggering immediate shutdown of mDNS background threads");
+    DEGITX_LOG_INFO(kLogMdns, "Triggering immediate shutdown of mDNS background threads");
     
     // Stop all operations
     announcing_.store(false);
@@ -140,7 +141,7 @@ bool MdnsClient::is_running() const {
 bool MdnsClient::announce_service(const std::string& instance_name, uint16_t port, 
                                  const std::map<std::string, std::string>& txt_records) {
     if (!running_.load()) {
-        LOG_MDNS_ERROR("mDNS client is not running");
+        DEGITX_LOG_ERROR(kLogMdns, "mDNS client is not running");
         return false;
     }
     
@@ -150,11 +151,12 @@ bool MdnsClient::announce_service(const std::string& instance_name, uint16_t por
     txt_records_ = txt_records;
     
     if (announcing_.load()) {
-        LOG_MDNS_INFO("Already announcing service, updating information");
+        DEGITX_LOG_INFO(kLogMdns, "Already announcing service, updating information");
         return true;
     }
     
-    LOG_MDNS_INFO("Starting service announcement for: " << instance_name << " on port " << port);
+    DEGITX_LOG_INFO(kLogMdns, "Starting service announcement for: {} on port {}", instance_name,
+                    port);
     
     announcing_.store(true);
     announcer_thread_ = std::thread(&MdnsClient::announcer_loop, this);
@@ -167,7 +169,7 @@ void MdnsClient::stop_announcing() {
         return;
     }
     
-    LOG_MDNS_INFO("Stopping service announcement");
+    DEGITX_LOG_INFO(kLogMdns, "Stopping service announcement");
     announcing_.store(false);
     
     if (announcer_thread_.joinable()) {
@@ -185,16 +187,16 @@ void MdnsClient::set_service_callback(MdnsServiceCallback callback) {
 
 bool MdnsClient::start_discovery() {
     if (!running_.load()) {
-        LOG_MDNS_ERROR("mDNS client is not running");
+        DEGITX_LOG_ERROR(kLogMdns, "mDNS client is not running");
         return false;
     }
     
     if (discovering_.load()) {
-        LOG_MDNS_INFO("Already discovering services");
+        DEGITX_LOG_INFO(kLogMdns, "Already discovering services");
         return true;
     }
     
-    LOG_MDNS_INFO("Starting service discovery");
+    DEGITX_LOG_INFO(kLogMdns, "Starting service discovery");
     
     discovering_.store(true);
     querier_thread_ = std::thread(&MdnsClient::querier_loop, this);
@@ -207,7 +209,7 @@ void MdnsClient::stop_discovery() {
         return;
     }
     
-    LOG_MDNS_INFO("Stopping service discovery");
+    DEGITX_LOG_INFO(kLogMdns, "Stopping service discovery");
     discovering_.store(false);
     
     if (querier_thread_.joinable()) {
@@ -221,11 +223,11 @@ bool MdnsClient::is_discovering() const {
 
 bool MdnsClient::query_services() {
     if (!running_.load()) {
-        LOG_MDNS_ERROR("mDNS client is not running");
+        DEGITX_LOG_ERROR(kLogMdns, "mDNS client is not running");
         return false;
     }
     
-    LOG_MDNS_INFO("Sending mDNS query for librats services");
+    DEGITX_LOG_INFO(kLogMdns, "Sending mDNS query for librats services");
     
     DnsMessage query = create_query_message();
     std::vector<uint8_t> packet = serialize_dns_message(query);
@@ -270,7 +272,7 @@ void MdnsClient::clear_old_services(std::chrono::seconds max_age) {
         auto age = std::chrono::duration_cast<std::chrono::seconds>(now - it->second.last_seen);
         
         if (age > max_age) {
-            LOG_MDNS_DEBUG("Removing old service: " << it->second.service_name);
+            DEGITX_LOG_DEBUG(kLogMdns, "Removing old service: {}", it->second.service_name);
             it = discovered_services_.erase(it);
         } else {
             ++it;
@@ -288,7 +290,7 @@ void MdnsClient::set_query_interval(std::chrono::seconds interval) {
 
 void MdnsClient::set_service_type(const std::string& service_type) {
     service_type_ = service_type;
-    LOG_MDNS_INFO("Service type set to: " << service_type_);
+    DEGITX_LOG_INFO(kLogMdns, "Service type set to: {}", service_type_);
 }
 
 Status MdnsClient::create_multicast_socket() {
@@ -300,13 +302,13 @@ Status MdnsClient::create_multicast_socket() {
     int reuse = 1;
     if (setsockopt(multicast_socket_, SOL_SOCKET, SO_REUSEADDR, 
                    reinterpret_cast<const char*>(&reuse), sizeof(reuse)) < 0) {
-        LOG_MDNS_WARN("Failed to set SO_REUSEADDR on multicast socket");
+        DEGITX_LOG_WARN(kLogMdns, "Failed to set SO_REUSEADDR on multicast socket");
     }
     
 #ifdef SO_REUSEPORT
     if (setsockopt(multicast_socket_, SOL_SOCKET, SO_REUSEPORT, 
                    reinterpret_cast<const char*>(&reuse), sizeof(reuse)) < 0) {
-        LOG_MDNS_WARN("Failed to set SO_REUSEPORT on multicast socket");
+        DEGITX_LOG_WARN(kLogMdns, "Failed to set SO_REUSEPORT on multicast socket");
     }
 #endif
     
@@ -323,7 +325,7 @@ Status MdnsClient::create_multicast_socket() {
         return std::move(error).with_context("binding UDP port {}", MDNS_PORT);
     }
     
-    LOG_MDNS_DEBUG("Created and bound multicast socket to port " << MDNS_PORT);
+    DEGITX_LOG_DEBUG(kLogMdns, "Created and bound multicast socket to port {}", MDNS_PORT);
     return {};
 }
 
@@ -352,9 +354,10 @@ Status MdnsClient::join_multicast_group() {
     if (setsockopt(multicast_socket_, IPPROTO_IP, IP_MULTICAST_IF,
                    reinterpret_cast<const char*>(&local_interface), sizeof(local_interface)) < 0) {
 #ifdef _WIN32
-        LOG_MDNS_WARN("Failed to set multicast interface (error: " << WSAGetLastError() << ")");
+        DEGITX_LOG_WARN(kLogMdns, "Failed to set multicast interface (error: {})",
+                        WSAGetLastError());
 #else
-        LOG_MDNS_WARN("Failed to set multicast interface (error: " << strerror(errno) << ")");
+        DEGITX_LOG_WARN(kLogMdns, "Failed to set multicast interface (error: {})", strerror(errno));
 #endif
     }
     
@@ -362,7 +365,7 @@ Status MdnsClient::join_multicast_group() {
     int ttl = 255;
     if (setsockopt(multicast_socket_, IPPROTO_IP, IP_MULTICAST_TTL, 
                    reinterpret_cast<const char*>(&ttl), sizeof(ttl)) < 0) {
-        LOG_MDNS_WARN("Failed to set multicast TTL");
+        DEGITX_LOG_WARN(kLogMdns, "Failed to set multicast TTL");
     }
     
     // Loopback on: two nodes on one host (two apps, or two instances of one) are
@@ -372,10 +375,11 @@ Status MdnsClient::join_multicast_group() {
     int loopback = 1;
     if (setsockopt(multicast_socket_, IPPROTO_IP, IP_MULTICAST_LOOP, 
                    reinterpret_cast<const char*>(&loopback), sizeof(loopback)) < 0) {
-        LOG_MDNS_WARN("Failed to enable multicast loopback");
+        DEGITX_LOG_WARN(kLogMdns, "Failed to enable multicast loopback");
     }
     
-    LOG_MDNS_INFO("Joined IPv4 multicast group: " << MDNS_MULTICAST_IPv4 << " on interface " << local_ip_address_);
+    DEGITX_LOG_INFO(kLogMdns, "Joined IPv4 multicast group: {} on interface {}",
+                    MDNS_MULTICAST_IPv4, local_ip_address_);
     return {};
 }
 
@@ -398,11 +402,11 @@ bool MdnsClient::leave_multicast_group() {
     
     if (setsockopt(multicast_socket_, IPPROTO_IP, IP_DROP_MEMBERSHIP, 
                    reinterpret_cast<const char*>(&mreq), sizeof(mreq)) < 0) {
-        LOG_MDNS_WARN("Failed to leave IPv4 multicast group");
+        DEGITX_LOG_WARN(kLogMdns, "Failed to leave IPv4 multicast group");
         return false;
     }
     
-    LOG_MDNS_DEBUG("Left IPv4 multicast group");
+    DEGITX_LOG_DEBUG(kLogMdns, "Left IPv4 multicast group");
     return true;
 }
 
@@ -415,7 +419,7 @@ void MdnsClient::close_multicast_socket() {
 }
 
 void MdnsClient::receiver_loop() {
-    LOG_MDNS_DEBUG("mDNS receiver loop started");
+    DEGITX_LOG_DEBUG(kLogMdns, "mDNS receiver loop started");
 
     // stop() must be able to wind this loop down and join it *before* the socket is
     // closed — closing an fd out from under a blocked recvfrom() races with it, since
@@ -450,8 +454,8 @@ void MdnsClient::receiver_loop() {
         if (receive_failed) {
             if (++consecutive_errors >= kMaxConsecutiveErrors) {
                 if (running_.load()) {
-                    LOG_MDNS_ERROR("mDNS receive failed " << consecutive_errors
-                                   << " times in a row, stopping receiver loop");
+                    DEGITX_LOG_ERROR(kLogMdns, "mDNS receive failed {} times in a row, stopping "
+                                     "receiver loop", consecutive_errors);
                 }
                 break;
             }
@@ -473,11 +477,11 @@ void MdnsClient::receiver_loop() {
         handle_received_packet(packet, sender.ip.to_string());
     }
 
-    LOG_MDNS_DEBUG("mDNS receiver loop ended");
+    DEGITX_LOG_DEBUG(kLogMdns, "mDNS receiver loop ended");
 }
 
 void MdnsClient::announcer_loop() {
-    LOG_MDNS_DEBUG("mDNS announcer loop started");
+    DEGITX_LOG_DEBUG(kLogMdns, "mDNS announcer loop started");
     
     // Send initial announcement immediately
     DnsMessage announcement = create_announcement_message();
@@ -495,9 +499,9 @@ void MdnsClient::announcer_loop() {
             packet = serialize_dns_message(announcement);
             
             if (send_multicast_packet(packet)) {
-                LOG_MDNS_DEBUG("Sent service announcement");
+                DEGITX_LOG_DEBUG(kLogMdns, "Sent service announcement");
             } else {
-                LOG_MDNS_WARN("Failed to send service announcement");
+                DEGITX_LOG_WARN(kLogMdns, "Failed to send service announcement");
             }
             
             last_announcement = now;
@@ -512,11 +516,11 @@ void MdnsClient::announcer_loop() {
         }
     }
     
-    LOG_MDNS_DEBUG("mDNS announcer loop ended");
+    DEGITX_LOG_DEBUG(kLogMdns, "mDNS announcer loop ended");
 }
 
 void MdnsClient::querier_loop() {
-    LOG_MDNS_DEBUG("mDNS querier loop started");
+    DEGITX_LOG_DEBUG(kLogMdns, "mDNS querier loop started");
     
     // Send initial query immediately
     query_services();
@@ -529,9 +533,9 @@ void MdnsClient::querier_loop() {
         if (now - last_query >= query_interval_) {
             // Send periodic query
             if (query_services()) {
-                LOG_MDNS_DEBUG("Sent service query");
+                DEGITX_LOG_DEBUG(kLogMdns, "Sent service query");
             } else {
-                LOG_MDNS_WARN("Failed to send service query");
+                DEGITX_LOG_WARN(kLogMdns, "Failed to send service query");
             }
             
             last_query = now;
@@ -549,15 +553,15 @@ void MdnsClient::querier_loop() {
         }
     }
     
-    LOG_MDNS_DEBUG("mDNS querier loop ended");
+    DEGITX_LOG_DEBUG(kLogMdns, "mDNS querier loop ended");
 }
 
 void MdnsClient::handle_received_packet(const std::vector<uint8_t>& packet, const std::string& sender_ip) {
-    LOG_MDNS_DEBUG("Received mDNS packet from " << sender_ip << " (" << packet.size() << " bytes)");
+    DEGITX_LOG_DEBUG(kLogMdns, "Received mDNS packet from {} ({} bytes)", sender_ip, packet.size());
     
     DnsMessage message;
     if (!deserialize_dns_message(packet, message)) {
-        LOG_MDNS_WARN("Failed to deserialize mDNS packet from " << sender_ip);
+        DEGITX_LOG_WARN(kLogMdns, "Failed to deserialize mDNS packet from {}", sender_ip);
         return;
     }
     
@@ -576,7 +580,7 @@ void MdnsClient::process_mdns_message(const DnsMessage& message, const std::stri
 }
 
 void MdnsClient::process_query(const DnsMessage& query, const std::string& sender_ip) {
-    LOG_MDNS_DEBUG("Processing mDNS query from " << sender_ip);
+    DEGITX_LOG_DEBUG(kLogMdns, "Processing mDNS query from {}", sender_ip);
     
     // Check if any questions match our announced service
     if (!announcing_.load()) {
@@ -598,7 +602,7 @@ void MdnsClient::process_query(const DnsMessage& query, const std::string& sende
         }
         
         if (should_respond) {
-            LOG_MDNS_DEBUG("Responding to mDNS query for: " << question.name);
+            DEGITX_LOG_DEBUG(kLogMdns, "Responding to mDNS query for: {}", question.name);
             
             DnsMessage response = create_response_message(question);
             std::vector<uint8_t> packet = serialize_dns_message(response);
@@ -612,7 +616,7 @@ void MdnsClient::process_query(const DnsMessage& query, const std::string& sende
 }
 
 void MdnsClient::process_response(const DnsMessage& response, const std::string& sender_ip) {
-    LOG_MDNS_DEBUG("Processing mDNS response from " << sender_ip);
+    DEGITX_LOG_DEBUG(kLogMdns, "Processing mDNS response from {}", sender_ip);
     
     extract_service_from_response(response, sender_ip);
 }
@@ -620,7 +624,7 @@ void MdnsClient::process_response(const DnsMessage& response, const std::string&
 void MdnsClient::extract_service_from_response(const DnsMessage& response, const std::string& sender_ip) {
     // Validate raw_packet is available for DNS compression resolution
     if (response.raw_packet.empty()) {
-        LOG_MDNS_WARN("Cannot extract service: raw_packet is empty");
+        DEGITX_LOG_WARN(kLogMdns, "Cannot extract service: raw_packet is empty");
         return;
     }
     
@@ -633,7 +637,8 @@ void MdnsClient::extract_service_from_response(const DnsMessage& response, const
     
     // Process all answer records
     for (const auto& record : response.answers) {
-        LOG_MDNS_DEBUG("Processing record: type=" << static_cast<int>(record.type) << " name=" << record.name);
+        DEGITX_LOG_DEBUG(kLogMdns, "Processing record: type={} name={}",
+                         static_cast<int>(record.type), record.name);
         
         if (record.type == DnsRecordType::PTR) {
             // Check if this is our service type
@@ -642,9 +647,10 @@ void MdnsClient::extract_service_from_response(const DnsMessage& response, const
                 size_t offset = record.data_offset_in_packet;
                 service.service_name = read_dns_name(response.raw_packet, offset);
                 has_ptr = true;
-                LOG_MDNS_DEBUG("Found PTR record: " << service.service_name);
+                DEGITX_LOG_DEBUG(kLogMdns, "Found PTR record: {}", service.service_name);
             } else {
-                LOG_MDNS_DEBUG("Skipping PTR record - not our service type: " << record.name << " (expected: " << service_type_ << ")");
+                DEGITX_LOG_DEBUG(kLogMdns, "Skipping PTR record - not our service type: {} "
+                                 "(expected: {})", record.name, service_type_);
             }
         }
         else if (record.type == DnsRecordType::SRV) {
@@ -653,13 +659,15 @@ void MdnsClient::extract_service_from_response(const DnsMessage& response, const
             if (decode_srv_record(response.raw_packet, record.data_offset_in_packet,
                                   priority, weight, service.port, service.host_name)) {
                 has_srv = true;
-                LOG_MDNS_DEBUG("Found SRV record: " << service.host_name << ":" << service.port);
+                DEGITX_LOG_DEBUG(kLogMdns, "Found SRV record: {}:{}", service.host_name,
+                                 service.port);
             }
         }
         else if (record.type == DnsRecordType::TXT) {
             // TXT records don't use DNS compression, use data directly
             service.txt_records = decode_txt_record(record.data);
-            LOG_MDNS_DEBUG("Found TXT record with " << service.txt_records.size() << " entries");
+            DEGITX_LOG_DEBUG(kLogMdns, "Found TXT record with {} entries",
+                             service.txt_records.size());
         }
     }
     
@@ -671,7 +679,7 @@ void MdnsClient::extract_service_from_response(const DnsMessage& response, const
                 char ip_str[INET_ADDRSTRLEN];
                 inet_ntop(AF_INET, record.data.data(), ip_str, INET_ADDRSTRLEN);
                 service.ip_address = std::string(ip_str);
-                LOG_MDNS_DEBUG("Found A record: " << service.ip_address);
+                DEGITX_LOG_DEBUG(kLogMdns, "Found A record: {}", service.ip_address);
             }
         }
     }
@@ -713,12 +721,13 @@ void MdnsClient::add_or_update_service(const MdnsService& service) {
             // New service
             discovered_services_[service.service_name] = service;
             is_new = true;
-            LOG_MDNS_INFO("Discovered new librats service: " << service.service_name 
-                         << " at " << service.ip_address << ":" << service.port);
+            DEGITX_LOG_INFO(kLogMdns, "Discovered new librats service: {} at {}:{}",
+                            service.service_name, service.ip_address, service.port);
         } else {
             // Update existing service
             it->second = service;
-            LOG_MDNS_DEBUG("Updated existing librats service: " << service.service_name);
+            DEGITX_LOG_DEBUG(kLogMdns, "Updated existing librats service: {}",
+                             service.service_name);
         }
     }
     
@@ -727,7 +736,7 @@ void MdnsClient::add_or_update_service(const MdnsService& service) {
         try {
             service_callback_(service, is_new);
         } catch (const std::exception& e) {
-            LOG_MDNS_ERROR("Exception in service callback: " << e.what());
+            DEGITX_LOG_ERROR(kLogMdns, "Exception in service callback: {}", e.what());
         }
     }
 }
@@ -952,7 +961,7 @@ bool MdnsClient::deserialize_dns_message(const std::vector<uint8_t>& data, DnsMe
         return true;
         
     } catch (const std::exception& e) {
-        LOG_MDNS_ERROR("Exception while deserializing DNS message: " << e.what());
+        DEGITX_LOG_ERROR(kLogMdns, "Exception while deserializing DNS message: {}", e.what());
         return false;
     }
 }
@@ -967,7 +976,7 @@ void MdnsClient::write_dns_name(std::vector<uint8_t>& buffer, const std::string&
         if (label.empty()) continue;
         
         if (label.length() > 63) {
-            LOG_MDNS_WARN("DNS label too long, truncating: " << label);
+            DEGITX_LOG_WARN(kLogMdns, "DNS label too long, truncating: {}", label);
             label = label.substr(0, 63);
         }
         
@@ -995,7 +1004,7 @@ std::string MdnsClient::read_dns_name(const std::vector<uint8_t>& buffer, size_t
         if ((length & 0xC0) == 0xC0) {
             // Compression pointer - need one more byte
             if (offset >= buffer.size()) {
-                LOG_MDNS_WARN("Truncated DNS compression pointer");
+                DEGITX_LOG_WARN(kLogMdns, "Truncated DNS compression pointer");
                 break;
             }
             
@@ -1008,7 +1017,8 @@ std::string MdnsClient::read_dns_name(const std::vector<uint8_t>& buffer, size_t
             
             // Validate pointer doesn't point beyond buffer or forward (potential loop)
             if (pointer >= buffer.size()) {
-                LOG_MDNS_WARN("Invalid DNS compression pointer: " << pointer << " >= " << buffer.size());
+                DEGITX_LOG_WARN(kLogMdns, "Invalid DNS compression pointer: {} >= {}", pointer,
+                                buffer.size());
                 break;
             }
             
@@ -1019,12 +1029,12 @@ std::string MdnsClient::read_dns_name(const std::vector<uint8_t>& buffer, size_t
         
         // Check for invalid label length (> 63 bytes per RFC 1035)
         if (length > 63) {
-            LOG_MDNS_WARN("Invalid DNS label length: " << static_cast<int>(length));
+            DEGITX_LOG_WARN(kLogMdns, "Invalid DNS label length: {}", static_cast<int>(length));
             break;
         }
         
         if (offset + length > buffer.size()) {
-            LOG_MDNS_WARN("DNS label extends beyond buffer");
+            DEGITX_LOG_WARN(kLogMdns, "DNS label extends beyond buffer");
             break;
         }
         
@@ -1037,7 +1047,7 @@ std::string MdnsClient::read_dns_name(const std::vector<uint8_t>& buffer, size_t
     }
     
     if (jumps >= max_jumps) {
-        LOG_MDNS_WARN("Too many DNS compression jumps, possible loop");
+        DEGITX_LOG_WARN(kLogMdns, "Too many DNS compression jumps, possible loop");
     }
     
     if (jumped) {
@@ -1098,7 +1108,7 @@ std::vector<uint8_t> MdnsClient::encode_txt_record(const std::map<std::string, s
         }
         
         if (entry.length() > 255) {
-            LOG_MDNS_WARN("TXT record entry too long, truncating: " << entry);
+            DEGITX_LOG_WARN(kLogMdns, "TXT record entry too long, truncating: {}", entry);
             entry = entry.substr(0, 255);
         }
         
@@ -1243,9 +1253,10 @@ bool MdnsClient::send_multicast_packet(const std::vector<uint8_t>& packet) {
     
     if (sent < 0 || static_cast<size_t>(sent) != packet.size()) {
 #ifdef _WIN32
-        LOG_MDNS_ERROR("Failed to send multicast packet (error: " << WSAGetLastError() << ")");
+        DEGITX_LOG_ERROR(kLogMdns, "Failed to send multicast packet (error: {})",
+                         WSAGetLastError());
 #else
-        LOG_MDNS_ERROR("Failed to send multicast packet (error: " << strerror(errno) << ")");
+        DEGITX_LOG_ERROR(kLogMdns, "Failed to send multicast packet (error: {})", strerror(errno));
 #endif
         return false;
     }

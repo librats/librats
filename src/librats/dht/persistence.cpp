@@ -1,5 +1,5 @@
 #include "librats/dht/persistence.h"
-#include "librats/dht/log.h"
+#include "librats/core/log.h"
 #include "librats/util/json.h"
 
 #include <fstream>
@@ -30,12 +30,12 @@ bool save_routing_table(const std::string& path, const NodeId& self,
     if (!file.is_open()) {
         // The headline "saved N contact(s)" lives in the facade; here we surface the
         // failure it can't see — a silent write failure means losing the warm set on restart.
-        LOG_WARN("dht", "could not open routing table for writing: " << path);
+        DEGITX_LOG_WARN(kLogDht, "could not open routing table for writing: {}", path);
         return false;
     }
     file << root.dump(2);
     if (!file.good()) {
-        LOG_WARN("dht", "failed writing routing table to " << path);
+        DEGITX_LOG_WARN(kLogDht, "failed writing routing table to {}", path);
         return false;
     }
     return true;
@@ -50,7 +50,7 @@ bool load_routing_table(const std::string& path, NodeId& self,
     try {
         Json root = Json::parse(text);
         if (!root.contains("version") || !root.contains("nodes")) {
-            LOG_WARN("dht", "routing table at " << path << " missing required fields, ignoring");
+            DEGITX_LOG_WARN(kLogDht, "routing table at {} missing required fields, ignoring", path);
             return false;
         }
 
@@ -77,11 +77,11 @@ bool load_routing_table(const std::string& path, NodeId& self,
         // The loaded count is the facade's INFO line; only the malformed-entry detail is
         // new here, so stay silent unless some entries were actually dropped.
         if (skipped)
-            LOG_DEBUG("dht", "loaded routing table from " << path << ": " << contacts.size()
-                             << " contact(s), " << skipped << " malformed entr(ies) skipped");
+            DEGITX_LOG_DEBUG(kLogDht, "loaded routing table from {}: {} contact(s), {} malformed "
+                             "entr(ies) skipped", path, contacts.size(), skipped);
         return true;
     } catch (const std::exception& ex) {
-        LOG_WARN("dht", "malformed routing table at " << path << " (" << ex.what() << "), ignoring");
+        DEGITX_LOG_WARN(kLogDht, "malformed routing table at {} ({}), ignoring", path, ex.what());
         return false;
     }
 }

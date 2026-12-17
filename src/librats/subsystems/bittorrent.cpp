@@ -1,7 +1,7 @@
 #include "librats/subsystems/bittorrent.h"
 #include "librats/subsystems/dht_service.h"
 #include "librats/node/node_context.h"
-#include "librats/util/logger.h"
+#include "librats/core/log.h"
 
 #include <chrono>
 #include <memory>
@@ -40,8 +40,8 @@ Status Bittorrent::start() {
             }
         }
     }
-    LOG_INFO("bt.node", (shared_dht_ ? "sharing the node's DHT swarm"
-                                     : "running BitTorrent without a DHT"));
+    DEGITX_LOG_INFO(kLogBtNode, "{}",
+                    shared_dht_ ? "sharing the node's DHT swarm" : "running BitTorrent without a DHT");
 
     client_->start();
     return {};
@@ -79,7 +79,7 @@ DhtClient* Bittorrent::active_dht() const {
 
 void Bittorrent::set_spider_mode(bool enable) {
     if (auto* d = active_dht()) d->set_spider_mode(enable);
-    else LOG_WARN("bt.node", "set_spider_mode ignored: no shared DHT");
+    else DEGITX_LOG_WARN(kLogBtNode, "set_spider_mode ignored: no shared DHT");
 }
 
 bool Bittorrent::is_spider_mode() const {
@@ -89,7 +89,7 @@ bool Bittorrent::is_spider_mode() const {
 
 void Bittorrent::set_spider_announce_callback(SpiderAnnounceCallback callback) {
     if (auto* d = active_dht()) d->set_spider_announce_callback(std::move(callback));
-    else LOG_WARN("bt.node", "set_spider_announce_callback ignored: no shared DHT");
+    else DEGITX_LOG_WARN(kLogBtNode, "set_spider_announce_callback ignored: no shared DHT");
 }
 
 void Bittorrent::set_spider_ignore(bool ignore) {

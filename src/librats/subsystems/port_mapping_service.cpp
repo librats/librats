@@ -4,7 +4,7 @@
 #include "librats/nat/upnp.h"
 #include "librats/nat/natpmp.h"
 #include "librats/util/network_utils.h"
-#include "librats/util/logger.h"
+#include "librats/core/log.h"
 
 #include <vector>
 
@@ -24,7 +24,7 @@ void PortMappingService::attach(NodeContext& ctx) {
     // fine here.
     ctx.events.on<NetworkChanged>([this](const NetworkChanged&) {
         if (!config_.enabled) return;
-        LOG_INFO("portmap", "Network changed — renewing port mappings");
+        DEGITX_LOG_INFO(kLogPortmap, "Network changed — renewing port mappings");
         stop();
         if (network_) static_cast<void>(start());  // never fails: a mapping fails later, in handle_result
     });
@@ -32,13 +32,13 @@ void PortMappingService::attach(NodeContext& ctx) {
 
 Status PortMappingService::start() {
     if (!config_.enabled) {
-        LOG_DEBUG("portmap", "Automatic port forwarding disabled by config");
+        DEGITX_LOG_DEBUG(kLogPortmap, "Automatic port forwarding disabled by config");
         return {};
     }
 
     const uint16_t port = network_ ? network_->listen_port() : 0;
     if (port == 0) {
-        LOG_WARN("portmap", "Skipping port mapping: node has no listen port");
+        DEGITX_LOG_WARN(kLogPortmap, "Skipping port mapping: node has no listen port");
         return {};
     }
 
@@ -51,7 +51,7 @@ Status PortMappingService::start() {
     if (transports & PeerTransportTcp) protocols.push_back(PortMapProtocol::TCP);
     if (transports & PeerTransportUdp) protocols.push_back(PortMapProtocol::UDP);
     if (protocols.empty()) {
-        LOG_WARN("portmap", "Skipping port mapping: node reports no running transport");
+        DEGITX_LOG_WARN(kLogPortmap, "Skipping port mapping: node reports no running transport");
         return {};
     }
 
@@ -97,9 +97,9 @@ Status PortMappingService::start() {
         if (!proto_list.empty()) proto_list += "+";
         proto_list += to_string(proto);
     }
-    LOG_INFO("portmap", "Started automatic port forwarding for " << proto_list << " port " << port
-             << " (upnp=" << config_.enable_upnp << " natpmp=" << config_.enable_natpmp
-             << " lease=" << config_.lease_duration_seconds << "s)");
+    DEGITX_LOG_INFO(kLogPortmap, "Started automatic port forwarding for {} port {} (upnp={} "
+                    "natpmp={} lease={}s)", proto_list, port, config_.enable_upnp,
+                    config_.enable_natpmp, config_.lease_duration_seconds);
     return {};
 }
 
@@ -115,7 +115,7 @@ void PortMappingService::stop() {
         natpmp = std::move(natpmp_);
     }
 
-    if (upnp || natpmp) LOG_INFO("portmap", "Removing port mappings and stopping backends");
+    if (upnp || natpmp) DEGITX_LOG_INFO(kLogPortmap, "Removing port mappings and stopping backends");
     if (upnp)   upnp->stop();
     if (natpmp) natpmp->stop();
 
@@ -163,19 +163,25 @@ void PortMappingService::handle_result(const PortMapResult& result) {
     }
 
     if (result.success && ip_is_private) {
-        LOG_INFO("portmap", to_string(result.transport) << " mapped " << to_string(result.protocol)
-                 << " port " << result.internal_port << " -> external " << result.external_ip << ":"
-                 << result.external_port << " (gateway external IP is private — not a usable public address)");
+        DEGITX_LOG_INFO(kLogPortmap, "{} mapped {} port {} -> external {}:{} (gateway external IP "
+                        "is private — not a usable public address)",
+                        to_string(result.transport), to_string(result.protocol),
+                        result.internal_port, result.external_ip,
+                        result.external_port);
         if (warn_double_nat) {
-            LOG_WARN("portmap", "Gateway reports a private external IP (" << result.external_ip
-                     << ") — likely double-NAT. Port forwarding alone won't make this host publicly reachable.");
+            DEGITX_LOG_WARN(kLogPortmap, "Gateway reports a private external IP ({}) — likely "
+                            "double-NAT. Port forwarding alone won't make this host "
+                            "publicly reachable.", result.external_ip);
         }
     } else if (result.success) {
-        LOG_INFO("portmap", to_string(result.transport) << " mapped " << to_string(result.protocol)
-                 << " port " << result.internal_port << " -> external "
-                 << (result.external_ip.empty() ? "?" : result.external_ip) << ":" << result.external_port);
+        DEGITX_LOG_INFO(kLogPortmap, "{} mapped {} port {} -> external {}:{}",
+                        to_string(result.transport), to_string(result.protocol),
+                        result.internal_port,
+                        (result.external_ip.empty() ? "?" : result.external_ip),
+                        result.external_port);
     } else {
-        LOG_DEBUG("portmap", to_string(result.transport) << " mapping failed: " << result.error);
+        DEGITX_LOG_DEBUG(kLogPortmap, "{} mapping failed: {}", to_string(result.transport),
+                         result.error);
     }
 
     // Invoke the user callback outside the lock to avoid re-entrancy deadlocks.

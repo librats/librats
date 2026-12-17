@@ -76,7 +76,7 @@ function(add_bench name)
         ${A_INCLUDES}
     )
     target_compile_definitions(${name} PRIVATE ${A_DEFS})
-    target_link_libraries(${name} PRIVATE degitx::core degitx::crypto degitx::sys)
+    target_link_libraries(${name} PRIVATE degitx::core degitx::crypto degitx::log degitx::sys)
     if(WIN32 AND A_WIN_LIBS)
         target_link_libraries(${name} PRIVATE ${A_WIN_LIBS})
     endif()
@@ -258,9 +258,7 @@ add_bench(bench_poller
              ${LIBRATS_ROOT}/src/librats/core/address.cpp
              ${LIBRATS_ROOT}/src/librats/core/ip_address.cpp
              ${LIBRATS_ROOT}/src/librats/core/endpoint_parse.cpp
-             ${LIBRATS_ROOT}/src/librats/util/logger.cpp
              ${LIBRATS_ROOT}/src/librats/util/network_utils.cpp
-             ${LIBRATS_ROOT}/src/librats/util/fs.cpp            # logger's rotation support
     WIN_LIBS ws2_32 iphlpapi
 )
 

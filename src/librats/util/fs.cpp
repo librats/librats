@@ -1,5 +1,5 @@
 #include "librats/util/fs.h"
-#include "librats/util/logger.h"
+#include "librats/core/log.h"
 #include <climits>
 #include <cstdint>
 #include <cstring>
@@ -55,7 +55,7 @@ bool create_file(const char* path, const char* content) {
     
     FILE* file = fopen(path, "wb");
     if (!file) {
-        LOG_ERROR("FS", "Failed to create file: " << path);
+        DEGITX_LOG_ERROR(kLogFs, "Failed to create file: {}", path);
         return false;
     }
     
@@ -65,7 +65,7 @@ bool create_file(const char* path, const char* content) {
         fclose(file);
         
         if (written != len) {
-            LOG_ERROR("FS", "Failed to write complete content to file: " << path);
+            DEGITX_LOG_ERROR(kLogFs, "Failed to write complete content to file: {}", path);
             return false;
         }
     } else {
@@ -80,7 +80,7 @@ bool create_file_binary(const char* path, const void* data, size_t size) {
     
     FILE* file = fopen(path, "wb");
     if (!file) {
-        LOG_ERROR("FS", "Failed to create binary file: " << path);
+        DEGITX_LOG_ERROR(kLogFs, "Failed to create binary file: {}", path);
         return false;
     }
     
@@ -89,7 +89,7 @@ bool create_file_binary(const char* path, const void* data, size_t size) {
         fclose(file);
         
         if (written != size) {
-            LOG_ERROR("FS", "Failed to write complete binary data to file: " << path);
+            DEGITX_LOG_ERROR(kLogFs, "Failed to write complete binary data to file: {}", path);
             return false;
         }
     } else {
@@ -104,7 +104,7 @@ bool append_to_file(const char* path, const char* content) {
     
     FILE* file = fopen(path, "ab");
     if (!file) {
-        LOG_ERROR("FS", "Failed to open file for appending: " << path);
+        DEGITX_LOG_ERROR(kLogFs, "Failed to open file for appending: {}", path);
         return false;
     }
     
@@ -113,7 +113,7 @@ bool append_to_file(const char* path, const char* content) {
     fclose(file);
     
     if (written != len) {
-        LOG_ERROR("FS", "Failed to append complete content to file: " << path);
+        DEGITX_LOG_ERROR(kLogFs, "Failed to append complete content to file: {}", path);
         return false;
     }
     
@@ -125,27 +125,27 @@ char* read_file_text(const char* path, size_t* size_out) {
 
     struct stat st;
     if (stat(path, &st) != 0) {
-        LOG_ERROR("FS", "Failed to stat file: " << path);
+        DEGITX_LOG_ERROR(kLogFs, "Failed to stat file: {}", path);
         return nullptr;
     }
 
     // off_t is 64-bit; on a 32-bit target a file of 4 GiB or more would wrap here.
     if (st.st_size < 0 || static_cast<uint64_t>(st.st_size) >= SIZE_MAX) {
-        LOG_ERROR("FS", "File too large to read into memory: " << path);
+        DEGITX_LOG_ERROR(kLogFs, "File too large to read into memory: {}", path);
         return nullptr;
     }
     const auto file_size = static_cast<size_t>(st.st_size);
     
     FILE* file = fopen(path, "rb");
     if (!file) {
-        LOG_ERROR("FS", "Failed to open file for reading: " << path);
+        DEGITX_LOG_ERROR(kLogFs, "Failed to open file for reading: {}", path);
         return nullptr;
     }
     
     // Allocate buffer (+1 for null terminator)
     char* buffer = static_cast<char*>(malloc(file_size + 1));
     if (!buffer) {
-        LOG_ERROR("FS", "Failed to allocate memory for file: " << path);
+        DEGITX_LOG_ERROR(kLogFs, "Failed to allocate memory for file: {}", path);
         fclose(file);
         return nullptr;
     }
@@ -169,7 +169,7 @@ void* read_file_binary(const char* path, size_t* size_out) {
     
     FILE* file = fopen(path, "rb");
     if (!file) {
-        LOG_ERROR("FS", "Failed to open binary file for reading: " << path);
+        DEGITX_LOG_ERROR(kLogFs, "Failed to open binary file for reading: {}", path);
         return nullptr;
     }
     
@@ -179,7 +179,7 @@ void* read_file_binary(const char* path, size_t* size_out) {
     fseek(file, 0, SEEK_SET);
     
     if (file_size < 0) {
-        LOG_ERROR("FS", "Failed to get binary file size: " << path);
+        DEGITX_LOG_ERROR(kLogFs, "Failed to get binary file size: {}", path);
         fclose(file);
         return nullptr;
     }
@@ -187,7 +187,7 @@ void* read_file_binary(const char* path, size_t* size_out) {
     // Allocate buffer
     void* buffer = malloc(static_cast<size_t>(file_size));
     if (!buffer) {
-        LOG_ERROR("FS", "Failed to allocate memory for binary file: " << path);
+        DEGITX_LOG_ERROR(kLogFs, "Failed to allocate memory for binary file: {}", path);
         fclose(file);
         return nullptr;
     }
@@ -225,7 +225,7 @@ bool create_directories(const char* path) {
     size_t len = strlen(path);
     char* path_copy = static_cast<char*>(malloc(len + 1));
     if (!path_copy) {
-        LOG_ERROR("FS", "Failed to allocate memory for path copy in create_directories");
+        DEGITX_LOG_ERROR(kLogFs, "Failed to allocate memory for path copy in create_directories");
         return false;
     }
     
@@ -301,13 +301,13 @@ bool copy_file(const char* src_path, const char* dest_path) {
 
     FILE* src_file = fopen(src_path, "rb");
     if (!src_file) {
-        LOG_ERROR("FS", "Failed to open source file for copying: " << src_path);
+        DEGITX_LOG_ERROR(kLogFs, "Failed to open source file for copying: {}", src_path);
         return false;
     }
 
     FILE* dest_file = fopen(dest_path, "wb");
     if (!dest_file) {
-        LOG_ERROR("FS", "Failed to open destination file for copying: " << dest_path);
+        DEGITX_LOG_ERROR(kLogFs, "Failed to open destination file for copying: {}", dest_path);
         fclose(src_file);
         return false;
     }
@@ -318,14 +318,14 @@ bool copy_file(const char* src_path, const char* dest_path) {
 
     while ((bytes_read = fread(buffer, 1, sizeof(buffer), src_file)) > 0) {
         if (fwrite(buffer, 1, bytes_read, dest_file) != bytes_read) {
-            LOG_ERROR("FS", "Failed to write to destination file: " << dest_path);
+            DEGITX_LOG_ERROR(kLogFs, "Failed to write to destination file: {}", dest_path);
             success = false;
             break;
         }
     }
 
     if (ferror(src_file)) {
-        LOG_ERROR("FS", "Error reading from source file: " << src_path);
+        DEGITX_LOG_ERROR(kLogFs, "Error reading from source file: {}", src_path);
         success = false;
     }
 
@@ -436,19 +436,19 @@ bool write_file_chunk(const char* path, uint64_t offset, const void* data, size_
             std::string parent = get_parent_directory(path);
             if (!parent.empty() && !directory_exists(parent.c_str())) {
                 if (!create_directories(parent.c_str())) {
-                    LOG_ERROR("FS", "Failed to create directory: " << parent);
+                    DEGITX_LOG_ERROR(kLogFs, "Failed to create directory: {}", parent);
                     return false;
                 }
             }
             // Create new file with read+write mode (w+b is safe here since file doesn't exist)
             file = fopen(path, "w+b");
             if (!file) {
-                LOG_ERROR("FS", "Failed to create file for chunk writing: " << path);
+                DEGITX_LOG_ERROR(kLogFs, "Failed to create file for chunk writing: {}", path);
                 return false;
             }
         } else {
             // File exists but couldn't open - permission error or other issue
-            LOG_ERROR("FS", "Failed to open existing file for chunk writing: " << path);
+            DEGITX_LOG_ERROR(kLogFs, "Failed to open existing file for chunk writing: {}", path);
             return false;
         }
     }
@@ -459,7 +459,7 @@ bool write_file_chunk(const char* path, uint64_t offset, const void* data, size_
 #else
     if (fseeko(file, static_cast<off_t>(offset), SEEK_SET) != 0) {
 #endif
-        LOG_ERROR("FS", "Failed to seek to offset " << offset << " in file: " << path);
+        DEGITX_LOG_ERROR(kLogFs, "Failed to seek to offset {} in file: {}", offset, path);
         fclose(file);
         return false;
     }
@@ -468,7 +468,7 @@ bool write_file_chunk(const char* path, uint64_t offset, const void* data, size_
     fclose(file);
     
     if (written != size) {
-        LOG_ERROR("FS", "Failed to write complete chunk to file: " << path);
+        DEGITX_LOG_ERROR(kLogFs, "Failed to write complete chunk to file: {}", path);
         return false;
     }
     
@@ -480,7 +480,7 @@ bool read_file_chunk(const char* path, uint64_t offset, void* buffer, size_t siz
     
     FILE* file = fopen(path, "rb");
     if (!file) {
-        LOG_ERROR("FS", "Failed to open file for chunk reading: " << path);
+        DEGITX_LOG_ERROR(kLogFs, "Failed to open file for chunk reading: {}", path);
         return false;
     }
     
@@ -490,7 +490,7 @@ bool read_file_chunk(const char* path, uint64_t offset, void* buffer, size_t siz
 #else
     if (fseeko(file, static_cast<off_t>(offset), SEEK_SET) != 0) {
 #endif
-        LOG_ERROR("FS", "Failed to seek to offset " << offset << " in file: " << path);
+        DEGITX_LOG_ERROR(kLogFs, "Failed to seek to offset {} in file: {}", offset, path);
         fclose(file);
         return false;
     }
@@ -499,7 +499,7 @@ bool read_file_chunk(const char* path, uint64_t offset, void* buffer, size_t siz
     fclose(file);
     
     if (bytes_read != size) {
-        LOG_ERROR("FS", "Failed to read complete chunk from file: " << path);
+        DEGITX_LOG_ERROR(kLogFs, "Failed to read complete chunk from file: {}", path);
         return false;
     }
     
@@ -512,7 +512,7 @@ bool create_file_with_size(const char* path, uint64_t size) {
     
     FILE* file = fopen(path, "wb");
     if (!file) {
-        LOG_ERROR("FS", "Failed to create file with size: " << path);
+        DEGITX_LOG_ERROR(kLogFs, "Failed to create file with size: {}", path);
         return false;
     }
     
@@ -546,7 +546,7 @@ bool FileStream::open_read(const char* path) {
     close();
     if (!path) return false;
     f_ = fopen(path, "rb");
-    if (!f_) { LOG_ERROR("FS", "FileStream: cannot open for reading: " << path); return false; }
+    if (!f_) { DEGITX_LOG_ERROR(kLogFs, "FileStream: cannot open for reading: {}", path); return false; }
     return true;
 }
 
@@ -559,7 +559,7 @@ bool FileStream::open_write(const char* path) {
         if (!parent.empty() && !directory_exists(parent.c_str())) create_directories(parent.c_str());
         f_ = fopen(path, "w+b");           // create fresh
     }
-    if (!f_) { LOG_ERROR("FS", "FileStream: cannot open for writing: " << path); return false; }
+    if (!f_) { DEGITX_LOG_ERROR(kLogFs, "FileStream: cannot open for writing: {}", path); return false; }
     return true;
 }
 

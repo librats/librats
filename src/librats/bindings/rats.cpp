@@ -19,9 +19,11 @@
 #endif
 #include "librats/core/address.h"
 #include "librats/util/network_utils.h"
-#include "librats/util/logger.h"
+#include "librats/core/log.h"
+#include "librats/core/log_output.h"
 #include "librats/util/json.h"
 #include "librats/util/version.h"
+
 
 #include <atomic>
 #include <cstdlib>
@@ -355,9 +357,49 @@ const char* rats_close_reason_str(rats_close_reason_t reason) {
     return "RATS_CLOSE_UNKNOWN";
 }
 
+/* ─── Logging ───────────────────────────────────────────────────────────────── */
+
+namespace {
+
+namespace dlog = degitx::log;
+
+rats_log_level_t to_rats_level(dlog::Level level) {
+    switch (level) {
+    case dlog::Level::trace:
+    case dlog::Level::debug: return RATS_LOG_DEBUG;
+    case dlog::Level::info: return RATS_LOG_INFO;
+    case dlog::Level::warn: return RATS_LOG_WARN;
+    default: return RATS_LOG_ERROR;
+    }
+}
+
+// Hands records to a rats_log_cb, escaped (they quote network input). The logger never calls a
+// sink concurrently, so the two buffers are reused without a lock: the steady state allocates
+// nothing.
+class CallbackSink final : public dlog::Sink {
+public:
+    CallbackSink(rats_log_cb cb, void* user) : cb_(cb), user_(user) {}
+
+    void write(const dlog::Record& record) noexcept override {
+        category_.assign(record.category->name());
+        message_.clear();
+        dlog::append_escaped(message_, record.message);
+        cb_(user_, to_rats_level(record.level), category_.c_str(), message_.c_str());
+    }
+
+private:
+    rats_log_cb cb_;
+    void* user_;
+    std::string category_;
+    std::string message_;
+};
+
+} // namespace
+
 /* ─── Configuration and lifecycle ─────────────────────────────────────────── */
 
 rats_t rats_create(const rats_config_t* config) {
+    log_output::use_defaults();
     const rats_config_t defaults{};
     auto node_config = to_node_config(config ? *config : defaults);
     if (!node_config) {
@@ -381,8 +423,9 @@ rats_t rats_create(const rats_config_t* config) {
 
 void rats_destroy(rats_t node) {
     if (node && CallbackScope::inside(node)) {
-        LOG_ERROR("capi", "rats_destroy() called from inside one of the node's own callbacks; "
-                          "refused (it would join the calling thread). Destroy it from another thread.");
+        DEGITX_LOG_ERROR(kLogCapi, "rats_destroy() called from inside one of the node's own "
+                         "callbacks; refused (it would join the calling thread). "
+                         "Destroy it from another thread.");
         return;
     }
     delete node;
@@ -397,8 +440,9 @@ rats_error_t rats_start(rats_t node) {
 
 void rats_stop(rats_t node) {
     if (CallbackScope::inside(node)) {
-        LOG_ERROR("capi", "rats_stop() called from inside one of the node's own callbacks; "
-                          "refused (it would join the calling thread). Stop it from another thread.");
+        DEGITX_LOG_ERROR(kLogCapi, "rats_stop() called from inside one of the node's own "
+                         "callbacks; refused (it would join the calling thread). Stop "
+                         "it from another thread.");
         return;
     }
     node->node->stop();
@@ -1015,20 +1059,24 @@ rats_error_t rats_bt_remove_torrent(rats_t, const char*) { return fail(RATS_ERR_
 /* ─── Process-wide ────────────────────────────────────────────────────────── */
 
 void rats_set_log_level(rats_log_level_t level) {
-    // rats_log_level_t mirrors LogLevel value for value. Cast rather than name the
-    // enumerators: LogLevel::ERROR collides with the ERROR macro of <windows.h>.
-    if (level < RATS_LOG_DEBUG || level > RATS_LOG_ERROR) return;
-    Logger::getInstance().set_log_level(static_cast<LogLevel>(level));
+    switch (level) {
+    case RATS_LOG_DEBUG: return log_output::set_level(dlog::Level::debug);
+    case RATS_LOG_INFO: return log_output::set_level(dlog::Level::info);
+    case RATS_LOG_WARN: return log_output::set_level(dlog::Level::warn);
+    case RATS_LOG_ERROR: return log_output::set_level(dlog::Level::error);
+    default: return;
+    }
 }
 
 void rats_set_log_file(const char* path) {
-    auto& logger = Logger::getInstance();
-    if (path && *path) {
-        logger.set_log_file_path(path);
-        logger.set_file_logging_enabled(true);
-    } else {
-        logger.set_file_logging_enabled(false);
+    // Void in the C ABI since before it could fail: the failure goes to the log instead.
+    if (Status opened = log_output::set_file(path != nullptr ? path : ""); !opened) {
+        DEGITX_LOG_WARN(kLogCapi, "Not logging to a file: {}", opened.error().message());
     }
+}
+
+void rats_set_log_callback(rats_log_cb cb, void* user) {
+    log_output::set_sink(cb != nullptr ? std::make_shared<CallbackSink>(cb, user) : nullptr);
 }
 
 const char* rats_version_string(void) { return version::STRING; }

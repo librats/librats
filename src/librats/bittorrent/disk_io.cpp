@@ -1,6 +1,6 @@
 #include "librats/bittorrent/disk_io.h"
 
-#include "librats/bittorrent/log.h"
+#include "librats/core/log.h"
 #include "librats/crypto/digest.h"
 #include "librats/util/fs.h"
 
@@ -80,7 +80,7 @@ bool ThreadedDiskIo::ensure_file(std::size_t file_index) {
     const std::string parent = get_parent_directory(path.c_str());
     if (!parent.empty() && !directory_exists(parent.c_str())) {
         if (!create_directories(parent.c_str())) {
-            LOG_ERROR("bt.disk", "✗ failed to create directory " << parent);
+            DEGITX_LOG_ERROR(kLogBtDisk, "✗ failed to create directory {}", parent);
             return false;
         }
     }
@@ -90,12 +90,12 @@ bool ThreadedDiskIo::ensure_file(std::size_t file_index) {
         if (size > 0 && get_file_size(path.c_str()) < size) {
             const std::uint8_t zero = 0;
             if (!write_file_chunk(path, std::uint64_t(size - 1), &zero, 1)) {
-                LOG_ERROR("bt.disk", "✗ failed to extend file " << path << " to " << size << " bytes");
+                DEGITX_LOG_ERROR(kLogBtDisk, "✗ failed to extend file {} to {} bytes", path, size);
                 return false;
             }
         }
     } else if (!create_file_with_size(path, std::uint64_t(size))) {
-        LOG_ERROR("bt.disk", "✗ failed to create file " << path << " (" << size << " bytes)");
+        DEGITX_LOG_ERROR(kLogBtDisk, "✗ failed to create file {} ({} bytes)", path, size);
         return false;
     }
 

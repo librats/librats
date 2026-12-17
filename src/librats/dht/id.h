@@ -127,6 +127,12 @@ inline std::string to_hex(const NodeId& id) {
     return degitx::hex_encode(std::as_bytes(std::span{id}));
 }
 
+// The leading 8 hex digits, like a git short hash: enough to follow one contact across log
+// lines, where the full 40 are unreadable. to_hex() where the whole id matters.
+inline std::string short_hex(const NodeId& id) {
+    return degitx::hex_encode(std::as_bytes(std::span{id}).first(4));
+}
+
 // Parse 40 hex chars. Returns a zero-filled id if the input isn't exactly 40 valid
 // hex characters, so a malformed string can never be mistaken for a real id.
 inline NodeId from_hex(const std::string& hex) {

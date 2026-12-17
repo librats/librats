@@ -2,7 +2,7 @@
 
 #include "librats/bittorrent/bencode.h"
 #include "librats/bittorrent/byte_io.h"
-#include "librats/bittorrent/log.h"
+#include "librats/core/log.h"
 #include "librats/core/socket.h"
 #include "librats/util/http.h"
 #include "librats/util/network_utils.h"
@@ -320,10 +320,10 @@ void TrackerAnnouncer::announce(const TrackerRequest& req, PeerCallback on_peers
         std::thread([this, url, req, on_peers] {
             TrackerResponse resp = announce_to_tracker(url, req, timeout_ms_);
             if (resp.success)
-                LOG_DEBUG("bt.tracker", "← " << url << ": " << resp.peers.size() << " peers, interval "
-                                        << resp.interval << "s");
+                DEGITX_LOG_DEBUG(kLogBtTracker, "← {}: {} peers, interval {}s", url,
+                                 resp.peers.size(), resp.interval);
             else
-                LOG_DEBUG("bt.tracker", "✗ " << url << ": " << resp.failure_reason);
+                DEGITX_LOG_DEBUG(kLogBtTracker, "✗ {}: {}", url, resp.failure_reason);
             {
                 std::lock_guard<std::mutex> lk(mutex_);
                 if (!stopping_ && resp.success && poster_) {

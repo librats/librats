@@ -4,7 +4,7 @@
 #include "librats/dht/dht_runner.h"
 #include "librats/dht/persistence.h"
 #include "librats/dht/bep42.h"
-#include "librats/dht/log.h"
+#include "librats/core/log.h"
 #include "librats/util/network_utils.h"
 #include "librats/util/fs.h"
 
@@ -118,8 +118,8 @@ DhtClient::DhtClient(int port, const std::string& bind_address,
 
     degitx::sys::secure_random(std::as_writable_bytes(std::span{impl_->self}));
 
-    LOG_DEBUG("dht", "client created (" << (impl_->ipv6 ? "IPv6" : "IPv4")
-                     << ", port " << impl_->port << ", data_dir '" << impl_->data_directory << "')");
+    DEGITX_LOG_DEBUG(kLogDht, "client created ({}, port {}, data_dir '{}')",
+                     (impl_->ipv6 ? "IPv6" : "IPv4"), impl_->port, impl_->data_directory);
 }
 
 DhtClient::~DhtClient() { stop(); }
@@ -137,7 +137,8 @@ Status DhtClient::start() {
     }
     impl_->port = impl_->transport->port();  // record the actual bound port
     if (requested_port > 0 && impl_->port != requested_port)
-        LOG_WARN("dht", "port " << requested_port << " unavailable, bound ephemeral port " << impl_->port);
+        DEGITX_LOG_WARN(kLogDht, "port {} unavailable, bound ephemeral port {}", requested_port,
+                        impl_->port);
 
     // Restore our identity + a warm contact set if we've run here before. Only when a
     // data dir is configured: without one nothing is persisted (stop() saves under the
@@ -148,8 +149,8 @@ Status DhtClient::start() {
         NodeId loaded = impl_->self;
         if (dht::load_routing_table(routing_table_file_path(), loaded, contacts)) {
             impl_->self = loaded;
-            LOG_INFO("dht", "restored identity " << dht::short_hex(impl_->self)
-                            << " and " << contacts.size() << " contact(s) from disk");
+            DEGITX_LOG_INFO(kLogDht, "restored identity {} and {} contact(s) from disk",
+                            dht::short_hex(impl_->self), contacts.size());
         }
     }
     // Another node's contacts besides: its id is its own, never taken.
@@ -157,8 +158,8 @@ Status DhtClient::start() {
         NodeId theirs{};
         std::vector<dht::NodeEntry> seeds;
         if (dht::load_routing_table(table_path(impl_->seed_directory, impl_->ipv6), theirs, seeds)) {
-            LOG_INFO("dht", "seeded with " << seeds.size() << " contact(s) of "
-                            << impl_->seed_directory);
+            DEGITX_LOG_INFO(kLogDht, "seeded with {} contact(s) of {}", seeds.size(),
+                            impl_->seed_directory);
             contacts.insert(contacts.end(), seeds.begin(), seeds.end());
         }
     }
@@ -179,7 +180,7 @@ Status DhtClient::start() {
             const auto snapshot = impl_->node->routing_table().good_contacts();
             write_routing_table(routing_table_file_path(), impl_->data_directory,
                                 impl_->node->self(), snapshot);
-            LOG_DEBUG("dht", "autosaved " << snapshot.size() << " contact(s)");
+            DEGITX_LOG_DEBUG(kLogDht, "autosaved {} contact(s)", snapshot.size());
         });
     }
 
@@ -187,8 +188,8 @@ Status DhtClient::start() {
     // into the facade is recognised from its very first invocation.
     impl_->runner->start([impl = impl_.get()] { tls_loop_owner = impl; });
     impl_->running.store(true);
-    LOG_INFO("dht", "started, node " << dht::short_hex(impl_->self) << ", "
-                    << (impl_->ipv6 ? "IPv6" : "IPv4") << " on port " << impl_->port);
+    DEGITX_LOG_INFO(kLogDht, "started, node {}, {} on port {}", dht::short_hex(impl_->self),
+                    (impl_->ipv6 ? "IPv6" : "IPv4"), impl_->port);
     return {};
 }
 
@@ -199,7 +200,7 @@ void DhtClient::stop() {
     // so it would be waiting on itself no matter how the lock behaved.
     std::unique_lock<std::shared_mutex> lock(impl_->lifetime);
     if (!impl_->running.exchange(false)) return;
-    LOG_INFO("dht", "stopping");
+    DEGITX_LOG_INFO(kLogDht, "stopping");
     if (impl_->runner) impl_->runner->stop();  // join the loop thread first
 
     // Single-threaded again: persist (only when a data dir is configured, to avoid
@@ -209,13 +210,13 @@ void DhtClient::stop() {
         const auto contacts = impl_->node->routing_table().good_contacts();
         write_routing_table(routing_table_file_path(), impl_->data_directory,
                             impl_->node->self(), contacts);
-        LOG_INFO("dht", "saved " << contacts.size() << " contact(s) to disk");
+        DEGITX_LOG_INFO(kLogDht, "saved {} contact(s) to disk", contacts.size());
     }
 
     impl_->runner.reset();
     impl_->node.reset();
     impl_->transport.reset();
-    LOG_INFO("dht", "stopped");
+    DEGITX_LOG_INFO(kLogDht, "stopped");
 }
 
 void DhtClient::shutdown_immediate() { stop(); }
@@ -230,7 +231,7 @@ uint16_t DhtClient::get_port() const {
 bool DhtClient::bootstrap(const std::vector<HostEndpoint>& bootstrap_nodes) {
     const auto lock = impl_->lock_lifetime();
     if (!impl_->running.load()) {
-        LOG_WARN("dht", "bootstrap ignored — client not running");
+        DEGITX_LOG_WARN(kLogDht, "bootstrap ignored — client not running");
         return false;
     }
     // Resolve hostnames (and filter by family) before the seeds reach the engine: it
@@ -239,11 +240,11 @@ bool DhtClient::bootstrap(const std::vector<HostEndpoint>& bootstrap_nodes) {
     // block, so do it here on the caller's thread, not on the DHT loop.
     auto resolved = resolve_bootstrap_nodes(bootstrap_nodes, impl_->ipv6);
     if (resolved.empty()) {
-        LOG_WARN("dht", "bootstrap failed — no usable " << (impl_->ipv6 ? "IPv6" : "IPv4")
-                        << " node(s) among " << bootstrap_nodes.size() << " seed(s)");
+        DEGITX_LOG_WARN(kLogDht, "bootstrap failed — no usable {} node(s) among {} seed(s)",
+                        (impl_->ipv6 ? "IPv6" : "IPv4"), bootstrap_nodes.size());
         return false;  // nothing usable for our family
     }
-    LOG_INFO("dht", "bootstrapping via " << resolved.size() << " seed(s)");
+    DEGITX_LOG_INFO(kLogDht, "bootstrapping via {} seed(s)", resolved.size());
     impl_->runner->post([this, resolved] {
         impl_->node->set_bootstrap_nodes(resolved);  // reused by spider reseed
         impl_->node->bootstrap(resolved, Impl::now());
@@ -267,8 +268,8 @@ bool DhtClient::find_peers(const InfoHash& info_hash, PeerDiscoveryCallback call
         // the same nodes. If a search for this hash is already running, drop the
         // duplicate — the in-flight lookup keeps delivering peers to its subscriber.
         if (impl_->node->lookup_active(info_hash, /*announce=*/false)) {
-            LOG_DEBUG("dht", "find_peers " << dht::short_hex(info_hash)
-                             << " skipped — search already active");
+            DEGITX_LOG_DEBUG(kLogDht, "find_peers {} skipped — search already active",
+                             dht::short_hex(info_hash));
             return;
         }
         impl_->node->find_peers(
@@ -296,8 +297,8 @@ bool DhtClient::announce_peer(const InfoHash& info_hash, uint16_t port, PeerDisc
         // Dedup, same rationale as find_peers: don't stack a second announce traversal
         // for a hash that's still announcing (one announce ran ~28s in the wild).
         if (impl_->node->lookup_active(info_hash, /*announce=*/true)) {
-            LOG_DEBUG("dht", "announce " << dht::short_hex(info_hash)
-                             << " skipped — announce already active");
+            DEGITX_LOG_DEBUG(kLogDht, "announce {} skipped — announce already active",
+                             dht::short_hex(info_hash));
             return;
         }
         impl_->node->announce_peer(
@@ -344,8 +345,8 @@ void DhtClient::set_external_ip(const std::string& ip_str) {
     NodeId regenerated;
     if (dht::generate_node_id_from_ip(*ip, regenerated)) {
         impl_->self = regenerated;
-        LOG_INFO("dht", "external IP " << ip_str << " set before start, node id → "
-                        << dht::short_hex(impl_->self));
+        DEGITX_LOG_INFO(kLogDht, "external IP {} set before start, node id → {}", ip_str,
+                        dht::short_hex(impl_->self));
     }
 }
 
@@ -438,7 +439,7 @@ bool DhtClient::load_routing_table() {
     impl_->self = loaded;
     if (impl_->running.load() && impl_->node)
         impl_->on_loop([this, &contacts] { impl_->node->routing_table().load_contacts(contacts); return 0; });
-    LOG_DEBUG("dht", "loaded " << contacts.size() << " contact(s) from disk");
+    DEGITX_LOG_DEBUG(kLogDht, "loaded {} contact(s) from disk", contacts.size());
     return true;
 }
 

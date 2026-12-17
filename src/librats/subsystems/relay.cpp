@@ -7,7 +7,7 @@
 #include "librats/peer/peer.h"
 #include "librats/peer/peer_info.h"
 #include "librats/subsystems/hole_punch_service.h"
-#include "librats/util/logger.h"
+#include "librats/core/log.h"
 
 #include <degitx/sys/random.hpp>
 
@@ -641,8 +641,8 @@ void Relay::State::handle_open(const PeerId& from, uint32_t circuit, ByteView bo
         return;
     }
 
-    LOG_INFO("relay", "Carrying a circuit from " << from.short_hex() << " to "
-              << dst->short_hex() << (meter->cid ? " (forwarding datagrams)" : ""));
+    DEGITX_LOG_INFO(kLogRelay, "Carrying a circuit from {} to {}{}", from.short_hex(),
+                    dst->short_hex(), (meter->cid ? " (forwarding datagrams)" : ""));
 
     Bytes msg = message(kOpIncoming, far_id, PeerId::kSize + 4 + 8);
     append_id(msg, from);
@@ -695,8 +695,8 @@ void Relay::State::handle_incoming(const PeerId& from, uint32_t circuit, ByteVie
                  : circuits->adopt_circuit(from, std::make_unique<RelayLink>(incoming),
                                            ConnRole::Inbound, /*connected=*/true);
     if (!route) {
-        LOG_DEBUG("relay", "Not taking a circuit from " << src->short_hex() << ": "
-                  << route.error().message());
+        DEGITX_LOG_DEBUG(kLogRelay, "Not taking a circuit from {}: {}", src->short_hex(),
+                         route.error().message());
         // Forwarded: the ForwardedCircuit has already closed the circuit toward the
         // relay and released the leg.
         if (cid != 0) return;
@@ -713,8 +713,8 @@ void Relay::State::handle_incoming(const PeerId& from, uint32_t circuit, ByteVie
     put_u32(msg, config.window);
     if (cid != 0) put_u64(msg, cid);
     send(from, msg);
-    LOG_INFO("relay", "Accepted a circuit from " << src->short_hex() << " via "
-              << from.short_hex() << (cid ? " (forwarded datagrams)" : ""));
+    DEGITX_LOG_INFO(kLogRelay, "Accepted a circuit from {} via {}{}", src->short_hex(),
+                    from.short_hex(), (cid ? " (forwarded datagrams)" : ""));
 }
 
 // ── Messages that are either ours to act on or ours to forward ──────────────
@@ -781,8 +781,9 @@ void Relay::State::accept_leg(const PeerId& carrier, uint32_t circuit, uint32_t 
                  : circuits->adopt_circuit(carrier, std::make_unique<RelayLink>(stream),
                                            ConnRole::Outbound, /*connected=*/false);
     if (!route) {
-        LOG_DEBUG("relay", "Circuit to " << target.short_hex() << " via " << carrier.short_hex()
-                  << " did not become a connection: " << route.error().message());
+        DEGITX_LOG_DEBUG(kLogRelay, "Circuit to {} via {} did not become a connection: {}",
+                         target.short_hex(), carrier.short_hex(),
+                         route.error().message());
         // A forwarded circuit has already said so to the relay and been released;
         // a stream that never became a connection has not.
         if (cid == 0) abandon_leg(carrier, circuit);
@@ -817,8 +818,8 @@ void Relay::State::handle_deny(const PeerId& from, uint32_t circuit, ByteView bo
 
     const Dropped dropped = take_leg(from, circuit);
     if (!dropped.found) return;
-    LOG_DEBUG("relay", "Circuit through " << from.short_hex() << " refused: "
-              << deny_text(reason));
+    DEGITX_LOG_DEBUG(kLogRelay, "Circuit through {} refused: {}", from.short_hex(),
+                     deny_text(reason));
     if (dropped.circuit)
         wake(dropped.route, dropped.circuit->on_closed(CloseReason::ConnectFailed, /*orderly=*/false));
     circuits->close_circuit(dropped.route, CloseReason::ConnectFailed);
@@ -1006,7 +1007,7 @@ void Relay::State::handle_probe_none(const PeerId& from, ByteView body) {
     if (open_now) {
         advance(*target);
     } else if (give_up) {
-        LOG_DEBUG("relay", "No relay holds " << target->short_hex());
+        DEGITX_LOG_DEBUG(kLogRelay, "No relay holds {}", target->short_hex());
         finish_attempt(*target, /*succeeded=*/false);
     }
 }
@@ -1069,8 +1070,8 @@ Status Relay::State::begin_attempt(const PeerId& target) {
     append_id(msg, target);
     for (const PeerId& candidate : candidates) send(candidate, msg);
 
-    LOG_DEBUG("relay", "Asking " << candidates.size() << " peer(s) for a way to "
-              << target.short_hex());
+    DEGITX_LOG_DEBUG(kLogRelay, "Asking {} peer(s) for a way to {}", candidates.size(),
+                     target.short_hex());
     return {};
 }
 
@@ -1156,10 +1157,11 @@ void Relay::State::on_peer_connected(const Peer& peer) {
     // the peer table prefers the direct link at both ends and swaps the route with
     // no disconnect event — the application never sees the seam.
     if (HolePunchService* hole_punch = punch.load()) {
-        LOG_INFO("relay", "Relayed peer " << peer.id().short_hex()
-                  << " is up; trying to replace the circuit with a direct link");
+        DEGITX_LOG_INFO(kLogRelay, "Relayed peer {} is up; trying to replace the circuit with a "
+                        "direct link", peer.id().short_hex());
         if (Status punching = hole_punch->punch(peer.id()); !punching)
-            LOG_DEBUG("relay", "No punch to " << peer.id().short_hex() << ": " << punching.error().message());
+            DEGITX_LOG_DEBUG(kLogRelay, "No punch to {}: {}", peer.id().short_hex(),
+                             punching.error().message());
     }
 }
 
@@ -1198,8 +1200,8 @@ void Relay::State::on_peer_disconnected(const PeerId& id, CloseReason reason) {
             const bool lost = reason == CloseReason::PeerReset ||
                               reason == CloseReason::IdleTimeout;
             if (lost && config.avoid_lost.count() > 0 && running.load()) {
-                LOG_INFO("relay", "Lost " << id.short_hex() << " through "
-                          << carrier->second.short_hex() << "; other relays first for a while");
+                DEGITX_LOG_INFO(kLogRelay, "Lost {} through {}; other relays first for a while",
+                                id.short_hex(), carrier->second.short_hex());
                 avoided[id] = Avoided{carrier->second, Clock::now() + config.avoid_lost};
             }
             carried_by.erase(carrier);
@@ -1486,7 +1488,7 @@ void Relay::State::tick() {
     }
 
     for (const PeerId& target : timed_out) {
-        LOG_DEBUG("relay", "No relay found for " << target.short_hex());
+        DEGITX_LOG_DEBUG(kLogRelay, "No relay found for {}", target.short_hex());
         finish_attempt(target, /*succeeded=*/false);
     }
     for (const PeerId& target : to_advance) advance(target);
@@ -1562,8 +1564,8 @@ void Relay::attach(NodeContext& ctx) {
 
 Status Relay::start() {
     if (!state_->circuits) {
-        LOG_WARN("relay", "No CircuitService is published; this node can relay for others "
-                          "but cannot itself be relayed");
+        DEGITX_LOG_WARN(kLogRelay, "No CircuitService is published; this node can relay for "
+                        "others but cannot itself be relayed");
     }
     // Resolved here rather than in attach(): HolePunch may be attached after us, and
     // every attach() runs before any start().

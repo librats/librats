@@ -37,7 +37,7 @@
 
 
 #include "librats/util/network_utils.h"
-#include "librats/util/logger.h"
+#include "librats/core/log.h"
 #include <cstring>
 #include <iostream>
 #include <vector>
@@ -49,10 +49,6 @@
 #endif
 
 // Network utilities module logging macros
-#define LOG_NETUTILS_DEBUG(message) LOG_DEBUG("network_utils", message)
-#define LOG_NETUTILS_INFO(message)  LOG_INFO("network_utils", message)
-#define LOG_NETUTILS_WARN(message)  LOG_WARN("network_utils", message)
-#define LOG_NETUTILS_ERROR(message) LOG_ERROR("network_utils", message)
 
 namespace librats {
 namespace network_utils {
@@ -62,7 +58,7 @@ namespace network_utils {
 namespace {
 
 std::vector<std::string> get_local_interface_addresses_v4() {
-    LOG_NETUTILS_DEBUG("Getting local IPv4 interface addresses");
+    DEGITX_LOG_DEBUG(kLogNetworkUtils, "Getting local IPv4 interface addresses");
     
     std::vector<std::string> addresses;
     
@@ -78,7 +74,7 @@ std::vector<std::string> get_local_interface_addresses_v4() {
     do {
         pAddresses = static_cast<IP_ADAPTER_ADDRESSES*>(malloc(outBufLen));
         if (pAddresses == nullptr) {
-            LOG_NETUTILS_ERROR("Memory allocation failed for GetAdaptersAddresses");
+            DEGITX_LOG_ERROR(kLogNetworkUtils, "Memory allocation failed for GetAdaptersAddresses");
             return addresses;
         }
 
@@ -103,14 +99,14 @@ std::vector<std::string> get_local_interface_addresses_v4() {
                     inet_ntop(AF_INET, &sockaddr_ipv4->sin_addr, ip_str, INET_ADDRSTRLEN);
                     std::string ip_address(ip_str);
                     addresses.push_back(ip_address);
-                    LOG_NETUTILS_DEBUG("Found local IPv4 address: " << ip_address);
+                    DEGITX_LOG_DEBUG(kLogNetworkUtils, "Found local IPv4 address: {}", ip_address);
                 }
                 pUnicast = pUnicast->Next;
             }
             pCurrAddresses = pCurrAddresses->Next;
         }
     } else {
-        LOG_NETUTILS_ERROR("GetAdaptersAddresses failed with error: " << dwRetVal);
+        DEGITX_LOG_ERROR(kLogNetworkUtils, "GetAdaptersAddresses failed with error: {}", dwRetVal);
     }
 
     if (pAddresses) {
@@ -121,7 +117,7 @@ std::vector<std::string> get_local_interface_addresses_v4() {
     struct ifaddrs *ifaddr, *ifa;
     
     if (getifaddrs(&ifaddr) == -1) {
-        LOG_NETUTILS_ERROR("getifaddrs failed");
+        DEGITX_LOG_ERROR(kLogNetworkUtils, "getifaddrs failed");
         return addresses;
     }
 
@@ -135,19 +131,20 @@ std::vector<std::string> get_local_interface_addresses_v4() {
             inet_ntop(AF_INET, &addr_in.sin_addr, ip_str, INET_ADDRSTRLEN);
             std::string ip_address(ip_str);
             addresses.push_back(ip_address);
-            LOG_NETUTILS_DEBUG("Found local IPv4 address: " << ip_address << " on interface " << ifa->ifa_name);
+            DEGITX_LOG_DEBUG(kLogNetworkUtils, "Found local IPv4 address: {} on interface {}",
+                             ip_address, ifa->ifa_name);
         }
     }
 
     freeifaddrs(ifaddr);
 #endif
     
-    LOG_NETUTILS_DEBUG("Found " << addresses.size() << " local IPv4 addresses");
+    DEGITX_LOG_DEBUG(kLogNetworkUtils, "Found {} local IPv4 addresses", addresses.size());
     return addresses;
 }
 
 std::vector<std::string> get_local_interface_addresses_v6() {
-    LOG_NETUTILS_DEBUG("Getting local IPv6 interface addresses");
+    DEGITX_LOG_DEBUG(kLogNetworkUtils, "Getting local IPv6 interface addresses");
     
     std::vector<std::string> addresses;
     
@@ -163,7 +160,7 @@ std::vector<std::string> get_local_interface_addresses_v6() {
     do {
         pAddresses = static_cast<IP_ADAPTER_ADDRESSES*>(malloc(outBufLen));
         if (pAddresses == nullptr) {
-            LOG_NETUTILS_ERROR("Memory allocation failed for GetAdaptersAddresses");
+            DEGITX_LOG_ERROR(kLogNetworkUtils, "Memory allocation failed for GetAdaptersAddresses");
             return addresses;
         }
 
@@ -188,14 +185,14 @@ std::vector<std::string> get_local_interface_addresses_v6() {
                     inet_ntop(AF_INET6, &sockaddr_ipv6->sin6_addr, ip_str, INET6_ADDRSTRLEN);
                     std::string ip_address(ip_str);
                     addresses.push_back(ip_address);
-                    LOG_NETUTILS_DEBUG("Found local IPv6 address: " << ip_address);
+                    DEGITX_LOG_DEBUG(kLogNetworkUtils, "Found local IPv6 address: {}", ip_address);
                 }
                 pUnicast = pUnicast->Next;
             }
             pCurrAddresses = pCurrAddresses->Next;
         }
     } else {
-        LOG_NETUTILS_ERROR("GetAdaptersAddresses failed with error: " << dwRetVal);
+        DEGITX_LOG_ERROR(kLogNetworkUtils, "GetAdaptersAddresses failed with error: {}", dwRetVal);
     }
 
     if (pAddresses) {
@@ -206,7 +203,7 @@ std::vector<std::string> get_local_interface_addresses_v6() {
     struct ifaddrs *ifaddr, *ifa;
     
     if (getifaddrs(&ifaddr) == -1) {
-        LOG_NETUTILS_ERROR("getifaddrs failed");
+        DEGITX_LOG_ERROR(kLogNetworkUtils, "getifaddrs failed");
         return addresses;
     }
 
@@ -220,14 +217,15 @@ std::vector<std::string> get_local_interface_addresses_v6() {
             inet_ntop(AF_INET6, &addr_in6.sin6_addr, ip_str, INET6_ADDRSTRLEN);
             std::string ip_address(ip_str);
             addresses.push_back(ip_address);
-            LOG_NETUTILS_DEBUG("Found local IPv6 address: " << ip_address << " on interface " << ifa->ifa_name);
+            DEGITX_LOG_DEBUG(kLogNetworkUtils, "Found local IPv6 address: {} on interface {}",
+                             ip_address, ifa->ifa_name);
         }
     }
 
     freeifaddrs(ifaddr);
 #endif
     
-    LOG_NETUTILS_DEBUG("Found " << addresses.size() << " local IPv6 addresses");
+    DEGITX_LOG_DEBUG(kLogNetworkUtils, "Found {} local IPv6 addresses", addresses.size());
     return addresses;
 }
 
@@ -236,15 +234,15 @@ std::vector<std::string> get_local_interface_addresses_v6() {
 // ── Public API ──────────────────────────────────────────────────────────────
 
 std::string resolve_hostname(const std::string& hostname) {
-    LOG_NETUTILS_DEBUG("Resolving hostname: " << hostname);
+    DEGITX_LOG_DEBUG(kLogNetworkUtils, "Resolving hostname: {}", hostname);
     
     if (hostname.empty()) {
-        LOG_NETUTILS_DEBUG("Empty hostname provided");
+        DEGITX_LOG_DEBUG(kLogNetworkUtils, "Empty hostname provided");
         return "";
     }
     
     if (is_valid_ipv4(hostname)) {
-        LOG_NETUTILS_DEBUG("Already an IP address: " << hostname);
+        DEGITX_LOG_DEBUG(kLogNetworkUtils, "Already an IP address: {}", hostname);
         return hostname;
     }
     
@@ -256,9 +254,11 @@ std::string resolve_hostname(const std::string& hostname) {
     int status = getaddrinfo(hostname.c_str(), nullptr, &hints, &result);
     if (status != 0) {
 #ifdef _WIN32
-        LOG_NETUTILS_ERROR("Failed to resolve hostname " << hostname << ": " << WSAGetLastError());
+        DEGITX_LOG_ERROR(kLogNetworkUtils, "Failed to resolve hostname {}: {}", hostname,
+                         WSAGetLastError());
 #else
-        LOG_NETUTILS_ERROR("Failed to resolve hostname " << hostname << ": " << gai_strerror(status));
+        DEGITX_LOG_ERROR(kLogNetworkUtils, "Failed to resolve hostname {}: {}", hostname,
+                         gai_strerror(status));
 #endif
         return "";
     }
@@ -270,20 +270,20 @@ std::string resolve_hostname(const std::string& hostname) {
     
     freeaddrinfo(result);
     
-    LOG_NETUTILS_DEBUG("Resolved " << hostname << " to " << ip_str);
+    DEGITX_LOG_DEBUG(kLogNetworkUtils, "Resolved {} to {}", hostname, ip_str);
     return std::string(ip_str);
 }
 
 std::string resolve_hostname_v6(const std::string& hostname) {
-    LOG_NETUTILS_DEBUG("Resolving hostname to IPv6: " << hostname);
+    DEGITX_LOG_DEBUG(kLogNetworkUtils, "Resolving hostname to IPv6: {}", hostname);
     
     if (hostname.empty()) {
-        LOG_NETUTILS_DEBUG("Empty hostname provided");
+        DEGITX_LOG_DEBUG(kLogNetworkUtils, "Empty hostname provided");
         return "";
     }
     
     if (is_valid_ipv6(hostname)) {
-        LOG_NETUTILS_DEBUG("Already an IPv6 address: " << hostname);
+        DEGITX_LOG_DEBUG(kLogNetworkUtils, "Already an IPv6 address: {}", hostname);
         return hostname;
     }
 
@@ -294,7 +294,7 @@ std::string resolve_hostname_v6(const std::string& hostname) {
     // endpoints over an AF_INET6 socket, so getpeername()/remote_ip() reported
     // "::ffff:127.0.0.1" instead of "127.0.0.1"
     if (is_valid_ipv4(hostname)) {
-        LOG_NETUTILS_DEBUG("IPv4 literal has no IPv6 form: " << hostname);
+        DEGITX_LOG_DEBUG(kLogNetworkUtils, "IPv4 literal has no IPv6 form: {}", hostname);
         return "";
     }
 
@@ -306,9 +306,11 @@ std::string resolve_hostname_v6(const std::string& hostname) {
     int status = getaddrinfo(hostname.c_str(), nullptr, &hints, &result);
     if (status != 0) {
 #ifdef _WIN32
-        LOG_NETUTILS_DEBUG("Failed to resolve hostname " << hostname << " to IPv6: " << WSAGetLastError());
+        DEGITX_LOG_DEBUG(kLogNetworkUtils, "Failed to resolve hostname {} to IPv6: {}", hostname,
+                         WSAGetLastError());
 #else
-        LOG_NETUTILS_DEBUG("Failed to resolve hostname " << hostname << " to IPv6: " << gai_strerror(status));
+        DEGITX_LOG_DEBUG(kLogNetworkUtils, "Failed to resolve hostname {} to IPv6: {}", hostname,
+                         gai_strerror(status));
 #endif
         return "";
     }
@@ -320,7 +322,7 @@ std::string resolve_hostname_v6(const std::string& hostname) {
     
     freeaddrinfo(result);
     
-    LOG_NETUTILS_DEBUG("Resolved " << hostname << " to IPv6 " << ip_str);
+    DEGITX_LOG_DEBUG(kLogNetworkUtils, "Resolved {} to IPv6 {}", hostname, ip_str);
     return std::string(ip_str);
 }
 
@@ -457,7 +459,7 @@ bool is_public_ip(const std::string& ip) {
 }
 
 std::vector<std::string> get_local_interface_addresses() {
-    LOG_NETUTILS_DEBUG("Getting all local interface addresses (IPv4 and IPv6)");
+    DEGITX_LOG_DEBUG(kLogNetworkUtils, "Getting all local interface addresses (IPv4 and IPv6)");
     
     std::vector<std::string> addresses;
     
@@ -467,8 +469,9 @@ std::vector<std::string> get_local_interface_addresses() {
     auto ipv6_addresses = get_local_interface_addresses_v6();
     addresses.insert(addresses.end(), ipv6_addresses.begin(), ipv6_addresses.end());
     
-    LOG_NETUTILS_DEBUG("Found " << addresses.size() << " total local interface addresses ("
-                      << ipv4_addresses.size() << " IPv4, " << ipv6_addresses.size() << " IPv6)");
+    DEGITX_LOG_DEBUG(kLogNetworkUtils, "Found {} total local interface addresses ({} IPv4, {} "
+                     "IPv6)", addresses.size(), ipv4_addresses.size(),
+                     ipv6_addresses.size());
 
     return addresses;
 }
@@ -519,7 +522,7 @@ std::vector<std::string> get_default_gateways() {
             }
         }
     } else {
-        LOG_NETUTILS_DEBUG("GetAdaptersInfo failed with error: " << ret);
+        DEGITX_LOG_DEBUG(kLogNetworkUtils, "GetAdaptersInfo failed with error: {}", ret);
     }
 #elif defined(__linux__)
     // /proc/net/route columns: Iface Destination Gateway Flags ... (hex, little-endian)
@@ -591,14 +594,14 @@ std::vector<std::string> get_default_gateways() {
             }
         }
     } else {
-        LOG_NETUTILS_DEBUG("PF_ROUTE sysctl for default gateway failed");
+        DEGITX_LOG_DEBUG(kLogNetworkUtils, "PF_ROUTE sysctl for default gateway failed");
     }
 #endif
 
     // Always add heuristics as a fallback so callers have something to try
     append_gateway_heuristics(gateways);
 
-    LOG_NETUTILS_DEBUG("Detected " << gateways.size() << " default gateway candidate(s)");
+    DEGITX_LOG_DEBUG(kLogNetworkUtils, "Detected {} default gateway candidate(s)", gateways.size());
     return gateways;
 }
 

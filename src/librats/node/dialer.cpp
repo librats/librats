@@ -1,5 +1,5 @@
 #include "librats/node/dialer.h"
-#include "librats/util/logger.h"
+#include "librats/core/log.h"
 
 #include <algorithm>
 #include <utility>
@@ -63,7 +63,7 @@ void Dialer::dial(const std::string& host, uint16_t port) {
         if (!empty) started = start_next(target);
     }
 
-    if (empty) LOG_WARN("dialer", "No transport enabled; cannot dial " << host << ":" << port);
+    if (empty) DEGITX_LOG_WARN(kLogDialer, "No transport enabled; cannot dial {}:{}", host, port);
 
     // Never with the lock held: a failure handler may well dial again (that is
     // what a reconnection policy does), and this mutex is not recursive.
@@ -145,8 +145,8 @@ bool Dialer::start_next(const std::shared_ptr<Target>& target) {
         const PeerRoute route{reactor.index(), id};
         target->routes.push_back(route);
         attempts_.emplace(Key{route.reactor, route.conn}, target);
-        LOG_DEBUG("dialer", "Dialing " << target->host << ":" << target->port
-                  << " over " << to_string(kind));
+        DEGITX_LOG_DEBUG(kLogDialer, "Dialing {}:{} over {}", target->host, target->port,
+                         to_string(kind));
 
         if (!target->pending.empty()) arm_fallback(target, reactor);
         return true;
@@ -173,8 +173,8 @@ void Dialer::arm_fallback(const std::shared_ptr<Target>& target, Reactor& reacto
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (stopped_ || live->won || live->pending.empty()) return;
-                LOG_DEBUG("dialer", "Racing the fallback transport for "
-                          << live->host << ":" << live->port);
+                DEGITX_LOG_DEBUG(kLogDialer, "Racing the fallback transport for {}:{}", live->host,
+                                 live->port);
                 if (!start_next(live) && live->routes.empty()) {
                     failed = true;
                     host   = live->host;

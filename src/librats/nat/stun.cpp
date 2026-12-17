@@ -7,7 +7,7 @@
 
 #include "librats/nat/stun.h"
 #include "librats/crypto/digest.h"
-#include "librats/util/logger.h"
+#include "librats/core/log.h"
 #include "librats/util/network_utils.h"
 
 #include <degitx/core/crc.hpp>
@@ -35,10 +35,6 @@ namespace librats {
 // Logging Macros
 // ============================================================================
 
-#define LOG_STUN_DEBUG(msg) LOG_DEBUG("stun", msg)
-#define LOG_STUN_INFO(msg) LOG_INFO("stun", msg)
-#define LOG_STUN_WARN(msg) LOG_WARN("stun", msg)
-#define LOG_STUN_ERROR(msg) LOG_ERROR("stun", msg)
 
 // ============================================================================
 // MD5 for long-term credentials (simplified)
@@ -726,12 +722,12 @@ StunClient& StunClient::operator=(StunClient&&) noexcept = default;
 StunResult StunClient::binding_request(const std::string& server, 
                                        uint16_t port,
                                        int timeout_ms) {
-    LOG_STUN_INFO("Sending STUN binding request to " << server << ":" << port);
+    DEGITX_LOG_INFO(kLogStun, "Sending STUN binding request to {}:{}", server, port);
     
     // Create UDP socket
     socket_t sock = create_udp_socket(0);
     if (!is_valid_socket(sock)) {
-        LOG_STUN_ERROR("Failed to create UDP socket");
+        DEGITX_LOG_ERROR(kLogStun, "Failed to create UDP socket");
         StunResult result;
         result.error = StunError(StunErrorCode::ServerError, "Failed to create socket");
         return result;
@@ -767,14 +763,14 @@ StunResult StunClient::binding_request_with_socket(socket_t socket,
         std::chrono::duration_cast<std::chrono::milliseconds>(end_time - start_time).count());
     
     if (!response) {
-        LOG_STUN_WARN("STUN binding request timed out");
+        DEGITX_LOG_WARN(kLogStun, "STUN binding request timed out");
         result.error = StunError(StunErrorCode::ServerError, "Request timed out");
         return result;
     }
     
     if (response->is_error_response()) {
         result.error = response->get_error();
-        LOG_STUN_WARN("STUN error response: " << static_cast<int>(result.error->code));
+        DEGITX_LOG_WARN(kLogStun, "STUN error response: {}", static_cast<int>(result.error->code));
         return result;
     }
     
@@ -789,8 +785,8 @@ StunResult StunClient::binding_request_with_socket(socket_t socket,
         
         if (result.mapped_address) {
             result.success = true;
-            LOG_STUN_INFO("STUN binding success: " << result.mapped_address->to_string() 
-                         << " (RTT: " << result.rtt_ms << "ms)");
+            DEGITX_LOG_INFO(kLogStun, "STUN binding success: {} (RTT: {}ms)",
+                            result.mapped_address->to_string(), result.rtt_ms);
         } else {
             result.error = StunError(StunErrorCode::ServerError, "No mapped address in response");
         }
@@ -818,11 +814,11 @@ std::optional<StunMessage> StunClient::send_request(socket_t socket,
         // Send request
         int sent = send_udp_data(socket, data, server, port);
         if (sent <= 0) {
-            LOG_STUN_ERROR("Failed to send STUN request");
+            DEGITX_LOG_ERROR(kLogStun, "Failed to send STUN request");
             return std::nullopt;
         }
         
-        LOG_STUN_DEBUG("Sent STUN request (attempt " << (attempt + 1) << ", RTO: " << rto << "ms)");
+        DEGITX_LOG_DEBUG(kLogStun, "Sent STUN request (attempt {}, RTO: {}ms)", (attempt + 1), rto);
         
         // Wait for response with current RTO
         int wait_time = (std::min)(rto, timeout_ms - total_time);

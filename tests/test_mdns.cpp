@@ -1,7 +1,6 @@
 #include <gtest/gtest.h>
 #include "test_status.h"
 #include "librats/mdns/mdns.h"
-#include "librats/util/logger.h"
 #include "librats/core/socket.h"  // Add socket header for init/cleanup functions
 #include <algorithm>
 #include <iostream>

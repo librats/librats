@@ -278,6 +278,9 @@ set(LIBRARY_SOURCES
     src/librats/core/notifier.h
     src/librats/core/event_bus.h
     src/librats/core/service_registry.h
+    src/librats/core/log.h
+    src/librats/core/log_output.h
+    src/librats/core/log_output.cpp
 
 # util/ — networking helpers, OS/filesystem, logging, version
     src/librats/util/network_utils.h
@@ -290,8 +293,6 @@ set(LIBRARY_SOURCES
     src/librats/util/os.cpp
     src/librats/util/fs.h
     src/librats/util/fs.cpp
-    src/librats/util/logger.h
-    src/librats/util/logger.cpp
     src/librats/util/json.h
     src/librats/util/json.cpp
     src/librats/util/version.cpp
@@ -420,7 +421,6 @@ set(LIBRARY_SOURCES
     src/librats/dht/krpc.cpp
 # dht/ modular layer (rewrite in progress) — leaf types
     src/librats/dht/id.h
-    src/librats/dht/log.h
     src/librats/dht/node_entry.h
     src/librats/dht/bep42.h
     src/librats/dht/bep42.cpp
@@ -453,7 +453,6 @@ set(LIBRARY_SOURCES
 
 # mdns/ — local-network service discovery
     src/librats/mdns/mdns.h
-    src/librats/mdns/log.h
     src/librats/mdns/mdns.cpp
 
 # crypto/ — the primitives (SHA, BLAKE2, ChaCha20-Poly1305, X25519, HKDF, CRC) are degitx
@@ -605,7 +604,7 @@ target_link_libraries(rats PUBLIC Threads::Threads)
 # no more of common than it needs; the installed ratsConfig.cmake asks for the same
 # list. PUBLIC for the static library, whose consumers link common themselves;
 # PRIVATE for the shared one, which contains its copy.
-set(RATS_DEGITX_COMPONENTS core crypto sys)
+set(RATS_DEGITX_COMPONENTS core crypto log sys)
 list(TRANSFORM RATS_DEGITX_COMPONENTS PREPEND "degitx::" OUTPUT_VARIABLE _rats_degitx_targets)
 if(RATS_SHARED_LIBRARY)
     target_link_libraries(rats PRIVATE ${_rats_degitx_targets})
@@ -662,19 +661,6 @@ else()
 endif()
 
 if(RATS_TARGET_IS_ANDROID)
-    # The logger routes console output through __android_log_print, because an app's
-    # stdout/stderr go nowhere on Android. This is used from librats/util/logger.h,
-    # i.e. from consumers of the static library too, so the dependency is PUBLIC.
-    # Only search for it when the NDK toolchain file configured a sysroot to search;
-    # with a bare NDK clang, find_library would look at host paths, so let the driver
-    # resolve -llog out of its own sysroot instead.
-    if(ANDROID)
-        find_library(log-lib log)
-        target_link_libraries(rats PUBLIC ${log-lib})
-    else()
-        target_link_libraries(rats PUBLIC log)
-    endif()
-
     # API 24 is the floor (bionic's getifaddrs() and _FILE_OFFSET_BITS=64 start
     # there). Asking the compiler covers both ways of building, see above.
     check_cxx_source_compiles("

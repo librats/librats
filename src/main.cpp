@@ -44,13 +44,15 @@
 #include "librats/core/address.h"
 #include "librats/util/fs.h"
 #include "librats/util/json.h"
-#include "librats/util/logger.h"
 #ifdef RATS_BITTORRENT
 #include "librats/subsystems/bittorrent.h"
 #endif
 #ifdef RATS_STORAGE
 #include "librats/storage/storage.h"
 #endif
+
+#include <degitx/log/logger.hpp>
+#include <degitx/log/sinks.hpp>
 
 #include <cstdint>
 #include <iostream>
@@ -176,11 +178,15 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    // In a Debug build (NDEBUG undefined) surface the full DEBUG-level log; a
-    // Release build keeps the default INFO threshold.
+    // The library's log goes to the console (stderr): the full DEBUG level in a Debug build,
+    // INFO in a Release one. Delivery is asynchronous, so a slow terminal never holds up a
+    // reactor thread; if the logging thread cannot start, records are written synchronously.
+    degitx::log::add_sink(degitx::log::console_sink());
 #ifndef NDEBUG
-    Logger::getInstance().set_log_level(LogLevel::DEBUG);
+    // A bare level is always a valid specification.
+    static_cast<void>(degitx::log::set_levels("debug"));
 #endif
+    const auto async_logging = degitx::log::AsyncLogging::start();
 
     NodeConfig config;
     config.listen_port = static_cast<uint16_t>(std::stoi(argv[1]));

@@ -1,7 +1,7 @@
 #include "librats/storage/storage.h"
 #include "librats/node/node_context.h"
 #include "librats/util/fs.h"
-#include "librats/util/logger.h"
+#include "librats/core/log.h"
 
 #include <degitx/core/crc.hpp>
 
@@ -14,10 +14,6 @@
 #include <cstdio>
 
 // Define logging module for this file
-#define LOG_STORAGE_INFO(message) LOG_INFO("storage", message)
-#define LOG_STORAGE_ERROR(message) LOG_ERROR("storage", message)
-#define LOG_STORAGE_WARN(message) LOG_WARN("storage", message)
-#define LOG_STORAGE_DEBUG(message) LOG_DEBUG("storage", message)
 
 namespace librats {
 
@@ -275,18 +271,19 @@ void StorageManager::initialize() {
         create_directories(config_.data_directory.c_str());
         // A store that cannot be read starts empty; the next save replaces it.
         if (Status loaded = load(); !loaded)
-            LOG_STORAGE_ERROR("Starting empty: " << loaded.error().message());
+            DEGITX_LOG_ERROR(kLogStorage, "Starting empty: {}", loaded.error().message());
         persistence_thread_ = std::thread(&StorageManager::persistence_thread_loop, this);
     }
 
-    LOG_STORAGE_INFO("StorageManager initialized with data directory: " << config_.data_directory);
+    DEGITX_LOG_INFO(kLogStorage, "StorageManager initialized with data directory: {}",
+                    config_.data_directory);
 }
 
 void StorageManager::shutdown() {
     // Idempotent: safe to call from both stop() and the destructor.
     if (!running_.exchange(false)) return;
 
-    LOG_STORAGE_INFO("StorageManager shutting down...");
+    DEGITX_LOG_INFO(kLogStorage, "StorageManager shutting down...");
 
     stop_sync_thread();
 
@@ -308,10 +305,10 @@ void StorageManager::shutdown() {
         needs_save = dirty_;
     }
     if (config_.persist_to_disk && needs_save) {
-        if (Status saved = save(); !saved) LOG_STORAGE_ERROR(saved.error().message());
+        if (Status saved = save(); !saved) DEGITX_LOG_ERROR(kLogStorage, "{}", saved.error().message());
     }
 
-    LOG_STORAGE_INFO("StorageManager shut down");
+    DEGITX_LOG_INFO(kLogStorage, "StorageManager shut down");
 }
 
 void StorageManager::persistence_thread_loop() {
@@ -328,7 +325,7 @@ void StorageManager::persistence_thread_loop() {
         if (dirty_) {
             lock.unlock();
             // Still dirty, so the next round tries again.
-            if (Status saved = save(); !saved) LOG_STORAGE_ERROR(saved.error().message());
+            if (Status saved = save(); !saved) DEGITX_LOG_ERROR(kLogStorage, "{}", saved.error().message());
         }
     }
 }
@@ -479,7 +476,8 @@ Status StorageManager::put_internal(const std::string& key, StorageValueType typ
     // Notify change callback
     notify_change(event);
 
-    LOG_STORAGE_DEBUG("Put key '" << key << "' with type " << storage_value_type_to_string(type));
+    DEGITX_LOG_DEBUG(kLogStorage, "Put key '{}' with type {}", key,
+                     storage_value_type_to_string(type));
     return {};
 }
 
@@ -563,7 +561,7 @@ std::optional<librats::Json> StorageManager::get_json(const std::string& key) co
         std::string json_str = deserialize_string(it->second.data);
         return librats::Json::parse(json_str);
     } catch (const std::exception& e) {
-        LOG_STORAGE_ERROR("Failed to parse JSON for key '" << key << "': " << e.what());
+        DEGITX_LOG_ERROR(kLogStorage, "Failed to parse JSON for key '{}': {}", key, e.what());
         return std::nullopt;
     }
 }
@@ -623,7 +621,7 @@ Status StorageManager::remove(const std::string& key) {
     // Notify change callback
     notify_change(event);
 
-    LOG_STORAGE_DEBUG("Deleted key '" << key << "'");
+    DEGITX_LOG_DEBUG(kLogStorage, "Deleted key '{}'", key);
     return {};
 }
 
@@ -696,7 +694,7 @@ void StorageManager::clear() {
     // A key someone else removed in the meantime is gone either way.
     for (const auto& key : keys_to_delete) static_cast<void>(remove(key));
 
-    LOG_STORAGE_INFO("Cleared all entries");
+    DEGITX_LOG_INFO(kLogStorage, "Cleared all entries");
 }
 
 //=============================================================================
@@ -719,7 +717,7 @@ Status StorageManager::save() {
             std::lock_guard<std::mutex> dirty_lock(persistence_mutex_);
             dirty_ = false;
         }
-        LOG_STORAGE_DEBUG("Saved " << entries_.size() << " entries to disk");
+        DEGITX_LOG_DEBUG(kLogStorage, "Saved {} entries to disk", entries_.size());
     }
 
     return result;
@@ -734,14 +732,14 @@ Status StorageManager::load() {
 
     std::string data_path = get_data_file_path();
     if (!file_exists(data_path.c_str())) {
-        LOG_STORAGE_DEBUG("No existing data file found at " << data_path);
+        DEGITX_LOG_DEBUG(kLogStorage, "No existing data file found at {}", data_path);
         return {};  // Not an error, just no data yet
     }
 
     Status result = read_data_file();
 
     if (result) {
-        LOG_STORAGE_INFO("Loaded " << entries_.size() << " entries from disk");
+        DEGITX_LOG_INFO(kLogStorage, "Loaded {} entries from disk", entries_.size());
     }
 
     return result;
@@ -763,7 +761,7 @@ size_t StorageManager::compact() {
 
     if (removed > 0) {
         mark_dirty();
-        LOG_STORAGE_INFO("Compacted storage, removed " << removed << " tombstones");
+        DEGITX_LOG_INFO(kLogStorage, "Compacted storage, removed {} tombstones", removed);
     }
 
     return removed;
@@ -790,7 +788,7 @@ Status StorageManager::request_sync() {
 
     send_sync_request(peer_id);
 
-    LOG_STORAGE_INFO("Requested sync from peer " << peer_id.short_hex());
+    DEGITX_LOG_INFO(kLogStorage, "Requested sync from peer {}", peer_id.short_hex());
     return {};
 }
 
@@ -885,8 +883,8 @@ librats::Json StorageManager::get_statistics_json() const {
 void StorageManager::on_storage_message(const PeerId& from, ByteView payload) {
     if (payload.empty()) return;
     if (payload.size() > kMaxInboundMessage) {
-        LOG_STORAGE_WARN("Oversized storage message (" << payload.size() << " B) from "
-                         << from.short_hex() << "; ignored");
+        DEGITX_LOG_WARN(kLogStorage, "Oversized storage message ({} B) from {}; ignored",
+                        payload.size(), from.short_hex());
         return;
     }
 
@@ -899,11 +897,12 @@ void StorageManager::on_storage_message(const PeerId& from, ByteView payload) {
         StorageEntry entry;
         size_t bytes_read = 0;
         if (!StorageEntry::deserialize(p, n, 1, entry, bytes_read)) {
-            LOG_STORAGE_WARN("Malformed storage entry from " << from.short_hex());
+            DEGITX_LOG_WARN(kLogStorage, "Malformed storage entry from {}", from.short_hex());
             return;
         }
         if (!entry.verify_checksum()) {
-            LOG_STORAGE_WARN("Checksum mismatch on entry '" << entry.key << "' from " << from.short_hex());
+            DEGITX_LOG_WARN(kLogStorage, "Checksum mismatch on entry '{}' from {}", entry.key,
+                            from.short_hex());
             return;
         }
 
@@ -947,8 +946,8 @@ void StorageManager::on_storage_message(const PeerId& from, ByteView payload) {
             stats_.sync_chunks_received++;
         }
 
-        LOG_STORAGE_DEBUG("Snapshot chunk from " << from.short_hex() << ": " << count
-                          << " entries, " << applied << " applied" << (last ? " (last)" : ""));
+        DEGITX_LOG_DEBUG(kLogStorage, "Snapshot chunk from {}: {} entries, {} applied{}",
+                         from.short_hex(), count, applied, (last ? " (last)" : ""));
         if (!last) break;
 
         {
@@ -957,14 +956,14 @@ void StorageManager::on_storage_message(const PeerId& from, ByteView payload) {
             initial_sync_complete_ = true;
             last_sync_time_        = std::chrono::steady_clock::now();
         }
-        LOG_STORAGE_INFO("Snapshot from " << from.short_hex() << " complete");
+        DEGITX_LOG_INFO(kLogStorage, "Snapshot from {} complete", from.short_hex());
         if (sync_complete_callback_) sync_complete_callback_(true, "");
         break;
     }
 
     default:
-        LOG_STORAGE_WARN("Unknown storage opcode " << static_cast<int>(p[0])
-                         << " from " << from.short_hex());
+        DEGITX_LOG_WARN(kLogStorage, "Unknown storage opcode {} from {}", static_cast<int>(p[0]),
+                        from.short_hex());
         break;
     }
 }
@@ -978,8 +977,8 @@ uint32_t StorageManager::apply_chunk(const PeerId& from, const uint8_t* data, si
         StorageEntry entry;
         size_t bytes_read = 0;
         if (!StorageEntry::deserialize(data, size, offset, entry, bytes_read)) {
-            LOG_STORAGE_WARN("Truncated snapshot chunk from " << from.short_hex()
-                             << " at entry " << i);
+            DEGITX_LOG_WARN(kLogStorage, "Truncated snapshot chunk from {} at entry {}",
+                            from.short_hex(), i);
             break;
         }
         offset += bytes_read;
@@ -1140,7 +1139,8 @@ void StorageManager::send_sync_request(const PeerId& peer_id) {
     // was already full — the peer will ask us for a snapshot on its own side
     // anyway, and this request is retried the next time it connects.
     if (!network_->send(peer_id, MessageType::Storage, ByteView(msg))) {
-        LOG_STORAGE_DEBUG("Sync request to " << peer_id.short_hex() << " queued behind a full link");
+        DEGITX_LOG_DEBUG(kLogStorage, "Sync request to {} queued behind a full link",
+                         peer_id.short_hex());
     }
 
     {
@@ -1148,7 +1148,7 @@ void StorageManager::send_sync_request(const PeerId& peer_id) {
         stats_.sync_requests_sent++;
     }
 
-    LOG_STORAGE_DEBUG("Sent sync request to peer " << peer_id.short_hex());
+    DEGITX_LOG_DEBUG(kLogStorage, "Sent sync request to peer {}", peer_id.short_hex());
 }
 
 void StorageManager::schedule_snapshot(const PeerId& peer, bool requested_by_peer) {
@@ -1296,8 +1296,8 @@ StorageManager::ChunkResult StorageManager::stream_snapshot_chunk(const PeerId& 
         stats_.entries_sent += count;
     }
 
-    LOG_STORAGE_DEBUG("Snapshot chunk to " << peer.short_hex() << ": " << count << " entries, "
-                      << msg.size() << " B" << (done ? " (last)" : ""));
+    DEGITX_LOG_DEBUG(kLogStorage, "Snapshot chunk to {}: {} entries, {} B{}", peer.short_hex(),
+                     count, msg.size(), (done ? " (last)" : ""));
     if (done) return ChunkResult::Finished;
     return room ? ChunkResult::Continue : ChunkResult::Blocked;
 }
@@ -1307,8 +1307,8 @@ bool StorageManager::apply_remote_entry(const StorageEntry& entry, StorageChange
     // value this node would then have to re-serialize into every snapshot it
     // serves — and one big enough to blow through a send queue on its way out.
     if (entry.data.size() > config_.max_value_size) {
-        LOG_STORAGE_WARN("Remote entry '" << entry.key << "' of " << entry.data.size()
-                         << " B exceeds maximum " << config_.max_value_size << "; rejected");
+        DEGITX_LOG_WARN(kLogStorage, "Remote entry '{}' of {} B exceeds maximum {}; rejected",
+                        entry.key, entry.data.size(), config_.max_value_size);
         return false;
     }
     if (entry.key.empty()) return false;
@@ -1484,7 +1484,8 @@ Status StorageManager::read_data_file() {
 
             // Verify checksum
             if (!entry.verify_checksum()) {
-                LOG_STORAGE_WARN("Checksum mismatch for entry '" << entry.key << "', skipping");
+                DEGITX_LOG_WARN(kLogStorage, "Checksum mismatch for entry '{}', skipping",
+                                entry.key);
                 offset += bytes_read;
                 continue;
             }

@@ -1,5 +1,5 @@
 #include "librats/bittorrent/piece_picker.h"
-#include "librats/bittorrent/log.h"
+#include "librats/core/log.h"
 #include "librats/bittorrent/types.h"  // kBlockSize
 
 #include <degitx/sys/random.hpp>
@@ -342,8 +342,7 @@ std::vector<PieceBlock> PiecePicker::pick_blocks(const Bitfield& peer_have, int 
             if (blk.state != BlockState::Requested) continue;
             if (std::find(blk.peers.begin(), blk.peers.end(), peer) != blk.peers.end()) continue;
             result.push_back(PieceBlock{piece, b});
-            if (!endgame_) LOG_DEBUG("bt.picker", "entering end-game (" << pieces_left_
-                                                  << " piece(s) left, all in progress)");
+            if (!endgame_) DEGITX_LOG_DEBUG(kLogBtPicker, "entering end-game ({} piece(s) left, all in progress)", pieces_left_);
             endgame_ = true;
             return result;  // one busy block per pick
         }

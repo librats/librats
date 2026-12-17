@@ -1,6 +1,6 @@
 #include "librats/subsystems/pubsub.h"
 #include "librats/node/node_context.h"
-#include "librats/util/logger.h"
+#include "librats/core/log.h"
 
 #include <degitx/sys/random.hpp>
 

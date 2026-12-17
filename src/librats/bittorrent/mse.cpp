@@ -1,6 +1,6 @@
 #include "librats/bittorrent/mse.h"
 #include "librats/bittorrent/byte_io.h"
-#include "librats/bittorrent/log.h"
+#include "librats/core/log.h"
 #include <degitx/core/random.hpp>
 #include <degitx/crypto/sha1.hpp>
 #include <degitx/sys/random.hpp>

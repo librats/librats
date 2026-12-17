@@ -1,6 +1,6 @@
 #include "librats/transport/connection.h"
 #include "librats/transport/reactor.h"
-#include "librats/util/logger.h"
+#include "librats/core/log.h"
 
 #include <algorithm>
 
@@ -48,9 +48,9 @@ bool Connection::send(FrameHeader header, ByteView payload, Deadline deadline, u
     // A live message is only ever delivered whole, so the receiver holds all of one
     // until its last piece is in; this is the bound both ends agree on.
     if (is_live(deadline) && payload.size() > SendOptions::kMaxLivePayload) {
-        LOG_WARN("connection", "Peer " << remote_id_.short_hex() << " refused a "
-                 << payload.size() << " B live message: past the " << SendOptions::kMaxLivePayload
-                 << " B a live message may carry");
+        DEGITX_LOG_WARN(kLogConnection, "Peer {} refused a {} B live message: past the {} B a "
+                        "live message may carry", remote_id_.short_hex(),
+                        payload.size(), SendOptions::kMaxLivePayload);
         return false;
     }
 
@@ -60,9 +60,9 @@ bool Connection::send(FrameHeader header, ByteView payload, Deadline deadline, u
     // waiting cannot help either — no amount of draining makes it fit — so the
     // honest answer is a refusal, with nothing queued and the connection untouched.
     if (payload.size() > transport_->max_payload()) {
-        LOG_WARN("connection", "Peer " << remote_id_.short_hex() << " refused a "
-                 << payload.size() << " B message: past the " << transport_->max_payload()
-                 << " B the transport can carry; split it");
+        DEGITX_LOG_WARN(kLogConnection, "Peer {} refused a {} B message: past the {} B the "
+                        "transport can carry; split it", remote_id_.short_hex(),
+                        payload.size(), transport_->max_payload());
         return false;
     }
 
@@ -82,9 +82,9 @@ bool Connection::send(FrameHeader header, ByteView payload, Deadline deadline, u
     // over, and a byte stream cannot survive one of them going missing.
     const size_t backlog_before = backlog();
     if (backlog_before > send_high_water_) {
-        LOG_WARN("connection", "Peer " << remote_id_.short_hex() << " offered more with "
-                 << backlog_before << " B still queued past the high-water mark ("
-                 << send_high_water_ << " B); closing as slow consumer");
+        DEGITX_LOG_WARN(kLogConnection, "Peer {} offered more with {} B still queued past the "
+                        "high-water mark ({} B); closing as slow consumer",
+                        remote_id_.short_hex(), backlog_before, send_high_water_);
         fail(CloseReason::SlowConsumer);
         reactor_.close(id_, CloseReason::SlowConsumer);
         return false;
@@ -171,9 +171,9 @@ void Connection::transport_established(const PeerId& remote) {
     state_     = ConnState::Established;
     remote_id_ = remote;
     cancel_establish_timer();
-    LOG_DEBUG("connection", "Peer " << remote_id_.short_hex() << " established ("
-              << (role_ == ConnRole::Inbound ? "inbound" : "outbound")
-              << (is_secure() ? ", encrypted)" : ", plaintext)"));
+    DEGITX_LOG_DEBUG(kLogConnection, "Peer {} established ({}{}", remote_id_.short_hex(),
+                     (role_ == ConnRole::Inbound ? "inbound" : "outbound"),
+                     (is_secure() ? ", encrypted)" : ", plaintext)"));
     delegate_.on_established(*this);
 }
 

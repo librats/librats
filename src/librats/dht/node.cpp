@@ -2,7 +2,7 @@
 #include "librats/dht/announce.h"
 #include "librats/dht/bep42.h"
 #include "librats/dht/krpc.h"
-#include "librats/dht/log.h"
+#include "librats/core/log.h"
 
 #include <degitx/core/random.hpp>
 #include <degitx/sys/random.hpp>
@@ -102,8 +102,9 @@ void Node::handle_query(const KrpcMessage& msg, const Address& from, TimePoint n
     const bool use_neighbor = false;
 #endif
 
-    LOG_DEBUG("dht.rpc", "<- " << KrpcProtocol::query_type_to_string(msg.query_type)
-                         << " from " << from.to_string() << " (" << short_hex(msg.sender_id) << ")");
+    DEGITX_LOG_DEBUG(kLogDhtRpc, "<- {} from {} ({})",
+                     KrpcProtocol::query_type_to_string(msg.query_type),
+                     from.to_string(), short_hex(msg.sender_id));
 
     // Organic senders join the routing table; crawled IPs are kept out of it.
     auto learn = [&](const NodeId& sender) {
@@ -155,7 +156,8 @@ void Node::handle_query(const KrpcMessage& msg, const Address& from, TimePoint n
             const bool skip_token = false;
 #endif
             if (!skip_token && !tokens_.verify(from, msg.info_hash, msg.token, now)) {
-                LOG_DEBUG("dht.rpc", "announce_peer from " << from.to_string() << " rejected: invalid token");
+                DEGITX_LOG_DEBUG(kLogDhtRpc, "announce_peer from {} rejected: invalid token",
+                                 from.to_string());
                 send_message(KrpcProtocol::create_error(msg.transaction_id,
                                  KrpcErrorCode::ProtocolError, "Invalid token"), from);
                 return;
@@ -221,11 +223,11 @@ void Node::bootstrap(const std::vector<Address>& nodes, TimePoint now) {
     auto boot = std::make_unique<FindPeers>(table_, rpc_, self_, self_,
         FindPeers::PeersCallback{},
         [this](const std::vector<Address>&) {
-            LOG_INFO("dht.find", "bootstrap complete — routing table: " << table_.size()
-                                 << " node(s), " << table_.bucket_count() << " bucket(s)");
+            DEGITX_LOG_INFO(kLogDhtFind, "bootstrap complete — routing table: {} node(s), {} "
+                            "bucket(s)", table_.size(), table_.bucket_count());
         });
-    LOG_DEBUG("dht.find", "bootstrap lookup L" << boot->id() << ": " << nodes.size()
-                          << " seed(s), table=" << table_.size());
+    DEGITX_LOG_DEBUG(kLogDhtFind, "bootstrap lookup L{}: {} seed(s), table={}", boot->id(),
+                     nodes.size(), table_.size());
     boot->set_want(want());
     for (const auto& ep : nodes) boot->add_seed(ep);
     FindPeers& ref = *boot;
@@ -237,22 +239,22 @@ void Node::find_peers(const InfoHash& info_hash, FindPeers::PeersCallback on_pee
                       FindPeers::DoneCallback on_done, TimePoint now) {
     // Peers as they arrive — the actual endpoints, so progress is visible mid-lookup.
     auto peers = [info_hash, cb = std::move(on_peers)](const std::vector<Address>& fresh) {
-        LOG_DEBUG("dht.find", "find_peers " << short_hex(info_hash) << ": +" << fresh.size()
-                              << " peer(s): " << format_peers(fresh));
+        DEGITX_LOG_DEBUG(kLogDhtFind, "find_peers {}: +{} peer(s): {}", short_hex(info_hash),
+                         fresh.size(), format_peers(fresh));
         if (cb) cb(fresh);
     };
     // The result line: total peers, how long it took, and (capped) which ones.
     auto done = [this, info_hash, start = now, cb = std::move(on_done)](const std::vector<Address>& all) {
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now_ - start).count();
-        LOG_DEBUG("dht.find", "find_peers " << short_hex(info_hash) << " → " << all.size()
-                             << " peer(s) in " << (ms < 0 ? 0 : ms) << "ms"
-                             << (all.empty() ? "" : ": " + format_peers(all)));
+        DEGITX_LOG_DEBUG(kLogDhtFind, "find_peers {} → {} peer(s) in {}ms{}", short_hex(info_hash),
+                         all.size(), (ms < 0 ? 0 : ms),
+                         (all.empty() ? "" : ": " + format_peers(all)));
         if (cb) cb(all);
     };
     auto lookup = std::make_unique<FindPeers>(table_, rpc_, self_, info_hash,
                                               std::move(peers), std::move(done));
-    LOG_DEBUG("dht.find", "find_peers " << short_hex(info_hash) << " L" << lookup->id()
-                          << " started (table=" << table_.size() << ")");
+    DEGITX_LOG_DEBUG(kLogDhtFind, "find_peers {} L{} started (table={})", short_hex(info_hash),
+                     lookup->id(), table_.size());
     start_lookup(std::move(lookup), now);
 }
 
@@ -262,20 +264,21 @@ void Node::announce_peer(const InfoHash& info_hash, uint16_t port, bool implied_
     // peers along the way too. Stream them as they arrive (like find_peers), so a caller
     // that both announces and wants peers needs only this one lookup, not a second one.
     auto peers = [info_hash, cb = std::move(on_peers)](const std::vector<Address>& fresh) {
-        LOG_DEBUG("dht.find", "announce " << short_hex(info_hash) << ": +" << fresh.size()
-                              << " peer(s): " << format_peers(fresh));
+        DEGITX_LOG_DEBUG(kLogDhtFind, "announce {}: +{} peer(s): {}", short_hex(info_hash),
+                         fresh.size(), format_peers(fresh));
         if (cb) cb(fresh);
     };
     auto done = [this, info_hash, start = now, cb = std::move(on_done)](const std::vector<Address>& all) {
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now_ - start).count();
-        LOG_DEBUG("dht.find", "announce " << short_hex(info_hash) << " complete in "
-                             << (ms < 0 ? 0 : ms) << "ms (" << all.size() << " peer(s) seen)");
+        DEGITX_LOG_DEBUG(kLogDhtFind, "announce {} complete in {}ms ({} peer(s) seen)",
+                         short_hex(info_hash), (ms < 0 ? 0 : ms), all.size());
         if (cb) cb(all);
     };
     auto lookup = std::make_unique<Announce>(table_, rpc_, self_, info_hash, port, implied_port,
                                              std::move(peers), std::move(done));
-    LOG_DEBUG("dht.find", "announce " << short_hex(info_hash) << " L" << lookup->id() << " on port " << port
-                          << (implied_port ? " (implied)" : "") << " started (table=" << table_.size() << ")");
+    DEGITX_LOG_DEBUG(kLogDhtFind, "announce {} L{} on port {}{} started (table={})",
+                     short_hex(info_hash), lookup->id(), port,
+                     (implied_port ? " (implied)" : ""), table_.size());
     start_lookup(std::move(lookup), now);
 }
 
@@ -322,10 +325,9 @@ void Node::tick(TimePoint now) {
     // the live state is visible over time without tracing every event. describe() is only
     // built when DEBUG is actually enabled (the macro guards on the level).
     if (now - last_state_log_ >= kStateLogInterval) {
-        LOG_DEBUG("dht", "activity: " << lookups_.size() << " lookup(s), "
-                         << rpc_.outstanding() << " rpc in-flight, "
-                         << peers_.hash_count() << " stored hash(es)");
-        LOG_DEBUG("dht.route", table_.describe());
+        DEGITX_LOG_DEBUG(kLogDht, "activity: {} lookup(s), {} rpc in-flight, {} stored hash(es)",
+                         lookups_.size(), rpc_.outstanding(), peers_.hash_count());
+        DEGITX_LOG_DEBUG(kLogDhtRoute, "{}", table_.describe());
         last_state_log_ = now;
     }
 }
@@ -343,8 +345,8 @@ void Node::maybe_update_external_ip(const IpAddress& reported_ip, const Address&
 
     if (!ip_voters_.insert(from.ip).second) return;  // one vote per distinct responder
     const int votes = ++ip_votes_[reported_ip];
-    LOG_DEBUG("dht", "external IP vote: " << reported_ip.to_string() << " (" << votes << "/"
-                     << kExternalIpVoteThreshold << ", from " << from.ip.to_string() << ")");
+    DEGITX_LOG_DEBUG(kLogDht, "external IP vote: {} ({}/{}, from {})", reported_ip.to_string(),
+                     votes, kExternalIpVoteThreshold, from.ip.to_string());
     if (votes >= kExternalIpVoteThreshold) {
         ip_votes_.clear();
         ip_voters_.clear();
@@ -359,7 +361,7 @@ void Node::set_external_ip(const IpAddress& ip) {
     external_address_ = ip;
 
     if (verify_node_id_for_ip(self_, ip)) {  // our id already matches this address
-        if (changed) LOG_INFO("dht", "external address is " << ip.to_string() << " (node id already BEP 42-compliant)");
+        if (changed) DEGITX_LOG_INFO(kLogDht, "external address is {} (node id already BEP 42-compliant)", ip.to_string());
         return;
     }
 
@@ -367,8 +369,8 @@ void Node::set_external_ip(const IpAddress& ip) {
     if (!generate_node_id_from_ip(ip, new_id)) return;
     self_ = new_id;
     table_.set_self(new_id);  // re-bucket everything against the new id
-    LOG_INFO("dht", "external address is " << ip.to_string() << ", regenerated node id "
-                    << short_hex(self_) << " (BEP 42)");
+    DEGITX_LOG_INFO(kLogDht, "external address is {}, regenerated node id {} (BEP 42)",
+                    ip.to_string(), short_hex(self_));
 }
 
 std::vector<HostEndpoint> Node::default_bootstrap_nodes() {

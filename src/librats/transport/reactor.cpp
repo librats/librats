@@ -4,7 +4,7 @@
 #include "librats/transport/tcp_link.h"
 #include "librats/transport/udp_streams.h"
 #include "librats/core/ip_address.h"
-#include "librats/util/logger.h"
+#include "librats/core/log.h"
 #include "librats/util/network_utils.h"
 
 #include <cstring>
@@ -84,8 +84,8 @@ void Reactor::post(Task task) {
     // caught by the final drain in run()) the task will never run. Enqueue anyway
     // so its captures are released at destruction, but flag the dropped work.
     if (!running_.load(std::memory_order_acquire))
-        LOG_DEBUG("reactor", "Reactor " << static_cast<int>(index_)
-                  << " post() after stop; task may not run");
+        DEGITX_LOG_DEBUG(kLogReactor, "Reactor {} post() after stop; task may not run",
+                         static_cast<int>(index_));
     tasks_.push(std::move(task));
     wakeup_.signal();
 }
@@ -97,8 +97,8 @@ void Reactor::execute(Task task) {
 
 ConnId Reactor::connect(std::string host, int port, TransportKind kind, DialProfile profile) {
     if (kind == TransportKind::Udp && !mux_) {
-        LOG_DEBUG("reactor", "Reactor " << static_cast<int>(index_)
-                  << " has no datagram transport; refusing UDP dial to " << host << ":" << port);
+        DEGITX_LOG_DEBUG(kLogReactor, "Reactor {} has no datagram transport; refusing UDP dial to "
+                         "{}:{}", static_cast<int>(index_), host, port);
         return kInvalidConnId;
     }
 
@@ -118,7 +118,7 @@ void Reactor::start_dial(ConnId id, const std::string& host, int port, Transport
     if (kind == TransportKind::Udp) {
         const auto target = resolve_dial_target(host, port, mux_->family());
         if (!target) {
-            LOG_DEBUG("reactor", "Cannot resolve " << host << " for a UDP dial");
+            DEGITX_LOG_DEBUG(kLogReactor, "Cannot resolve {} for a UDP dial", host);
             abort_dial(id, host, port);
             return;
         }
@@ -130,8 +130,8 @@ void Reactor::start_dial(ConnId id, const std::string& host, int port, Transport
         // never had a chance would be indistinguishable from a peer that is merely
         // slow to answer.
         if (!family_can_reach(mux_->family(), target->ip.is_v6())) {
-            LOG_DEBUG("reactor", "Datagram socket cannot reach " << target->to_string()
-                      << "; leaving " << host << ":" << port << " to the other transport");
+            DEGITX_LOG_DEBUG(kLogReactor, "Datagram socket cannot reach {}; leaving {}:{} to the "
+                             "other transport", target->to_string(), host, port);
             abort_dial(id, host, port);
             return;
         }
@@ -145,7 +145,7 @@ void Reactor::start_dial(ConnId id, const std::string& host, int port, Transport
 
     socket_t sock = tcp_connect_start(host, port);
     if (!is_valid_socket(sock)) {
-        LOG_DEBUG("reactor", "Outbound connect to " << host << ":" << port << " failed to start");
+        DEGITX_LOG_DEBUG(kLogReactor, "Outbound connect to {}:{} failed to start", host, port);
         abort_dial(id, host, port);
         return;
     }
@@ -307,8 +307,8 @@ void Reactor::set_interest(socket_t sock, uint32_t events) {
 
 void Reactor::run() {
     thread_id_ = std::this_thread::get_id();
-    LOG_INFO("reactor", "Reactor " << static_cast<int>(index_)
-             << " started (backend: " << poller_->name() << ")");
+    DEGITX_LOG_INFO(kLogReactor, "Reactor {} started (backend: {})", static_cast<int>(index_),
+                    poller_->name());
 
     set_socket_nonblocking(wakeup_.fd());
     poller_->add(wakeup_.fd(), PollIn);
@@ -425,7 +425,7 @@ void Reactor::run() {
     SendQueue::release_pooled_chunks();
     udp::SendStream::release_pooled_chunks();
 
-    LOG_INFO("reactor", "Reactor " << static_cast<int>(index_) << " stopped");
+    DEGITX_LOG_INFO(kLogReactor, "Reactor {} stopped", static_cast<int>(index_));
 }
 
 void Reactor::drain_tasks(std::vector<Task>& scratch) {
@@ -686,7 +686,7 @@ void Reactor::remove(ConnId id, CloseReason reason) {
     conn->cancel_establish_timer();  // stop the reaper before this fd can be reused
     conn_count_.fetch_sub(1, std::memory_order_relaxed);
 
-    LOG_DEBUG("reactor", "Connection " << id << " closed (" << to_string(reason) << ")");
+    DEGITX_LOG_DEBUG(kLogReactor, "Connection {} closed ({})", id, to_string(reason));
     conn->shutdown_link(reason);     // let the transport say goodbye / flush
     delegate_.on_closed(*conn, reason);
     if (is_valid_socket(fd)) close_socket(fd);

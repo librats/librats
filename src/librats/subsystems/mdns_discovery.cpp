@@ -1,6 +1,6 @@
 #include "librats/subsystems/mdns_discovery.h"
 #include "librats/node/node_context.h"
-#include "librats/util/logger.h"
+#include "librats/core/log.h"
 
 namespace librats {
 
@@ -28,7 +28,7 @@ Status MdnsDiscovery::start() {
     }
     mdns_->announce_service(instance_, port);
     mdns_->start_discovery();
-    LOG_INFO("mdns-discovery", "Announcing '" << instance_ << "' on port " << port);
+    DEGITX_LOG_INFO(kLogMdnsDiscovery, "Announcing '{}' on port {}", instance_, port);
     return {};
 }
 
@@ -58,8 +58,8 @@ void MdnsDiscovery::on_service(const MdnsService& service, bool /*is_new*/) {
         std::lock_guard<std::mutex> lock(dialed_mutex_);
         if (!dialed_.insert(addr).second) return;  // already dialed this address
     }
-    LOG_DEBUG("mdns-discovery", "Dialing discovered service " << service.service_name
-                                 << " at " << addr.to_string());
+    DEGITX_LOG_DEBUG(kLogMdnsDiscovery, "Dialing discovered service {} at {}",
+                     service.service_name, addr.to_string());
     network_->connect(addr);
 }
 

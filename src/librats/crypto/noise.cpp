@@ -4,7 +4,7 @@
  */
 
 #include "librats/crypto/noise.h"
-#include "librats/util/logger.h"
+#include "librats/core/log.h"
 
 #include <degitx/core/encoding.hpp>
 #include <degitx/crypto/chacha20_poly1305.hpp>
@@ -21,10 +21,6 @@
 #include <string_view>
 
 // Noise Protocol logging macros
-#define LOG_NOISE_DEBUG(message) LOG_DEBUG("noise", message)
-#define LOG_NOISE_INFO(message)  LOG_INFO("noise", message)
-#define LOG_NOISE_WARN(message)  LOG_WARN("noise", message)
-#define LOG_NOISE_ERROR(message) LOG_ERROR("noise", message)
 
 namespace librats {
 
@@ -103,7 +99,7 @@ void NoiseCipherState::initialize_key(const uint8_t key[NOISE_KEY_SIZE]) {
     memcpy(key_, key, NOISE_KEY_SIZE);
     nonce_ = 0;
     has_key_ = true;
-    LOG_NOISE_DEBUG("CipherState key initialized, nonce reset to 0");
+    DEGITX_LOG_DEBUG(kLogNoise, "CipherState key initialized, nonce reset to 0");
 }
 
 size_t NoiseCipherState::encrypt_with_ad(
@@ -114,7 +110,7 @@ size_t NoiseCipherState::encrypt_with_ad(
     if (!has_key_) {
         /* If no key, just copy plaintext (for initial handshake messages) */
         memcpy(ciphertext, plaintext, pt_len);
-        LOG_NOISE_DEBUG("Encrypt passthrough (no key): " << pt_len << " bytes");
+        DEGITX_LOG_DEBUG(kLogNoise, "Encrypt passthrough (no key): {} bytes", pt_len);
         return pt_len;
     }
     
@@ -124,7 +120,8 @@ size_t NoiseCipherState::encrypt_with_ad(
     aead_of(key_).seal(std::as_bytes(std::span{nonce}), bytes_of(ad, ad_len),
                        bytes_of(plaintext, pt_len), writable_bytes_of(ciphertext, ct_len));
     nonce_++;
-    LOG_NOISE_DEBUG("Encrypted " << pt_len << " bytes -> " << ct_len << " bytes (nonce: " << nonce_ << ")");
+    DEGITX_LOG_DEBUG(kLogNoise, "Encrypted {} bytes -> {} bytes (nonce: {})", pt_len, ct_len,
+                     nonce_);
     return ct_len;
 }
 
@@ -136,12 +133,13 @@ size_t NoiseCipherState::decrypt_with_ad(
     if (!has_key_) {
         /* If no key, just copy ciphertext */
         memcpy(plaintext, ciphertext, ct_len);
-        LOG_NOISE_DEBUG("Decrypt passthrough (no key): " << ct_len << " bytes");
+        DEGITX_LOG_DEBUG(kLogNoise, "Decrypt passthrough (no key): {} bytes", ct_len);
         return ct_len;
     }
     
     if (ct_len < NOISE_TAG_SIZE) {
-        LOG_NOISE_ERROR("Ciphertext too small: " << ct_len << " bytes (min: " << NOISE_TAG_SIZE << ")");
+        DEGITX_LOG_ERROR(kLogNoise, "Ciphertext too small: {} bytes (min: {})", ct_len,
+                         NOISE_TAG_SIZE);
         return NOISE_DECRYPT_FAILED;
     }
 
@@ -153,10 +151,11 @@ size_t NoiseCipherState::decrypt_with_ad(
     if (aead_of(key_).open(std::as_bytes(std::span{nonce}), bytes_of(ad, ad_len),
                            bytes_of(ciphertext, ct_len), writable_bytes_of(plaintext, pt_len))) {
         nonce_++;
-        LOG_NOISE_DEBUG("Decrypted " << ct_len << " bytes -> " << pt_len << " bytes (nonce: " << nonce_ << ")");
+        DEGITX_LOG_DEBUG(kLogNoise, "Decrypted {} bytes -> {} bytes (nonce: {})", ct_len, pt_len,
+                         nonce_);
         return pt_len;
     }
-    LOG_NOISE_ERROR("Decryption failed for " << ct_len << " bytes - authentication failed");
+    DEGITX_LOG_ERROR(kLogNoise, "Decryption failed for {} bytes - authentication failed", ct_len);
     return NOISE_DECRYPT_FAILED;
 }
 
@@ -231,7 +230,7 @@ void NoiseSymmetricState::initialize_symmetric(const char* protocol_name) {
     /* ck = h */
     memcpy(ck_, h_, NOISE_HASH_SIZE);
     
-    LOG_NOISE_DEBUG("SymmetricState initialized with protocol: " << protocol_name);
+    DEGITX_LOG_DEBUG(kLogNoise, "SymmetricState initialized with protocol: {}", protocol_name);
 }
 
 void NoiseSymmetricState::mix_key(const uint8_t* input_key_material, size_t len) {
@@ -245,7 +244,8 @@ void NoiseSymmetricState::mix_key(const uint8_t* input_key_material, size_t len)
     
     secure_zero(temp_k, NOISE_KEY_SIZE);
     
-    LOG_NOISE_DEBUG("MixKey: derived new chaining key and cipher key from " << len << " bytes");
+    DEGITX_LOG_DEBUG(kLogNoise, "MixKey: derived new chaining key and cipher key from {} bytes",
+                     len);
 }
 
 void NoiseSymmetricState::mix_hash(const uint8_t* data, size_t len) {
@@ -256,7 +256,7 @@ void NoiseSymmetricState::mix_hash(const uint8_t* data, size_t len) {
     const auto digest = hash.finish();
     memcpy(h_, digest.data(), NOISE_HASH_SIZE);
     
-    LOG_NOISE_DEBUG("MixHash: mixed " << len << " bytes into handshake hash");
+    DEGITX_LOG_DEBUG(kLogNoise, "MixHash: mixed {} bytes into handshake hash", len);
 }
 
 size_t NoiseSymmetricState::encrypt_and_hash(const uint8_t* plaintext, size_t pt_len, uint8_t* ciphertext) {
@@ -281,8 +281,8 @@ size_t NoiseSymmetricState::decrypt_and_hash(const uint8_t* ciphertext, size_t c
         ? (ct_len >= NOISE_TAG_SIZE ? ct_len - NOISE_TAG_SIZE : 0)
         : ct_len;
     if (pt_max > plaintext_cap) {
-        LOG_NOISE_ERROR("decrypt_and_hash: plaintext " << pt_max
-                        << " exceeds output buffer capacity " << plaintext_cap);
+        DEGITX_LOG_ERROR(kLogNoise, "decrypt_and_hash: plaintext {} exceeds output buffer "
+                         "capacity {}", pt_max, plaintext_cap);
         return NOISE_DECRYPT_FAILED;
     }
 
@@ -313,7 +313,7 @@ void NoiseSymmetricState::split(NoiseCipherState& c1, NoiseCipherState& c2) {
     secure_zero(temp_k1, NOISE_KEY_SIZE);
     secure_zero(temp_k2, NOISE_KEY_SIZE);
     
-    LOG_NOISE_DEBUG("SymmetricState split into two transport CipherStates");
+    DEGITX_LOG_DEBUG(kLogNoise, "SymmetricState split into two transport CipherStates");
 }
 
 void NoiseSymmetricState::clear() {
@@ -343,7 +343,8 @@ void NoiseHandshakeState::generate_ephemeral() {
     memcpy(e_.public_key, public_key.data(), NOISE_DH_SIZE);
     e_.has_keys = true;
     
-    LOG_NOISE_DEBUG("Generated ephemeral keypair (pub: " << format_key_prefix(e_.public_key) << "...)");
+    DEGITX_LOG_DEBUG(kLogNoise, "Generated ephemeral keypair (pub: {}...)",
+                     format_key_prefix(e_.public_key));
 }
 
 bool NoiseHandshakeState::mix_dh(const uint8_t* local_private, const uint8_t* remote_public) {
@@ -352,12 +353,14 @@ bool NoiseHandshakeState::mix_dh(const uint8_t* local_private, const uint8_t* re
      * not compute, and a static key like that is an identity nobody holds. */
     auto shared = degitx::crypto::X25519::shared_secret(key_bytes(local_private), key_bytes(remote_public));
     if (!shared) {
-        LOG_NOISE_ERROR("DH refused: remote key " << format_key_prefix(remote_public) << "... has small order");
+        DEGITX_LOG_ERROR(kLogNoise, "DH refused: remote key {}... has small order",
+                         format_key_prefix(remote_public));
         return false;
     }
     symmetric_.mix_key(reinterpret_cast<const uint8_t*>(shared->data()), NOISE_DH_SIZE);
     degitx::crypto::secure_zero(*shared);
-    LOG_NOISE_DEBUG("DH exchange performed with remote key: " << format_key_prefix(remote_public) << "...");
+    DEGITX_LOG_DEBUG(kLogNoise, "DH exchange performed with remote key: {}...",
+                     format_key_prefix(remote_public));
     return true;
 }
 
@@ -369,20 +372,23 @@ size_t NoiseHandshakeState::write_e(uint8_t* out) {
     memcpy(out, e_.public_key, NOISE_DH_SIZE);
     symmetric_.mix_hash(e_.public_key, NOISE_DH_SIZE);
     
-    LOG_NOISE_DEBUG("Wrote ephemeral public key: " << format_key_prefix(e_.public_key) << "...");
+    DEGITX_LOG_DEBUG(kLogNoise, "Wrote ephemeral public key: {}...",
+                     format_key_prefix(e_.public_key));
     return NOISE_DH_SIZE;
 }
 
 size_t NoiseHandshakeState::write_s(uint8_t* out) {
     /* Encrypt static public key */
     size_t len = symmetric_.encrypt_and_hash(s_.public_key, NOISE_DH_SIZE, out);
-    LOG_NOISE_DEBUG("Wrote encrypted static public key: " << format_key_prefix(s_.public_key) << "... (" << len << " bytes)");
+    DEGITX_LOG_DEBUG(kLogNoise, "Wrote encrypted static public key: {}... ({} bytes)",
+                     format_key_prefix(s_.public_key), len);
     return len;
 }
 
 size_t NoiseHandshakeState::read_e(const uint8_t* in, size_t len) {
     if (len < NOISE_DH_SIZE) {
-        LOG_NOISE_ERROR("Read ephemeral failed: input too short (" << len << " < " << NOISE_DH_SIZE << ")");
+        DEGITX_LOG_ERROR(kLogNoise, "Read ephemeral failed: input too short ({} < {})", len,
+                         NOISE_DH_SIZE);
         return 0;
     }
     
@@ -390,7 +396,8 @@ size_t NoiseHandshakeState::read_e(const uint8_t* in, size_t len) {
     re_.has_keys = true;
     symmetric_.mix_hash(re_.public_key, NOISE_DH_SIZE);
     
-    LOG_NOISE_DEBUG("Read remote ephemeral public key: " << format_key_prefix(re_.public_key) << "...");
+    DEGITX_LOG_DEBUG(kLogNoise, "Read remote ephemeral public key: {}...",
+                     format_key_prefix(re_.public_key));
     return NOISE_DH_SIZE;
 }
 
@@ -403,18 +410,21 @@ size_t NoiseHandshakeState::read_s(const uint8_t* in, size_t len) {
     }
     
     if (len < expected_len) {
-        LOG_NOISE_ERROR("Read static failed: input too short (" << len << " < " << expected_len << ")");
+        DEGITX_LOG_ERROR(kLogNoise, "Read static failed: input too short ({} < {})", len,
+                         expected_len);
         return 0;
     }
     
     size_t pt_len = symmetric_.decrypt_and_hash(in, expected_len, rs_.public_key, NOISE_DH_SIZE);
     if (pt_len != NOISE_DH_SIZE) {
-        LOG_NOISE_ERROR("Read static failed: decryption returned " << pt_len << " bytes (expected " << NOISE_DH_SIZE << ")");
+        DEGITX_LOG_ERROR(kLogNoise, "Read static failed: decryption returned {} bytes (expected "
+                         "{})", pt_len, NOISE_DH_SIZE);
         return 0;
     }
     
     rs_.has_keys = true;
-    LOG_NOISE_DEBUG("Read remote static public key: " << format_key_prefix(rs_.public_key) << "...");
+    DEGITX_LOG_DEBUG(kLogNoise, "Read remote static public key: {}...",
+                     format_key_prefix(rs_.public_key));
     return expected_len;
 }
 
@@ -428,7 +438,8 @@ NoiseError NoiseHandshakeState::initialize(
     message_index_ = 0;
     handshake_complete_ = false;
     
-    LOG_NOISE_DEBUG("HandshakeState initializing as " << (is_initiator ? "initiator" : "responder"));
+    DEGITX_LOG_DEBUG(kLogNoise, "HandshakeState initializing as {}",
+                     (is_initiator ? "initiator" : "responder"));
     
     /* Initialize symmetric state with protocol name */
     symmetric_.initialize_symmetric(NOISE_PROTOCOL_NAME);
@@ -439,7 +450,7 @@ NoiseError NoiseHandshakeState::initialize(
     {
         static const uint8_t empty = 0;
         symmetric_.mix_hash(prologue != nullptr ? prologue : &empty, prologue_len);
-        LOG_NOISE_DEBUG("Mixed prologue into handshake hash: " << prologue_len << " bytes");
+        DEGITX_LOG_DEBUG(kLogNoise, "Mixed prologue into handshake hash: {} bytes", prologue_len);
     }
     
     /* Set up static key pair */
@@ -447,15 +458,17 @@ NoiseError NoiseHandshakeState::initialize(
         memcpy(s_.private_key, static_keypair->private_key, NOISE_DH_SIZE);
         memcpy(s_.public_key, static_keypair->public_key, NOISE_DH_SIZE);
         s_.has_keys = true;
-        LOG_NOISE_DEBUG("Using provided static keypair (pub: " << format_key_prefix(s_.public_key) << "...)");
+        DEGITX_LOG_DEBUG(kLogNoise, "Using provided static keypair (pub: {}...)",
+                         format_key_prefix(s_.public_key));
     } else {
         /* Generate new static key pair */
         noise_generate_keypair(s_);
-        LOG_NOISE_DEBUG("Generated new static keypair (pub: " << format_key_prefix(s_.public_key) << "...)");
+        DEGITX_LOG_DEBUG(kLogNoise, "Generated new static keypair (pub: {}...)",
+                         format_key_prefix(s_.public_key));
     }
     
     initialized_ = true;
-    LOG_NOISE_DEBUG("HandshakeState initialized successfully");
+    DEGITX_LOG_DEBUG(kLogNoise, "HandshakeState initialized successfully");
     return NoiseError::OK;
 }
 
@@ -464,16 +477,17 @@ NoiseError NoiseHandshakeState::write_message(
     uint8_t* message_out, size_t* message_out_len
 ) {
     if (!initialized_) {
-        LOG_NOISE_ERROR("write_message called on uninitialized handshake state");
+        DEGITX_LOG_ERROR(kLogNoise, "write_message called on uninitialized handshake state");
         return NoiseError::INVALID_STATE;
     }
     
     if (handshake_complete_) {
-        LOG_NOISE_ERROR("write_message called but handshake already complete");
+        DEGITX_LOG_ERROR(kLogNoise, "write_message called but handshake already complete");
         return NoiseError::HANDSHAKE_ALREADY_COMPLETE;
     }
     
-    LOG_NOISE_DEBUG("Writing handshake message " << message_index_ << " (" << (is_initiator_ ? "initiator" : "responder") << ")");
+    DEGITX_LOG_DEBUG(kLogNoise, "Writing handshake message {} ({})", message_index_,
+                     (is_initiator_ ? "initiator" : "responder"));
     
     size_t offset = 0;
     size_t max_len = *message_out_len;
@@ -489,21 +503,21 @@ NoiseError NoiseHandshakeState::write_message(
         if (message_index_ == 0) {
             /* -> e */
             if (max_len < NOISE_DH_SIZE) {
-                LOG_NOISE_ERROR("Buffer too small for message 0");
+                DEGITX_LOG_ERROR(kLogNoise, "Buffer too small for message 0");
                 return NoiseError::MESSAGE_TOO_LARGE;
             }
-            LOG_NOISE_DEBUG("Message 0: -> e");
+            DEGITX_LOG_DEBUG(kLogNoise, "Message 0: -> e");
             offset += write_e(message_out + offset);
         }
         else if (message_index_ == 2) {
             /* -> s, se */
             size_t s_len = NOISE_DH_SIZE + NOISE_TAG_SIZE;  /* encrypted static */
             if (max_len < s_len) {
-                LOG_NOISE_ERROR("Buffer too small for message 2");
+                DEGITX_LOG_ERROR(kLogNoise, "Buffer too small for message 2");
                 return NoiseError::MESSAGE_TOO_LARGE;
             }
             
-            LOG_NOISE_DEBUG("Message 2: -> s, se");
+            DEGITX_LOG_DEBUG(kLogNoise, "Message 2: -> s, se");
             offset += write_s(message_out + offset);
             
             /* se: DH(s, re) */
@@ -512,18 +526,18 @@ NoiseError NoiseHandshakeState::write_message(
             }
             
             handshake_complete_ = true;
-            LOG_NOISE_DEBUG("Handshake complete (initiator)");
+            DEGITX_LOG_DEBUG(kLogNoise, "Handshake complete (initiator)");
         }
     } else {
         if (message_index_ == 1) {
             /* <- e, ee, s, es */
             size_t needed = NOISE_DH_SIZE + NOISE_DH_SIZE + NOISE_TAG_SIZE;
             if (max_len < needed) {
-                LOG_NOISE_ERROR("Buffer too small for message 1");
+                DEGITX_LOG_ERROR(kLogNoise, "Buffer too small for message 1");
                 return NoiseError::MESSAGE_TOO_LARGE;
             }
             
-            LOG_NOISE_DEBUG("Message 1: <- e, ee, s, es");
+            DEGITX_LOG_DEBUG(kLogNoise, "Message 1: <- e, ee, s, es");
             
             /* e: send ephemeral */
             offset += write_e(message_out + offset);
@@ -554,17 +568,17 @@ NoiseError NoiseHandshakeState::write_message(
         const size_t   pll = (payload != nullptr) ? payload_len : 0;
         const size_t   tag = symmetric_.cipher_.has_key() ? NOISE_TAG_SIZE : 0;
         if (offset + pll + tag > max_len) {
-            LOG_NOISE_ERROR("Buffer too small for payload");
+            DEGITX_LOG_ERROR(kLogNoise, "Buffer too small for payload");
             return NoiseError::MESSAGE_TOO_LARGE;
         }
         offset += symmetric_.encrypt_and_hash(pl, pll, message_out + offset);
-        LOG_NOISE_DEBUG("Encrypted payload: " << pll << " bytes");
+        DEGITX_LOG_DEBUG(kLogNoise, "Encrypted payload: {} bytes", pll);
     }
     
     *message_out_len = offset;
     message_index_++;
     
-    LOG_NOISE_DEBUG("Handshake message written: " << offset << " bytes");
+    DEGITX_LOG_DEBUG(kLogNoise, "Handshake message written: {} bytes", offset);
     
     return NoiseError::OK;
 }
@@ -574,16 +588,17 @@ NoiseError NoiseHandshakeState::read_message(
     uint8_t* payload_out, size_t* payload_out_len
 ) {
     if (!initialized_) {
-        LOG_NOISE_ERROR("read_message called on uninitialized handshake state");
+        DEGITX_LOG_ERROR(kLogNoise, "read_message called on uninitialized handshake state");
         return NoiseError::INVALID_STATE;
     }
     
     if (handshake_complete_) {
-        LOG_NOISE_ERROR("read_message called but handshake already complete");
+        DEGITX_LOG_ERROR(kLogNoise, "read_message called but handshake already complete");
         return NoiseError::HANDSHAKE_ALREADY_COMPLETE;
     }
     
-    LOG_NOISE_DEBUG("Reading handshake message " << message_index_ << " (" << (is_initiator_ ? "initiator" : "responder") << "): " << message_len << " bytes");
+    DEGITX_LOG_DEBUG(kLogNoise, "Reading handshake message {} ({}): {} bytes", message_index_,
+                     (is_initiator_ ? "initiator" : "responder"), message_len);
 
     /* On input, *payload_out_len carries the capacity of payload_out; capture it
      * before we overwrite it with the decrypted length below. */
@@ -595,12 +610,12 @@ NoiseError NoiseHandshakeState::read_message(
     if (is_initiator_) {
         if (message_index_ == 1) {
             /* Receive: <- e, ee, s, es */
-            LOG_NOISE_DEBUG("Message 1: <- e, ee, s, es");
+            DEGITX_LOG_DEBUG(kLogNoise, "Message 1: <- e, ee, s, es");
             
             /* e: read remote ephemeral */
             consumed = read_e(message + offset, message_len - offset);
             if (consumed == 0) {
-                LOG_NOISE_ERROR("Failed to read remote ephemeral in message 1");
+                DEGITX_LOG_ERROR(kLogNoise, "Failed to read remote ephemeral in message 1");
                 return NoiseError::DECRYPT_FAILED;
             }
             offset += consumed;
@@ -613,7 +628,7 @@ NoiseError NoiseHandshakeState::read_message(
             /* s: read encrypted remote static */
             consumed = read_s(message + offset, message_len - offset);
             if (consumed == 0) {
-                LOG_NOISE_ERROR("Failed to read remote static in message 1");
+                DEGITX_LOG_ERROR(kLogNoise, "Failed to read remote static in message 1");
                 return NoiseError::DECRYPT_FAILED;
             }
             offset += consumed;
@@ -626,22 +641,22 @@ NoiseError NoiseHandshakeState::read_message(
     } else {
         if (message_index_ == 0) {
             /* Receive: -> e */
-            LOG_NOISE_DEBUG("Message 0: -> e");
+            DEGITX_LOG_DEBUG(kLogNoise, "Message 0: -> e");
             consumed = read_e(message + offset, message_len - offset);
             if (consumed == 0) {
-                LOG_NOISE_ERROR("Failed to read remote ephemeral in message 0");
+                DEGITX_LOG_ERROR(kLogNoise, "Failed to read remote ephemeral in message 0");
                 return NoiseError::DECRYPT_FAILED;
             }
             offset += consumed;
         }
         else if (message_index_ == 2) {
             /* Receive: -> s, se */
-            LOG_NOISE_DEBUG("Message 2: -> s, se");
+            DEGITX_LOG_DEBUG(kLogNoise, "Message 2: -> s, se");
             
             /* s: read encrypted remote static */
             consumed = read_s(message + offset, message_len - offset);
             if (consumed == 0) {
-                LOG_NOISE_ERROR("Failed to read remote static in message 2");
+                DEGITX_LOG_ERROR(kLogNoise, "Failed to read remote static in message 2");
                 return NoiseError::DECRYPT_FAILED;
             }
             offset += consumed;
@@ -652,7 +667,7 @@ NoiseError NoiseHandshakeState::read_message(
             }
             
             handshake_complete_ = true;
-            LOG_NOISE_DEBUG("Handshake complete (responder)");
+            DEGITX_LOG_DEBUG(kLogNoise, "Handshake complete (responder)");
         }
     }
     
@@ -664,22 +679,22 @@ NoiseError NoiseHandshakeState::read_message(
         const size_t remaining = message_len - offset;
         const size_t pt_len = symmetric_.decrypt_and_hash(message + offset, remaining, payload_out, payload_cap);
         if (pt_len == NOISE_DECRYPT_FAILED) {
-            LOG_NOISE_ERROR("Failed to decrypt payload in handshake message");
+            DEGITX_LOG_ERROR(kLogNoise, "Failed to decrypt payload in handshake message");
             return NoiseError::DECRYPT_FAILED;
         }
         *payload_out_len = pt_len;
-        LOG_NOISE_DEBUG("Decrypted payload: " << pt_len << " bytes");
+        DEGITX_LOG_DEBUG(kLogNoise, "Decrypted payload: {} bytes", pt_len);
     }
     
     message_index_++;
-    LOG_NOISE_DEBUG("Handshake message processed successfully");
+    DEGITX_LOG_DEBUG(kLogNoise, "Handshake message processed successfully");
     
     return NoiseError::OK;
 }
 
 NoiseError NoiseHandshakeState::split(NoiseCipherState& send_cipher, NoiseCipherState& recv_cipher) {
     if (!handshake_complete_) {
-        LOG_NOISE_ERROR("split() called but handshake not complete");
+        DEGITX_LOG_ERROR(kLogNoise, "split() called but handshake not complete");
         return NoiseError::HANDSHAKE_NOT_COMPLETE;
     }
     
@@ -690,12 +705,12 @@ NoiseError NoiseHandshakeState::split(NoiseCipherState& send_cipher, NoiseCipher
         /* Initiator: c1 is for sending, c2 is for receiving */
         send_cipher = std::move(c1);
         recv_cipher = std::move(c2);
-        LOG_NOISE_DEBUG("HandshakeState split: initiator (c1=send, c2=recv)");
+        DEGITX_LOG_DEBUG(kLogNoise, "HandshakeState split: initiator (c1=send, c2=recv)");
     } else {
         /* Responder: c2 is for sending, c1 is for receiving */
         send_cipher = std::move(c2);
         recv_cipher = std::move(c1);
-        LOG_NOISE_DEBUG("HandshakeState split: responder (c2=send, c1=recv)");
+        DEGITX_LOG_DEBUG(kLogNoise, "HandshakeState split: responder (c2=send, c1=recv)");
     }
     
     return NoiseError::OK;
@@ -723,11 +738,12 @@ NoiseSession::~NoiseSession() {
 
 NoiseError NoiseSession::start(bool is_initiator, const NoiseKeyPair* static_keypair,
                                const uint8_t* prologue, size_t prologue_len) {
-    LOG_NOISE_DEBUG("Session starting as " << (is_initiator ? "initiator" : "responder"));
+    DEGITX_LOG_DEBUG(kLogNoise, "Session starting as {}",
+                     (is_initiator ? "initiator" : "responder"));
     transport_ready_ = false;
     NoiseError err = handshake_.initialize(is_initiator, static_keypair, prologue, prologue_len);
     if (err != NoiseError::OK) {
-        LOG_NOISE_ERROR("Session start failed: " << static_cast<int>(err));
+        DEGITX_LOG_ERROR(kLogNoise, "Session start failed: {}", static_cast<int>(err));
     }
     return err;
 }
@@ -738,11 +754,11 @@ NoiseError NoiseSession::handshake_step(
     bool* need_to_send
 ) {
     if (transport_ready_) {
-        LOG_NOISE_WARN("handshake_step called but transport already ready");
+        DEGITX_LOG_WARN(kLogNoise, "handshake_step called but transport already ready");
         return NoiseError::HANDSHAKE_ALREADY_COMPLETE;
     }
     
-    LOG_NOISE_DEBUG("Session handshake step (received: " << received_len << " bytes)");
+    DEGITX_LOG_DEBUG(kLogNoise, "Session handshake step (received: {} bytes)", received_len);
     
     NoiseError err;
     uint8_t payload_buf[256];
@@ -754,7 +770,8 @@ NoiseError NoiseSession::handshake_step(
     if (received_message != nullptr && received_len > 0) {
         err = handshake_.read_message(received_message, received_len, payload_buf, &payload_len);
         if (err != NoiseError::OK) {
-            LOG_NOISE_ERROR("Session handshake step: read_message failed with error " << static_cast<int>(err));
+            DEGITX_LOG_ERROR(kLogNoise, "Session handshake step: read_message failed with error {}",
+                             static_cast<int>(err));
             return err;
         }
     }
@@ -771,7 +788,8 @@ NoiseError NoiseSession::handshake_step(
         err = handshake_.write_message(nullptr, 0, send_message, send_len);
         if (err == NoiseError::OK) {
             *need_to_send = true;
-            LOG_NOISE_DEBUG("Session handshake step: message to send (" << *send_len << " bytes)");
+            DEGITX_LOG_DEBUG(kLogNoise, "Session handshake step: message to send ({} bytes)",
+                             *send_len);
         }
     }
     
@@ -782,16 +800,18 @@ NoiseError NoiseSession::handshake_step(
          * read_message, and splitting here would establish an unauthenticated
          * session (remote static all-zero). Refuse it. */
         if (!handshake_.has_remote_static()) {
-            LOG_NOISE_ERROR("Session handshake step: completed without remote static key");
+            DEGITX_LOG_ERROR(kLogNoise, "Session handshake step: completed without remote static "
+                             "key");
             return NoiseError::INVALID_STATE;
         }
         err = handshake_.split(send_cipher_, recv_cipher_);
         if (err != NoiseError::OK) {
-            LOG_NOISE_ERROR("Session handshake step: split failed with error " << static_cast<int>(err));
+            DEGITX_LOG_ERROR(kLogNoise, "Session handshake step: split failed with error {}",
+                             static_cast<int>(err));
             return err;
         }
         transport_ready_ = true;
-        LOG_NOISE_DEBUG("Session transport ready - handshake complete");
+        DEGITX_LOG_DEBUG(kLogNoise, "Session transport ready - handshake complete");
     }
     
     return NoiseError::OK;
@@ -803,28 +823,28 @@ bool NoiseSession::is_handshake_complete() const {
 
 size_t NoiseSession::encrypt(const uint8_t* plaintext, size_t pt_len, uint8_t* ciphertext) {
     if (!transport_ready_) {
-        LOG_NOISE_ERROR("Session encrypt called but transport not ready");
+        DEGITX_LOG_ERROR(kLogNoise, "Session encrypt called but transport not ready");
         return 0;
     }
     
     size_t result = send_cipher_.encrypt_with_ad(nullptr, 0, plaintext, pt_len, ciphertext);
     if (result > 0) {
-        LOG_NOISE_DEBUG("Session encrypted " << pt_len << " bytes -> " << result << " bytes");
+        DEGITX_LOG_DEBUG(kLogNoise, "Session encrypted {} bytes -> {} bytes", pt_len, result);
     }
     return result;
 }
 
 size_t NoiseSession::decrypt(const uint8_t* ciphertext, size_t ct_len, uint8_t* plaintext) {
     if (!transport_ready_) {
-        LOG_NOISE_ERROR("Session decrypt called but transport not ready");
+        DEGITX_LOG_ERROR(kLogNoise, "Session decrypt called but transport not ready");
         return 0;
     }
     
     size_t result = recv_cipher_.decrypt_with_ad(nullptr, 0, ciphertext, ct_len, plaintext);
     if (result != NOISE_DECRYPT_FAILED) {
-        LOG_NOISE_DEBUG("Session decrypted " << ct_len << " bytes -> " << result << " bytes");
+        DEGITX_LOG_DEBUG(kLogNoise, "Session decrypted {} bytes -> {} bytes", ct_len, result);
     } else {
-        LOG_NOISE_ERROR("Session decrypt failed for " << ct_len << " bytes");
+        DEGITX_LOG_ERROR(kLogNoise, "Session decrypt failed for {} bytes", ct_len);
     }
     return result;
 }
@@ -862,7 +882,8 @@ void noise_generate_keypair(NoiseKeyPair& keypair) {
     memcpy(keypair.public_key, public_key.data(), NOISE_DH_SIZE);
     keypair.has_keys = true;
     
-    LOG_NOISE_DEBUG("Generated static keypair (pub: " << format_key_prefix(keypair.public_key) << "...)");
+    DEGITX_LOG_DEBUG(kLogNoise, "Generated static keypair (pub: {}...)",
+                     format_key_prefix(keypair.public_key));
 }
 
 void noise_derive_public_key(const uint8_t private_key[NOISE_DH_SIZE], 
@@ -870,7 +891,8 @@ void noise_derive_public_key(const uint8_t private_key[NOISE_DH_SIZE],
     const auto derived = degitx::crypto::X25519::public_key(key_bytes(private_key));
     memcpy(public_key, derived.data(), NOISE_DH_SIZE);
 
-    LOG_NOISE_DEBUG("Derived public key from private key (pub: " << format_key_prefix(public_key) << "...)");
+    DEGITX_LOG_DEBUG(kLogNoise, "Derived public key from private key (pub: {}...)",
+                     format_key_prefix(public_key));
 }
 
 } /* namespace librats */

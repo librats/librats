@@ -44,7 +44,9 @@
 
 #include "librats/core/io_poller.h"
 #include "librats/core/socket.h"
-#include "librats/util/logger.h"
+
+#include <degitx/log/logger.hpp>
+#include <degitx/log/sinks.hpp>
 
 #include <cstdio>
 #include <cstring>
@@ -276,9 +278,9 @@ void experiment_scale(bench::Bench& b) {
 
 int main(int argc, char** argv) {
     bench::init(argc, argv);
-    // Socket creation logs a line per socket at INFO, and the scale experiment
-    // opens hundreds of them.
-    Logger::getInstance().set_log_level(LogLevel::ERROR);
+    // Library errors only, on stderr: at INFO it logs a line per socket and connection.
+    degitx::log::add_sink(degitx::log::console_sink());
+    static_cast<void>(degitx::log::set_levels("error")); // a bare level is always valid
     init_socket_library();
 
     auto probe = IOPoller::create();

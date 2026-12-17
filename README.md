@@ -682,6 +682,20 @@ Each subsystem is attached with `node.add_subsystem(std::make_unique<T>(...))` *
 | `StorageManager` | `storage/storage.h` | Distributed key-value store (requires `RATS_STORAGE`) |
 | `Bittorrent` | `subsystems/bittorrent.h` | BitTorrent client sharing the node's DHT: magnets, .torrent files, uTP, MSE/PE (requires `RATS_BITTORRENT`; attach after `DhtDiscovery`) |
 
+### Logging
+
+librats logs through [degitx common's `degitx::log`](https://github.com/DEgITx/common/blob/main/docs/components/log.md), under categories named `rats.<module>` (`rats.node`, `rats.udp`, `rats.dht.find`, …; the full list is in `core/log.h`). A C++ program chooses where the log goes; until it adds a sink, librats prints nothing:
+
+```cpp
+#include <degitx/log/log.hpp>
+
+degitx::log::add_sink(degitx::log::console_sink());                // stderr
+static_cast<void>(degitx::log::set_levels("info,rats.dht=debug")); // per category; "rats" is all of librats
+auto async = degitx::log::AsyncLogging::start(); // optional: a slow sink never holds up a reactor thread
+```
+
+Through the C ABI and the bindings, the log goes to the console (logcat on Android) at INFO until `rats_set_log_level` / `rats_set_log_file` / `rats_set_log_callback` say otherwise.
+
 ### C API (`bindings/rats.h`)
 
 The C ABI every language binding is built on. A `rats_t` is an opaque handle to one node. `rats_config_t` is zero-initialisable — zero in any field is that field's default — so `rats_create(NULL)` or a designated initialiser naming only what you change is a complete config; a config no node could run with makes `rats_create()` return `NULL`. Fallible calls return `rats_error_t` (`RATS_OK == 0`), and `rats_last_error_message()` says what the last failing call on the thread failed at, and why. Subsystems are enabled with their `rats_enable_*()` before `rats_start()`, and node callbacks are registered before it too. Peer ids are 64-char hex; `rats_local_id()` and the other `const char*` results belong to the library, and the arrays from `rats_peer_ids()` / `rats_observed_addresses()` are freed with `rats_strings_free()`.
@@ -736,7 +750,7 @@ A library built on librats in C++ that offers a C API of its own attaches its su
 caller's node with `rats_attach_subsystem()` (`bindings/rats_extend.h`, C++ only), before
 `rats_start()` and once per name; the node owns it from then on, and the caller keeps the rest of
 this API on the same node.
-| Process-wide | `rats_set_log_level` / `rats_set_log_file`, `rats_version` / `rats_version_string` / `rats_abi`, `rats_error_str`, `rats_last_error_message`, `rats_close_reason_str` |
+| Process-wide | `rats_set_log_level` / `rats_set_log_file` / `rats_set_log_callback`, `rats_version` / `rats_version_string` / `rats_abi`, `rats_error_str`, `rats_last_error_message`, `rats_close_reason_str` |
 
 ## 🏢 Architecture
 
@@ -888,7 +902,7 @@ cmake --build . --config Release
 # Disable tests
 cmake .. -DRATS_BUILD_TESTS=OFF
 
-# Debug build with full logging
+# Debug build (the reference client then logs at DEBUG)
 cmake .. -DCMAKE_BUILD_TYPE=Debug
 
 # Release build optimized for performance

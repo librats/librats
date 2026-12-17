@@ -1,6 +1,6 @@
 #include "librats/subsystems/message_json.h"
 #include "librats/node/node_context.h"
-#include "librats/util/logger.h"
+#include "librats/core/log.h"
 
 #include <algorithm>
 
@@ -82,7 +82,8 @@ void MessageJson::on_typed(const PeerId& from, ByteView payload) {
     std::string type(reinterpret_cast<const char*>(p + 2), type_len);
     librats::Json data = librats::Json::parse(p + 2 + type_len, p + n, nullptr, /*allow_exceptions=*/false);
     if (data.is_discarded()) {
-        LOG_WARN("msgex", "Malformed JSON for type '" << type << "' from " << from.short_hex());
+        DEGITX_LOG_WARN(kLogMessageJson, "Malformed JSON for type '{}' from {}", type,
+                        from.short_hex());
         return;
     }
 
@@ -103,9 +104,9 @@ void MessageJson::on_typed(const PeerId& from, ByteView payload) {
         try {
             e.handler(from, data);
         } catch (const std::exception& ex) {
-            LOG_ERROR("msgex", "Handler for '" << type << "' threw: " << ex.what());
+            DEGITX_LOG_ERROR(kLogMessageJson, "Handler for '{}' threw: {}", type, ex.what());
         } catch (...) {
-            LOG_ERROR("msgex", "Handler for '" << type << "' threw an unknown exception");
+            DEGITX_LOG_ERROR(kLogMessageJson, "Handler for '{}' threw an unknown exception", type);
         }
     }
 }

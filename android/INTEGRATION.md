@@ -84,4 +84,5 @@ cd android
   are on the same Wi-Fi network; many guest and enterprise networks block
   multicast between clients.
 - **More detail.** `RatsNode.setLogLevel(LogLevel.DEBUG)`; native logs appear in
-  logcat under their module name.
+  logcat under the tag `librats` (`adb logcat -s librats`), each line starting with
+  its category (`rats.node: …`).

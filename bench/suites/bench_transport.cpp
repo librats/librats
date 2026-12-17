@@ -68,7 +68,9 @@
 #include "framework/bench.h"
 
 #include "librats/node/node.h"
-#include "librats/util/logger.h"
+
+#include <degitx/log/logger.hpp>
+#include <degitx/log/sinks.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -2041,7 +2043,9 @@ int main(int argc, char** argv) {
     if (bench::listing()) return 0;
     g_color = bench::color();
 
-    Logger::getInstance().set_log_level(LogLevel::ERROR);
+    // Library errors only, on stderr: at INFO it logs a line per socket and connection.
+    degitx::log::add_sink(degitx::log::console_sink());
+    static_cast<void>(degitx::log::set_levels("error")); // a bare level is always valid
     // --serve prints and then blocks for as long as the run takes; fully-buffered
     // stdout (which is what a redirect to a file gets) would hold all of it until
     // the process ends, including the port line the other side needs.

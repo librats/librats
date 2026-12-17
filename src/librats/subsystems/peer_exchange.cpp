@@ -1,7 +1,7 @@
 #include "librats/subsystems/peer_exchange.h"
 #include "librats/node/node_context.h"
 #include "librats/subsystems/hole_punch_service.h"
-#include "librats/util/logger.h"
+#include "librats/core/log.h"
 #include "librats/util/network_utils.h"
 
 #include <algorithm>
@@ -207,7 +207,8 @@ void PeerExchange::handle_response(ByteView body) {
         Address addr{*ip, port};
         if (!should_dial(addr)) continue;                             // cooldown / dedup
 
-        LOG_DEBUG("pex", "Discovered peer " << id->short_hex() << " at " << addr.to_string() << "; dialing");
+        DEGITX_LOG_DEBUG(kLogPex, "Discovered peer {} at {}; dialing", id->short_hex(),
+                         addr.to_string());
         remember_dial(addr, *id);   // before connect(): the verdict is asynchronous
         network_->connect(addr);
         ++dialed;
@@ -234,10 +235,11 @@ void PeerExchange::on_dial_failed(const Address& address) {
         if (age > config_.punch_window) return;
     }
 
-    LOG_DEBUG("pex", "Peer " << target.short_hex() << " would not dial at "
-              << address.to_string() << "; asking for a hole punch");
+    DEGITX_LOG_DEBUG(kLogPex, "Peer {} would not dial at {}; asking for a hole punch",
+                     target.short_hex(), address.to_string());
     if (Status punching = punch->punch(target); !punching)
-        LOG_DEBUG("pex", "No punch to " << target.short_hex() << ": " << punching.error().message());
+        DEGITX_LOG_DEBUG(kLogPex, "No punch to {}: {}", target.short_hex(),
+                         punching.error().message());
 }
 
 void PeerExchange::remember_dial(const Address& addr, const PeerId& id) {

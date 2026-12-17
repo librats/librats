@@ -95,6 +95,12 @@ inline std::string to_hex(const std::array<std::uint8_t, 20>& id) {
     return to_hex(id.data(), id.size());
 }
 
+/// The leading 8 hex digits of an info-hash, like a git short hash: enough to follow one
+/// torrent across log lines. to_hex() where the whole id matters.
+inline std::string short_hash(const InfoHash& id) {
+    return to_hex(id.data(), 4);
+}
+
 /// Parse a 40-character hex string into an InfoHash. nullopt if the length is wrong
 /// or a non-hex character is present.
 std::optional<InfoHash> info_hash_from_hex(const std::string& hex);

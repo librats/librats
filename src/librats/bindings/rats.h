@@ -590,9 +590,37 @@ RATS_API rats_error_t rats_bt_remove_torrent(rats_t node, const char* info_hash_
 
 /* ─── Process-wide ────────────────────────────────────────────────────────── */
 
+/*
+ * Logging. librats logs under categories named "rats.<module>" ("rats.dht",
+ * "rats.udp", ...). Until a callback is set, records go to the console (stderr;
+ * logcat on Android) at INFO and above. Lines are UTC:
+ *   2026-12-17T10:15:30.123Z INFO  [18244] rats.node: Node started on port 9000
+ * Messages quote network input, so control characters and invalid UTF-8 are
+ * escaped: a record is always one line of valid UTF-8.
+ */
+
+/** The level of every librats category. */
 RATS_API void rats_set_log_level(rats_log_level_t level);
-/** Also write logs to `path`; NULL or "" stops file logging. */
+/**
+ * Also write logs to `path` (rotated at 10 MiB, 5 old files kept as path.1 ..
+ * path.5; the directory is created); NULL or "" stops file logging. A file that
+ * cannot be opened is reported as a warning in the log.
+ */
 RATS_API void rats_set_log_file(const char* path);
+
+/**
+ * One log record. `category` and `message` are valid only during the call.
+ * Called on the thread that logged (often a reactor thread), never concurrently:
+ * keep it short, and do not call rats_set_log_file or rats_set_log_callback from it.
+ */
+typedef void (*rats_log_cb)(void* user, rats_log_level_t level, const char* category,
+                            const char* message);
+/**
+ * Hands every record to `cb` instead of the console; NULL goes back to the
+ * console. Once it returns the previous callback is not called any more, so its
+ * `user` may be freed. The file set by rats_set_log_file is kept either way.
+ */
+RATS_API void rats_set_log_callback(rats_log_cb cb, void* user);
 
 /** Library version with the build number, e.g. "2.3.7.884". */
 RATS_API const char* rats_version_string(void);

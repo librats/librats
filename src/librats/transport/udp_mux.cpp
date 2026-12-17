@@ -1,7 +1,7 @@
 #include "librats/transport/udp_mux.h"
 #include "librats/core/io_poller.h"
 #include "librats/transport/udp_transport.h"
-#include "librats/util/logger.h"
+#include "librats/core/log.h"
 
 #include <degitx/crypto/blake2.hpp>
 #include <degitx/sys/random.hpp>
@@ -93,8 +93,8 @@ void UdpMux::flush_output() {
     // Spent either way: what the socket refused is a dropped datagram.
     const size_t sent = send_.flush(socket_, family_);
     if (sent < staged)
-        LOG_DEBUG("udp", "Socket took " << sent << "/" << staged
-                  << " datagrams; the rest are dropped (recovery covers them)");
+        DEGITX_LOG_DEBUG(kLogUdp, "Socket took {}/{} datagrams; the rest are dropped (recovery "
+                         "covers them)", sent, staged);
 }
 
 void UdpMux::connection_events(UdpConnection& conn, uint32_t events) {
@@ -381,8 +381,8 @@ void UdpMux::on_initial(const LongPacket& initial, size_t len, const Address& fr
     if (expected_.count(initial.dcid)) return accept_relayed(initial, len, from, now);
 
     if (conns_.size() >= limits_.max_streams) {
-        LOG_DEBUG("udp", "Refusing a dial from " << from.to_string() << ": at the ceiling ("
-                  << limits_.max_streams << ")");
+        DEGITX_LOG_DEBUG(kLogUdp, "Refusing a dial from {}: at the ceiling ({})", from.to_string(),
+                         limits_.max_streams);
         if (spend_reply_budget(now)) send_refusal(from, initial, UdpConnection::kCloseRefused);
         return;
     }
@@ -416,7 +416,7 @@ void UdpMux::on_initial(const LongPacket& initial, size_t len, const Address& fr
         if (spend_reply_budget(now)) send_refusal(from, initial, UdpConnection::kCloseRefused);
         return;
     }
-    LOG_DEBUG("udp", "Accepted connection " << initial.dcid << " from " << from.to_string());
+    DEGITX_LOG_DEBUG(kLogUdp, "Accepted connection {} from {}", initial.dcid, from.to_string());
     raw->answer(now);
     arm(inserted.first->first, inserted.first->second);
 }
@@ -444,7 +444,8 @@ void UdpMux::accept_relayed(const LongPacket& initial, size_t len, const Address
     // its entry ends the circuit — the dialer hears of it from the relay.
     if (!delegate_.adopt_relayed(expected.id, std::make_unique<UdpTransport>(*this, *raw, true)))
         return;
-    LOG_DEBUG("udp", "Accepted relayed connection " << initial.dcid << " through " << from.to_string());
+    DEGITX_LOG_DEBUG(kLogUdp, "Accepted relayed connection {} through {}", initial.dcid,
+                     from.to_string());
     raw->answer(now);
     arm(inserted.first->first, inserted.first->second);
 }
@@ -555,7 +556,7 @@ bool UdpMux::allocate_cid(Cid& cid) {
 std::unique_ptr<Transport> UdpMux::connect(const Address& remote, DialProfile profile) {
     Cid cid = 0;
     if (!allocate_cid(cid)) {
-        LOG_WARN("udp", "Could not allocate a connection id for " << remote.to_string());
+        DEGITX_LOG_WARN(kLogUdp, "Could not allocate a connection id for {}", remote.to_string());
         return nullptr;
     }
     return dial(remote, cid, profile, ForwardedCircuit{});

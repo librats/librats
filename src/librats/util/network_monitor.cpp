@@ -8,7 +8,7 @@
 #include "librats/core/socket.h"
 #include "librats/util/network_monitor.h"
 #include "librats/util/network_utils.h"
-#include "librats/util/logger.h"
+#include "librats/core/log.h"
 
 #include <algorithm>
 
@@ -49,10 +49,6 @@
     #include <cerrno>
 #endif
 
-#define LOG_NETMON_DEBUG(message) LOG_DEBUG("netmon", message)
-#define LOG_NETMON_INFO(message)  LOG_INFO("netmon", message)
-#define LOG_NETMON_WARN(message)  LOG_WARN("netmon", message)
-#define LOG_NETMON_ERROR(message) LOG_ERROR("netmon", message)
 
 namespace librats {
 
@@ -112,9 +108,9 @@ bool NetworkMonitor::start(ChangeCallback on_change) {
     last_addresses_ = snapshot_addresses();
 
     event_backend_active_ = backend_start();
-    LOG_NETMON_INFO("Network monitor started ("
-                    << (event_backend_active_ ? "event-driven" : "polling")
-                    << ", " << last_addresses_.size() << " local address(es))");
+    DEGITX_LOG_INFO(kLogNetmon, "Network monitor started ({}, {} local address(es))",
+                    (event_backend_active_ ? "event-driven" : "polling"),
+                    last_addresses_.size());
 
     worker_ = std::thread([this]() { worker_loop(); });
     return event_backend_active_;
@@ -139,7 +135,7 @@ void NetworkMonitor::stop() {
     }
     impl_.reset();
     event_backend_active_ = false;
-    LOG_NETMON_INFO("Network monitor stopped");
+    DEGITX_LOG_INFO(kLogNetmon, "Network monitor stopped");
 }
 
 void NetworkMonitor::check_now() {
@@ -185,14 +181,14 @@ void NetworkMonitor::worker_loop() {
 
         auto current = snapshot_addresses();
         if (current != last_addresses_) {
-            LOG_NETMON_INFO("Local address set changed (" << last_addresses_.size()
-                            << " -> " << current.size() << ")");
+            DEGITX_LOG_INFO(kLogNetmon, "Local address set changed ({} -> {})",
+                            last_addresses_.size(), current.size());
             last_addresses_ = current;
             if (on_change_) {
                 on_change_(current);
             }
         } else if (was_event) {
-            LOG_NETMON_DEBUG("Network event with no effective address change; ignored");
+            DEGITX_LOG_DEBUG(kLogNetmon, "Network event with no effective address change; ignored");
         }
     }
 }
@@ -206,8 +202,8 @@ bool NetworkMonitor::backend_start() {
     DWORD rv = NotifyUnicastIpAddressChange(AF_UNSPEC, &rats_ip_change_cb, this,
                                             FALSE, &impl_->handle);
     if (rv != NO_ERROR) {
-        LOG_NETMON_WARN("NotifyUnicastIpAddressChange failed (" << rv
-                        << "); falling back to polling");
+        DEGITX_LOG_WARN(kLogNetmon, "NotifyUnicastIpAddressChange failed ({}); falling back to "
+                        "polling", rv);
         impl_->handle = nullptr;
         return false;
     }
@@ -243,7 +239,7 @@ nlmsghdr* next_netlink_message(nlmsghdr* nh, long long& rest) {
 bool NetworkMonitor::backend_start() {
     int fd = ::socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
     if (fd < 0) {
-        LOG_NETMON_WARN("netlink socket() failed (" << errno << "); falling back to polling");
+        DEGITX_LOG_WARN(kLogNetmon, "netlink socket() failed ({}); falling back to polling", errno);
         return false;
     }
 
@@ -252,7 +248,7 @@ bool NetworkMonitor::backend_start() {
     addr.nl_groups = RTMGRP_IPV4_IFADDR | RTMGRP_IPV6_IFADDR
                    | RTMGRP_LINK | RTMGRP_IPV4_ROUTE | RTMGRP_IPV6_ROUTE;
     if (::bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
-        LOG_NETMON_WARN("netlink bind() failed (" << errno << "); falling back to polling");
+        DEGITX_LOG_WARN(kLogNetmon, "netlink bind() failed ({}); falling back to polling", errno);
         ::close(fd);
         return false;
     }
@@ -329,7 +325,8 @@ void NetworkMonitor::backend_stop() {
 bool NetworkMonitor::backend_start() {
     int fd = ::socket(PF_ROUTE, SOCK_RAW, AF_UNSPEC);
     if (fd < 0) {
-        LOG_NETMON_WARN("PF_ROUTE socket() failed (" << errno << "); falling back to polling");
+        DEGITX_LOG_WARN(kLogNetmon, "PF_ROUTE socket() failed ({}); falling back to polling",
+                        errno);
         return false;
     }
     if (::pipe(impl_->stop_pipe) < 0) {

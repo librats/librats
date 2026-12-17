@@ -1,6 +1,6 @@
 #include "librats/bittorrent/utp_stream.h"
 
-#include "librats/bittorrent/log.h"
+#include "librats/core/log.h"
 
 #include <algorithm>
 #include <cstdlib>

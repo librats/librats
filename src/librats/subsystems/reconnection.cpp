@@ -1,7 +1,7 @@
 #include "librats/subsystems/reconnection.h"
 #include "librats/node/host_events.h"
 #include "librats/node/node_context.h"
-#include "librats/util/logger.h"
+#include "librats/core/log.h"
 
 #include <algorithm>
 #include <chrono>
@@ -50,8 +50,8 @@ void ReconnectionService::add(const Address& address) {
         std::lock_guard<std::mutex> lock(mutex_);
         if (targets_.count(address)) return;
         if (targets_.size() >= config_.max_targets) {
-            LOG_WARN("reconnect", "Active-target cap (" << config_.max_targets
-                                  << ") reached; dropping " << address.to_string());
+            DEGITX_LOG_WARN(kLogReconnect, "Active-target cap ({}) reached; dropping {}",
+                            config_.max_targets, address.to_string());
             return;
         }
         Target& t = targets_[address];
@@ -69,7 +69,7 @@ void ReconnectionService::remove(const Address& address) {
         erased = targets_.erase(address) > 0;
     }
     if (book_ && book_->remove(address)) book_->save();
-    if (erased) LOG_DEBUG("reconnect", "Stopped reconnecting to " << address.to_string());
+    if (erased) DEGITX_LOG_DEBUG(kLogReconnect, "Stopped reconnecting to {}", address.to_string());
 }
 
 size_t ReconnectionService::target_count() const {
@@ -316,14 +316,15 @@ void ReconnectionService::loop() {
             book_->save();
         }
         for (const Address& addr : gave_up)
-            LOG_DEBUG("reconnect", "Giving up on " << addr.to_string() << " after "
-                      << config_.max_attempts << " attempts");
+            DEGITX_LOG_DEBUG(kLogReconnect, "Giving up on {} after {} attempts", addr.to_string(),
+                             config_.max_attempts);
         for (const PeerId& id : lost_gave_up) {
-            LOG_INFO("reconnect", "Peer " << id.short_hex() << " lost and not back: given up on");
+            DEGITX_LOG_INFO(kLogReconnect, "Peer {} lost and not back: given up on",
+                            id.short_hex());
             if (given_up_) given_up_(id);
         }
         for (const Address& addr : to_dial) {
-            LOG_DEBUG("reconnect", "Dialing " << addr.to_string());
+            DEGITX_LOG_DEBUG(kLogReconnect, "Dialing {}", addr.to_string());
             network_->connect(addr);
         }
 

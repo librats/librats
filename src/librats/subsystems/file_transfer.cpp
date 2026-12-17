@@ -2,7 +2,7 @@
 #include "librats/crypto/digest.h"
 #include "librats/node/node_context.h"
 #include "librats/util/fs.h"
-#include "librats/util/logger.h"
+#include "librats/core/log.h"
 
 #include <algorithm>
 #include <cstring>
@@ -241,8 +241,9 @@ uint64_t FileTransfer::start_send(std::shared_ptr<Outgoing> t) {
         put_u64(m, f.size);
     }
     send_to(t->peer, m);
-    LOG_INFO("filexfer", "Offering " << (t->is_directory ? "directory '" : "file '") << t->name
-             << "' (" << t->files.size() << " file(s), " << t->total_bytes << " B) [" << id << "]");
+    DEGITX_LOG_INFO(kLogFileTransfer, "Offering {}{}' ({} file(s), {} B) [{}]",
+                    (t->is_directory ? "directory '" : "file '"), t->name,
+                    t->files.size(), t->total_bytes, id);
     return id;
 }
 
@@ -348,7 +349,8 @@ void FileTransfer::run_send(const std::shared_ptr<Outgoing>& t) {
                 left -= want;
             }
             if (!ok) {
-                LOG_ERROR("filexfer", "cannot hash the first " << offset << " B of " << source);
+                DEGITX_LOG_ERROR(kLogFileTransfer, "cannot hash the first {} B of {}", offset,
+                                 source);
                 send_complete(t->peer, t->id, false);
                 finish_outgoing(t, false);
                 return;
@@ -375,7 +377,7 @@ void FileTransfer::run_send(const std::shared_ptr<Outgoing>& t) {
         if (open_idx != file_index) {
             fp.close();
             if (!fp.open_read(source.c_str()) || !fp.seek(offset)) {
-                LOG_ERROR("filexfer", "open/seek error on " << source << " at " << offset);
+                DEGITX_LOG_ERROR(kLogFileTransfer, "open/seek error on {} at {}", source, offset);
                 send_complete(t->peer, t->id, false);
                 finish_outgoing(t, false);
                 return;
@@ -391,7 +393,7 @@ void FileTransfer::run_send(const std::shared_ptr<Outgoing>& t) {
         put_u64(m, offset);
         m.resize(kChunkHeader + want);  // no realloc: capacity was reserved up front
         if (fp.read(m.data() + kChunkHeader, want) != want) {
-            LOG_ERROR("filexfer", "read error on " << source << " at " << offset);
+            DEGITX_LOG_ERROR(kLogFileTransfer, "read error on {} at {}", source, offset);
             send_complete(t->peer, t->id, false);
             finish_outgoing(t, false);
             return;
@@ -450,9 +452,9 @@ void FileTransfer::finish_outgoing(const std::shared_ptr<Outgoing>& t, bool succ
     }
     { std::lock_guard<std::mutex> lk(stats_mutex_); success ? ++stats_.completed : ++stats_.failed; }
     emit_progress(t);
-    if (cancelled)      LOG_INFO("filexfer", "Send [" << t->id << "] cancelled");
-    else if (success)   LOG_INFO("filexfer", "Send [" << t->id << "] completed (" << t->root << ")");
-    else                LOG_WARN("filexfer", "Send [" << t->id << "] failed");
+    if (cancelled)      DEGITX_LOG_INFO(kLogFileTransfer, "Send [{}] cancelled", t->id);
+    else if (success)   DEGITX_LOG_INFO(kLogFileTransfer, "Send [{}] completed ({})", t->id, t->root);
+    else                DEGITX_LOG_WARN(kLogFileTransfer, "Send [{}] failed", t->id);
     if (complete_handler_) complete_handler_(t->peer, t->id, success, t->root);
 }
 
@@ -549,10 +551,10 @@ Status FileTransfer::accept_impl(const PeerId& from, uint64_t id, const std::str
     if (resume_from > 0) put_u64(m, resume_from);
     send_to(from, m);
     if (resume_from > 0)
-        LOG_INFO("filexfer", "Accepted transfer [" << id << "] -> " << dest_path
-                 << ", resuming at " << resume_from << " B");
+        DEGITX_LOG_INFO(kLogFileTransfer, "Accepted transfer [{}] -> {}, resuming at {} B", id,
+                        dest_path, resume_from);
     else
-        LOG_INFO("filexfer", "Accepted transfer [" << id << "] -> " << dest_path);
+        DEGITX_LOG_INFO(kLogFileTransfer, "Accepted transfer [{}] -> {}", id, dest_path);
 
     if (empty_transfer) {  // e.g. an empty directory: done immediately
         send_complete(from, id, true);
@@ -669,7 +671,8 @@ void FileTransfer::process_data(const std::shared_ptr<Incoming>& t, WriteJob& jo
     // fails here instead of at the SHA check after the whole download. Such a
     // partial is not worth keeping either — drop it so the next attempt is clean.
     if (t->hashing_file != static_cast<int>(fidx) && !begin_hash(t, fidx, temp_path, resume_offset)) {
-        LOG_ERROR("filexfer", "transfer " << t->id << ": cannot read the partial " << temp_path);
+        DEGITX_LOG_ERROR(kLogFileTransfer, "transfer {}: cannot read the partial {}", t->id,
+                         temp_path);
         { std::lock_guard<std::mutex> lk(t->mtx); t->files[fidx].keep_partial = false; }
         send_complete(t->peer, t->id, false);
         finish_incoming(t, false, "cannot read the partial file");
@@ -693,7 +696,7 @@ void FileTransfer::process_data(const std::shared_ptr<Incoming>& t, WriteJob& jo
     }
 
     if (!t->out.write_at(job.offset, job.data.data(), job.data.size())) {
-        LOG_ERROR("filexfer", "transfer " << t->id << ": disk write failed");
+        DEGITX_LOG_ERROR(kLogFileTransfer, "transfer {}: disk write failed", t->id);
         send_complete(t->peer, t->id, false);
         finish_incoming(t, false, "failed to write chunk to disk");
         return;
@@ -739,7 +742,8 @@ void FileTransfer::process_file_end(const std::shared_ptr<Incoming>& t, WriteJob
     // wrote plus, on a resumed transfer, the prefix it started from (a file with
     // no data — an empty file — hashes the empty input).
     if (t->hashing_file != static_cast<int>(fidx) && !begin_hash(t, fidx, temp_path, resume_offset)) {
-        LOG_ERROR("filexfer", "transfer " << t->id << ": cannot read the partial " << temp_path);
+        DEGITX_LOG_ERROR(kLogFileTransfer, "transfer {}: cannot read the partial {}", t->id,
+                         temp_path);
         { std::lock_guard<std::mutex> lk(t->mtx); t->files[fidx].keep_partial = false; }
         send_complete(t->peer, t->id, false);
         finish_incoming(t, false, "cannot read the partial file");
@@ -748,7 +752,7 @@ void FileTransfer::process_file_end(const std::shared_ptr<Incoming>& t, WriteJob
     const Sha256Digest local = to_uint8(t->hash.finish());
     t->hashing_file = -1;
     if (config_.verify_integrity && std::memcmp(local.data(), job.sha, local.size()) != 0) {
-        LOG_ERROR("filexfer", "SHA-256 mismatch for " << rel << " on transfer " << t->id);
+        DEGITX_LOG_ERROR(kLogFileTransfer, "SHA-256 mismatch for {} on transfer {}", rel, t->id);
         // Whatever is on disk is provably not this file, so a resumable partial is
         // dropped here rather than kept: continuing from bytes that already failed
         // the check can only fail it again, every attempt, forever.
@@ -781,7 +785,7 @@ void FileTransfer::process_file_end(const std::shared_ptr<Incoming>& t, WriteJob
         }
     }
     if (!ok) {
-        LOG_ERROR("filexfer", "cannot place file " << final_path);
+        DEGITX_LOG_ERROR(kLogFileTransfer, "cannot place file {}", final_path);
         send_complete(t->peer, t->id, false);
         finish_incoming(t, false, "cannot write destination file");
         return;
@@ -825,10 +829,10 @@ void FileTransfer::finish_incoming(const std::shared_ptr<Incoming>& t, bool succ
     }
     { std::lock_guard<std::mutex> lk(stats_mutex_); success ? ++stats_.completed : ++stats_.failed; }
     emit_progress(t);
-    if (cancelled)        LOG_INFO("filexfer", "Receive [" << t->id << "] cancelled");
-    else if (success)     LOG_INFO("filexfer", "Receive [" << t->id << "] completed -> " << dest);
-    else if (error.empty()) LOG_WARN("filexfer", "Receive [" << t->id << "] failed");
-    else                  LOG_WARN("filexfer", "Receive [" << t->id << "] failed: " << error);
+    if (cancelled)        DEGITX_LOG_INFO(kLogFileTransfer, "Receive [{}] cancelled", t->id);
+    else if (success)     DEGITX_LOG_INFO(kLogFileTransfer, "Receive [{}] completed -> {}", t->id, dest);
+    else if (error.empty()) DEGITX_LOG_WARN(kLogFileTransfer, "Receive [{}] failed", t->id);
+    else                  DEGITX_LOG_WARN(kLogFileTransfer, "Receive [{}] failed: {}", t->id, error);
     if (complete_handler_) complete_handler_(t->peer, t->id, success, dest);
 }
 
@@ -855,9 +859,9 @@ void FileTransfer::on_message(const Peer& peer, ByteView payload) {
             // possibly hold, then cap the speculative reserve so memory stays
             // proportional to the entries actually parsed.
             if (static_cast<uint64_t>(count) * kMinManifestEntry > r.remaining()) {
-                LOG_WARN("filexfer", "Dropping offer " << id << " from " << from.short_hex()
-                         << ": manifest claims " << count << " file(s) but only "
-                         << r.remaining() << " B remain");
+                DEGITX_LOG_WARN(kLogFileTransfer, "Dropping offer {} from {}: manifest claims {} "
+                                "file(s) but only {} B remain", id,
+                                from.short_hex(), count, r.remaining());
                 return;
             }
             std::string name(reinterpret_cast<const char*>(nm.data()), nm.size());
@@ -895,7 +899,7 @@ void FileTransfer::on_message(const Peer& peer, ByteView payload) {
                     t->cur_offset = start;
                     t->bytes_done = start;
                     t->acked      = start;
-                    LOG_INFO("filexfer", "Send [" << id << "] resuming at " << start << " B");
+                    DEGITX_LOG_INFO(kLogFileTransfer, "Send [{}] resuming at {} B", id, start);
                 }
                 t->last_activity = std::chrono::steady_clock::now();
             }
@@ -980,8 +984,9 @@ void FileTransfer::handle_offer(const PeerId& from, uint64_t id, bool is_dir, ui
     if (is_dir) {
         for (const auto& f : files) {
             if (!is_safe_relative_path(f.relative_path)) {
-                LOG_WARN("filexfer", "Rejecting offer " << id << " from " << from.short_hex()
-                         << ": unsafe path in manifest ('" << f.relative_path << "')");
+                DEGITX_LOG_WARN(kLogFileTransfer, "Rejecting offer {} from {}: unsafe path in "
+                                "manifest ('{}')", id, from.short_hex(),
+                                f.relative_path);
                 Bytes m; m.push_back(OP_RESPONSE); put_u64(m, id); m.push_back(0); send_to(from, m);
                 return;
             }
@@ -1027,8 +1032,9 @@ void FileTransfer::handle_chunk(const PeerId& from, uint64_t id, uint32_t fidx, 
             // did not happen, not a failed transfer.
             if (offset == 0 && f.resume_offset > 0 && f.enqueued == f.resume_offset
                 && f.received == f.resume_offset) {
-                LOG_INFO("filexfer", "transfer " << id << ": peer restarted from zero; "
-                         << "discarding the " << f.resume_offset << " B partial");
+                DEGITX_LOG_INFO(kLogFileTransfer, "transfer {}: peer restarted from zero; "
+                                "discarding the {} B partial", id,
+                                f.resume_offset);
                 t->bytes_done -= std::min<uint64_t>(t->bytes_done, f.resume_offset);
                 t->last_ack = t->bytes_done;
                 f.resume_offset = 0;
@@ -1049,7 +1055,7 @@ void FileTransfer::handle_chunk(const PeerId& from, uint64_t id, uint32_t fidx, 
         }
     }
     if (!fail.empty()) {
-        LOG_ERROR("filexfer", "transfer " << id << ": " << fail);
+        DEGITX_LOG_ERROR(kLogFileTransfer, "transfer {}: {}", id, fail);
         send_complete(from, id, false);
         finish_incoming(t, false, fail);
         return;
@@ -1082,7 +1088,7 @@ void FileTransfer::handle_file_end(const PeerId& from, uint64_t id, uint32_t fid
         }
     }
     if (!fail.empty()) {
-        LOG_ERROR("filexfer", "transfer " << id << ": " << fail);
+        DEGITX_LOG_ERROR(kLogFileTransfer, "transfer {}: {}", id, fail);
         send_complete(from, id, false);
         finish_incoming(t, false, fail);
         return;
@@ -1217,7 +1223,7 @@ void FileTransfer::maintenance_loop() {
             { std::lock_guard<std::mutex> lk(t->mtx);
               if (!t->finished && t->status != State::Paused && expired(t->status, t->last_activity))
                   stale = true; }
-            if (stale) { LOG_WARN("filexfer", "outgoing transfer " << t->id << " timed out"); send_complete(t->peer, t->id, false); finish_outgoing(t, false); }
+            if (stale) { DEGITX_LOG_WARN(kLogFileTransfer, "outgoing transfer {} timed out", t->id); send_complete(t->peer, t->id, false); finish_outgoing(t, false); }
         }
         for (auto& t : in) {
             bool stale = false;
@@ -1230,10 +1236,11 @@ void FileTransfer::maintenance_loop() {
             bool pending = false;
             { std::lock_guard<std::mutex> lk(t->mtx); pending = (t->status == State::Pending); }
             if (stale && pending) {
-                LOG_WARN("filexfer", "incoming offer " << t->id << " was never answered; rejecting");
+                DEGITX_LOG_WARN(kLogFileTransfer, "incoming offer {} was never answered; rejecting",
+                                t->id);
                 static_cast<void>(reject(t->peer, t->id));  // gone already is as good
             } else if (stale) {
-                LOG_WARN("filexfer", "incoming transfer " << t->id << " timed out"); send_complete(t->peer, t->id, false); finish_incoming(t, false, "timed out");
+                DEGITX_LOG_WARN(kLogFileTransfer, "incoming transfer {} timed out", t->id); send_complete(t->peer, t->id, false); finish_incoming(t, false, "timed out");
             }
         }
     }

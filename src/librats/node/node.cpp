@@ -5,7 +5,7 @@
 #include "librats/security/noise_security.h"
 #include "librats/security/plaintext_security.h"
 #include "librats/util/fs.h"
-#include "librats/util/logger.h"
+#include "librats/core/log.h"
 #include "librats/util/network_monitor.h"
 #include "librats/util/network_utils.h"
 
@@ -73,13 +73,13 @@ Identity load_or_create_identity(const std::string& data_dir) {
             return Identity::from_private_key(priv);
         }
         free_file_buffer(data);  // malformed key file → regenerate
-        LOG_WARN("node", "Ignoring malformed identity key at " << key_path);
+        DEGITX_LOG_WARN(kLogNode, "Ignoring malformed identity key at {}", key_path);
     }
 
     Identity identity = Identity::generate();
     create_directories(data_dir.c_str());
     if (!create_file_binary(key_path.c_str(), identity.static_keypair.private_key, librats::NOISE_DH_SIZE))
-        LOG_WARN("node", "Failed to persist identity key to " << key_path);
+        DEGITX_LOG_WARN(kLogNode, "Failed to persist identity key to {}", key_path);
     return identity;
 }
 
@@ -183,7 +183,7 @@ Status Node::open_listeners() {
         if (!config_.enable_udp) return {};
         udp_socket_ = create_udp_socket(0, config_.bind_address, family);
         if (!is_valid_socket(udp_socket_))
-            LOG_WARN("node", "Could not open a UDP socket; dials will fall back to TCP");
+            DEGITX_LOG_WARN(kLogNode, "Could not open a UDP socket; dials will fall back to TCP");
         else
             reactors_->listen_udp(udp_socket_, family, config_.congestion_control, udp_limits_for(config_, identity_));
         return {};
@@ -253,7 +253,7 @@ Status Node::open_listeners() {
                                    && attempt + 1 < kBindAttempts;
                 if (is_valid_socket(udp)) close_socket(udp);
                 if (retry) {
-                    LOG_WARN("node", "TCP port " << port << " is unavailable, trying another");
+                    DEGITX_LOG_WARN(kLogNode, "TCP port {} is unavailable, trying another", port);
                     continue;
                 }
                 return std::move(error).with_context("listening on TCP {}:{}",
@@ -281,12 +281,12 @@ Status Node::open_listeners() {
                 // Out of attempts, or a failure no other port would fix: the node
                 // still has a working transport, so it runs on that one rather
                 // than refusing to start.
-                LOG_WARN("node", "UDP port " << port << " unavailable; this node runs TCP-only");
+                DEGITX_LOG_WARN(kLogNode, "UDP port {} unavailable; this node runs TCP-only", port);
             } else {
                 // UDP-only node: nothing to fall back to, so an unavailable port
                 // is walked past exactly as it is for TCP above.
                 if (last_error_was_port_unavailable() && attempt + 1 < kBindAttempts) {
-                    LOG_WARN("node", "UDP port " << port << " is unavailable, trying another");
+                    DEGITX_LOG_WARN(kLogNode, "UDP port {} is unavailable, trying another", port);
                     continue;
                 }
                 return last_socket_error().with_context("listening on UDP {}:{}",
@@ -295,8 +295,8 @@ Status Node::open_listeners() {
         }
 
         if (config_.listen_port != 0 && port != config_.listen_port) {
-            LOG_WARN("node", "Configured port " << config_.listen_port
-                     << " was unavailable; listening on " << port << " instead");
+            DEGITX_LOG_WARN(kLogNode, "Configured port {} was unavailable; listening on {} instead",
+                            config_.listen_port, port);
         }
 
         listen_socket_ = tcp;
@@ -328,7 +328,7 @@ Status Node::start() {
 
     if (Status listening = open_listeners(); !listening) {
         running_.store(false);
-        LOG_ERROR("node", "Node failed to start: " << listening.error().message());
+        DEGITX_LOG_ERROR(kLogNode, "Node failed to start: {}", listening.error().message());
         return listening;
     }
     if (reactors_->has_udp()) {
@@ -368,18 +368,18 @@ Status Node::start() {
         running_.store(false);
         dialer_->stop();
         close_network();
-        LOG_ERROR("node", "Node failed to start: " << started.error().message());
+        DEGITX_LOG_ERROR(kLogNode, "Node failed to start: {}", started.error().message());
         return started;
     }
 
     start_network_monitor();
 
-    LOG_INFO("node", "Node " << identity_.id.short_hex() << " started on port " << listen_port_
-             << " (" << ((transports_ & PeerTransportTcp) ? "tcp" : "")
-             << ((transports_ == (PeerTransportTcp | PeerTransportUdp)) ? "+" : "")
-             << ((transports_ & PeerTransportUdp) ? "udp" : "")
-             << ", " << reactors_->size() << " reactor(s), "
-             << subsystems_.size() << " subsystem(s))");
+    DEGITX_LOG_INFO(kLogNode, "Node {} started on port {} ({}{}{}, {} reactor(s), {} subsystem(s))",
+                    identity_.id.short_hex(), listen_port_,
+                    ((transports_ & PeerTransportTcp) ? "tcp" : ""),
+                    ((transports_ == (PeerTransportTcp | PeerTransportUdp)) ? "+" : ""),
+                    ((transports_ & PeerTransportUdp) ? "udp" : ""), reactors_->size(),
+                    subsystems_.size());
     return {};
 }
 
@@ -392,7 +392,7 @@ void Node::stop() {
     // before the dependency it borrowed is itself stopped and destroyed.
     for (auto it = subsystems_.rbegin(); it != subsystems_.rend(); ++it) (*it)->stop();
     close_network();
-    LOG_INFO("node", "Node " << identity_.id.short_hex() << " stopped");
+    DEGITX_LOG_INFO(kLogNode, "Node {} stopped", identity_.id.short_hex());
 }
 
 void Node::close_network() {
@@ -463,8 +463,8 @@ void Node::maintenance_loop() {
             maintenance_pending_ = false;
             addresses = std::move(pending_addresses_);
         }
-        LOG_INFO("node", "Network change: " << addresses.size()
-                 << " local address(es); notifying subsystems");
+        DEGITX_LOG_INFO(kLogNode, "Network change: {} local address(es); notifying subsystems",
+                        addresses.size());
         rebuild_advertised_addresses(addresses);  // keep identify's advertised set fresh
         // Every external endpoint we learned was a mapping made by the path that
         // just changed underneath us. Holding on to it would aim a punch at a port
@@ -797,8 +797,8 @@ void Node::on_established(Connection& conn) {
     const size_t cap = max_peers_.load(std::memory_order_relaxed);
     if (cap != 0 && conn.role() == ConnRole::Inbound &&
         peers_.size() >= cap && !peers_.contains(conn.remote_id())) {
-        LOG_DEBUG("node", "Rejecting inbound peer " << conn.remote_id().short_hex()
-                  << "; peer limit (" << cap << ") reached");
+        DEGITX_LOG_DEBUG(kLogNode, "Rejecting inbound peer {}; peer limit ({}) reached",
+                         conn.remote_id().short_hex(), cap);
         reactors_->by_index(conn.reactor_index()).close(conn.id(), CloseReason::PeerLimit);
         return;
     }
@@ -849,14 +849,14 @@ void Node::on_established(Connection& conn) {
     // but what was sent on the route it replaced may not have arrived, so those who
     // said something on "connected" hear that they may have to say it again.
     if (outcome.result == PeerTable::AddResult::NewPeer) {
-        LOG_INFO("node", "Peer " << conn.remote_id().short_hex() << " connected ("
-                 << (conn.role() == ConnRole::Inbound ? "inbound" : "outbound")
-                 << " over " << to_string(conn.transport()) << ")");
+        DEGITX_LOG_INFO(kLogNode, "Peer {} connected ({} over {})", conn.remote_id().short_hex(),
+                        (conn.role() == ConnRole::Inbound ? "inbound" : "outbound"),
+                        to_string(conn.transport()));
         Peer handle = make_peer(conn.remote_id(), route);
         for (auto& cb : peer_connected_) cb(handle);
     } else if (outcome.result == PeerTable::AddResult::Replaced) {
-        LOG_INFO("node", "Peer " << conn.remote_id().short_hex() << " moved to another link (over "
-                 << to_string(conn.transport()) << ")");
+        DEGITX_LOG_INFO(kLogNode, "Peer {} moved to another link (over {})",
+                        conn.remote_id().short_hex(), to_string(conn.transport()));
         Peer handle = make_peer(conn.remote_id(), route);
         for (auto& cb : peer_rerouted_) cb(handle);
     }
@@ -912,7 +912,7 @@ void Node::hold_standby(const PeerInfo& info, PeerRoute route) {
     }
     if (dropped) close_duplicate(*dropped);
     if (watch == 0) return;  // the one held is watched already
-    LOG_DEBUG("node", "Peer " << info.id.short_hex() << ": another link, held as a standby");
+    DEGITX_LOG_DEBUG(kLogNode, "Peer {}: another link, held as a standby", info.id.short_hex());
     watch_standby(info.id, watch);
 }
 
@@ -955,8 +955,8 @@ void Node::check_standby(const PeerId& id, uint8_t reactor, uint64_t watch) {
     }
     if (Connection* conn = reactors_->by_index(reactor).find(live->conn)) {
         if (!conn->path_now().answers(now)) {
-            LOG_INFO("node", "Peer " << id.short_hex() << ": its link went unanswered; "
-                             "the standby takes over");
+            DEGITX_LOG_INFO(kLogNode, "Peer {}: its link went unanswered; the standby takes over",
+                            id.short_hex());
             if (take_over(id, *live, /*close_from=*/true)) return;
         }
     }
@@ -1000,9 +1000,9 @@ void Node::on_frame(Connection& conn, const Frame& frame) {
     }
     Peer peer = make_peer(conn.remote_id(), PeerRoute{conn.reactor_index(), conn.id()});
     if (!router_.dispatch(peer, frame)) {
-        LOG_DEBUG("node", "No handler for frame from " << conn.remote_id().short_hex()
-                  << " (type " << static_cast<int>(frame.header.type)
-                  << ", channel " << frame.header.channel << ")");
+        DEGITX_LOG_DEBUG(kLogNode, "No handler for frame from {} (type {}, channel {})",
+                         conn.remote_id().short_hex(),
+                         static_cast<int>(frame.header.type), frame.header.channel);
     }
 }
 
@@ -1057,7 +1057,7 @@ void Node::on_closed(Connection& conn, CloseReason reason) {
         std::lock_guard lock(ceilings_mutex_);
         ceilings_.erase(id);
     }
-    LOG_INFO("node", "Peer " << id.short_hex() << " disconnected (" << to_string(reason) << ")");
+    DEGITX_LOG_INFO(kLogNode, "Peer {} disconnected ({})", id.short_hex(), to_string(reason));
     for (auto& cb : peer_disconnected_) cb(id, reason);
 }
 
@@ -1099,7 +1099,8 @@ void Node::on_moved(Connection& conn) {
     // other it sees is stale: the peer's own endpoint (its NatStatus, what a punch
     // aims at) and our view of where it can be dialled. Identify again — both
     // ends hear of the move, so both answer it.
-    LOG_DEBUG("node", "Path to peer " << conn.remote_id().short_hex() << " changed; identifying again");
+    DEGITX_LOG_DEBUG(kLogNode, "Path to peer {} changed; identifying again",
+                     conn.remote_id().short_hex());
     const PeerRoute route{conn.reactor_index(), conn.id()};
     peers_.set_endpoint(conn.remote_id(), route, conn.remote_endpoint());
     send_identify(conn);
@@ -1156,7 +1157,8 @@ void Node::send_identify(Connection& conn) {
 void Node::handle_identify(Connection& conn, const Frame& frame) {
     const auto msg = IdentifyMessage::decode(frame.payload);
     if (!msg) {
-        LOG_DEBUG("node", "Ignoring malformed identify from " << conn.remote_id().short_hex());
+        DEGITX_LOG_DEBUG(kLogNode, "Ignoring malformed identify from {}",
+                         conn.remote_id().short_hex());
         return;
     }
 
@@ -1191,8 +1193,9 @@ void Node::handle_identify(Connection& conn, const Frame& frame) {
     if (!candidates.empty()) {
         const auto added = peers_.add_addresses(conn.remote_id(), identify_route, candidates);
         if (!added.empty())
-            LOG_DEBUG("node", "Learned " << added.size() << " address(es) for peer "
-                      << conn.remote_id().short_hex() << " (e.g. " << added.front().to_string() << ")");
+            DEGITX_LOG_DEBUG(kLogNode, "Learned {} address(es) for peer {} (e.g. {})",
+                             added.size(), conn.remote_id().short_hex(),
+                             added.front().to_string());
     }
 
     // Learn our own public address: pair the IP the peer saw us at with OUR listen
@@ -1249,7 +1252,7 @@ void Node::record_observed_address(const Address& addr) {
         return;
     if (observed_addresses_.size() >= 16) return;  // bound (NAT remap churn / hostile peers)
     observed_addresses_.push_back(addr);
-    LOG_DEBUG("node", "Observed own address " << addr.to_string() << " (reported by a peer)");
+    DEGITX_LOG_DEBUG(kLogNode, "Observed own address {} (reported by a peer)", addr.to_string());
 }
 
 std::vector<Address> Node::observed_addresses() const {
