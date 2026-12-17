@@ -7,21 +7,18 @@
 #include "librats/util/logger.h"
 
 #include <degitx/core/encoding.hpp>
+#include <degitx/crypto/chacha20_poly1305.hpp>
 #include <degitx/crypto/hkdf.hpp>
 #include <degitx/crypto/hmac.hpp>
 #include <degitx/crypto/memory.hpp>
 #include <degitx/crypto/sha256.hpp>
+#include <degitx/crypto/x25519.hpp>
 #include <degitx/sys/random.hpp>
 
 #include <array>
 #include <cstring>
 #include <span>
 #include <string_view>
-
-extern "C" {
-#include "librats/crypto/chachapoly.h"
-#include "librats/crypto/curve25519.h"
-}
 
 // Noise Protocol logging macros
 #define LOG_NOISE_DEBUG(message) LOG_DEBUG("noise", message)
@@ -60,6 +57,23 @@ static void noise_hkdf2(const uint8_t chaining_key[NOISE_HASH_SIZE], const uint8
     memcpy(out1, okm.data(), NOISE_HASH_SIZE);
     memcpy(out2, okm.data() + NOISE_HASH_SIZE, NOISE_HASH_SIZE);
     degitx::crypto::secure_zero(okm);
+}
+
+/* Bytes of a buffer, for common's crypto (which takes std::byte). */
+static std::span<const std::byte> bytes_of(const uint8_t* data, size_t len) {
+    return std::as_bytes(std::span{data, len});
+}
+static std::span<std::byte> writable_bytes_of(uint8_t* data, size_t len) {
+    return std::as_writable_bytes(std::span{data, len});
+}
+static std::span<const std::byte, NOISE_DH_SIZE> key_bytes(const uint8_t* key) {
+    return std::as_bytes(std::span<const uint8_t, NOISE_DH_SIZE>{key, NOISE_DH_SIZE});
+}
+
+/* The AEAD of a cipher key. Constructing one copies the key: that is all the key
+ * setup ChaCha20-Poly1305 has, so one is made per message. */
+static degitx::crypto::ChaCha20Poly1305 aead_of(const uint8_t key[NOISE_KEY_SIZE]) {
+    return degitx::crypto::ChaCha20Poly1305(key_bytes(key));
 }
 
 /* Create 12-byte nonce from 64-bit counter */
@@ -106,22 +120,12 @@ size_t NoiseCipherState::encrypt_with_ad(
     
     uint8_t nonce[12];
     make_nonce(nonce, nonce_);
-    
-    size_t result = rats_chachapoly_encrypt(
-        key_, nonce,
-        ad, ad_len,
-        plaintext, pt_len,
-        ciphertext
-    );
-    
-    if (result > 0) {
-        nonce_++;
-        LOG_NOISE_DEBUG("Encrypted " << pt_len << " bytes -> " << result << " bytes (nonce: " << nonce_ << ")");
-    } else {
-        LOG_NOISE_ERROR("Encryption failed for " << pt_len << " bytes");
-    }
-    
-    return result;
+    const size_t ct_len = pt_len + NOISE_TAG_SIZE;
+    aead_of(key_).seal(std::as_bytes(std::span{nonce}), bytes_of(ad, ad_len),
+                       bytes_of(plaintext, pt_len), writable_bytes_of(ciphertext, ct_len));
+    nonce_++;
+    LOG_NOISE_DEBUG("Encrypted " << pt_len << " bytes -> " << ct_len << " bytes (nonce: " << nonce_ << ")");
+    return ct_len;
 }
 
 size_t NoiseCipherState::decrypt_with_ad(
@@ -144,19 +148,13 @@ size_t NoiseCipherState::decrypt_with_ad(
     uint8_t nonce[12];
     make_nonce(nonce, nonce_);
 
-    size_t result = rats_chachapoly_decrypt(
-        key_, nonce,
-        ad, ad_len,
-        ciphertext, ct_len,
-        plaintext
-    );
-
-    /* A valid decryption may return 0 (empty authenticated payload); only the
-     * sentinel signals failure. */
-    if (result != RATS_CHACHAPOLY_DECRYPT_FAILED) {
+    /* A valid decryption may yield 0 bytes (an empty authenticated payload). */
+    const size_t pt_len = ct_len - NOISE_TAG_SIZE;
+    if (aead_of(key_).open(std::as_bytes(std::span{nonce}), bytes_of(ad, ad_len),
+                           bytes_of(ciphertext, ct_len), writable_bytes_of(plaintext, pt_len))) {
         nonce_++;
-        LOG_NOISE_DEBUG("Decrypted " << ct_len << " bytes -> " << result << " bytes (nonce: " << nonce_ << ")");
-        return result;
+        LOG_NOISE_DEBUG("Decrypted " << ct_len << " bytes -> " << pt_len << " bytes (nonce: " << nonce_ << ")");
+        return pt_len;
     }
     LOG_NOISE_ERROR("Decryption failed for " << ct_len << " bytes - authentication failed");
     return NOISE_DECRYPT_FAILED;
@@ -166,15 +164,23 @@ void NoiseCipherState::seal(uint64_t nonce, const uint8_t* ad, size_t ad_len,
                             uint8_t* data, size_t len) const {
     uint8_t n[12];
     make_nonce(n, nonce);
-    rats_chachapoly_encrypt_inplace(key_, n, ad, ad_len, data, len);
+    /* In place: the ciphertext over the plaintext, the tag after it. */
+    aead_of(key_).seal(std::as_bytes(std::span{n}), bytes_of(ad, ad_len), bytes_of(data, len),
+                       writable_bytes_of(data, len + NOISE_TAG_SIZE));
 }
 
 size_t NoiseCipherState::open(uint64_t nonce, const uint8_t* ad, size_t ad_len,
                               uint8_t* data, size_t len) const {
+    if (len < NOISE_TAG_SIZE) {
+        return NOISE_DECRYPT_FAILED;
+    }
     uint8_t n[12];
     make_nonce(n, nonce);
-    const size_t result = rats_chachapoly_decrypt_inplace(key_, n, ad, ad_len, data, len);
-    return result == RATS_CHACHAPOLY_DECRYPT_FAILED ? NOISE_DECRYPT_FAILED : result;
+    const size_t pt_len = len - NOISE_TAG_SIZE;
+    return aead_of(key_).open(std::as_bytes(std::span{n}), bytes_of(ad, ad_len), bytes_of(data, len),
+                              writable_bytes_of(data, pt_len))
+               ? pt_len
+               : NOISE_DECRYPT_FAILED;
 }
 
 void NoiseCipherState::derive(const char* label, uint8_t out[NOISE_KEY_SIZE]) const {
@@ -331,29 +337,28 @@ NoiseHandshakeState::~NoiseHandshakeState() {
 }
 
 void NoiseHandshakeState::generate_ephemeral() {
+    /* Any 32 bytes are an X25519 private key: X25519 clamps them itself. */
     generate_random_bytes(e_.private_key, NOISE_DH_SIZE);
-    
-    /* Clamp private key for X25519 */
-    e_.private_key[0] &= 248;
-    e_.private_key[31] &= 127;
-    e_.private_key[31] |= 64;
-    
-    /* Derive public key */
-    rats_curve25519_donna(e_.public_key, e_.private_key, rats_curve25519_basepoint);
+    const auto public_key = degitx::crypto::X25519::public_key(key_bytes(e_.private_key));
+    memcpy(e_.public_key, public_key.data(), NOISE_DH_SIZE);
     e_.has_keys = true;
     
     LOG_NOISE_DEBUG("Generated ephemeral keypair (pub: " << format_key_prefix(e_.public_key) << "...)");
 }
 
-void NoiseHandshakeState::mix_dh(const uint8_t* local_private, const uint8_t* remote_public) {
-    uint8_t dh_output[NOISE_DH_SIZE];
-    
-    rats_curve25519_donna(dh_output, local_private, remote_public);
-    symmetric_.mix_key(dh_output, NOISE_DH_SIZE);
-    
-    secure_zero(dh_output, NOISE_DH_SIZE);
-    
+bool NoiseHandshakeState::mix_dh(const uint8_t* local_private, const uint8_t* remote_public) {
+    /* A peer key of small order makes the result all zeros whatever our key is
+     * (RFC 7748 §6.1): the DH would then contribute nothing a third party could
+     * not compute, and a static key like that is an identity nobody holds. */
+    auto shared = degitx::crypto::X25519::shared_secret(key_bytes(local_private), key_bytes(remote_public));
+    if (!shared) {
+        LOG_NOISE_ERROR("DH refused: remote key " << format_key_prefix(remote_public) << "... has small order");
+        return false;
+    }
+    symmetric_.mix_key(reinterpret_cast<const uint8_t*>(shared->data()), NOISE_DH_SIZE);
+    degitx::crypto::secure_zero(*shared);
     LOG_NOISE_DEBUG("DH exchange performed with remote key: " << format_key_prefix(remote_public) << "...");
+    return true;
 }
 
 size_t NoiseHandshakeState::write_e(uint8_t* out) {
@@ -502,7 +507,9 @@ NoiseError NoiseHandshakeState::write_message(
             offset += write_s(message_out + offset);
             
             /* se: DH(s, re) */
-            mix_dh(s_.private_key, re_.public_key);
+            if (!mix_dh(s_.private_key, re_.public_key)) {
+                return NoiseError::INVALID_KEY;
+            }
             
             handshake_complete_ = true;
             LOG_NOISE_DEBUG("Handshake complete (initiator)");
@@ -522,7 +529,9 @@ NoiseError NoiseHandshakeState::write_message(
             offset += write_e(message_out + offset);
             
             /* ee: DH(e, re) */
-            mix_dh(e_.private_key, re_.public_key);
+            if (!mix_dh(e_.private_key, re_.public_key)) {
+                return NoiseError::INVALID_KEY;
+            }
             
             /* s: send encrypted static */
             offset += write_s(message_out + offset);
@@ -530,7 +539,9 @@ NoiseError NoiseHandshakeState::write_message(
             /* es: DH(e, rs) - but rs is not known yet for responder */
             /* Actually for XX, responder knows re from initiator's first message */
             /* es should be DH(local_static, remote_ephemeral) for responder */
-            mix_dh(s_.private_key, re_.public_key);
+            if (!mix_dh(s_.private_key, re_.public_key)) {
+                return NoiseError::INVALID_KEY;
+            }
         }
     }
     
@@ -595,7 +606,9 @@ NoiseError NoiseHandshakeState::read_message(
             offset += consumed;
             
             /* ee: DH(e, re) */
-            mix_dh(e_.private_key, re_.public_key);
+            if (!mix_dh(e_.private_key, re_.public_key)) {
+                return NoiseError::INVALID_KEY;
+            }
             
             /* s: read encrypted remote static */
             consumed = read_s(message + offset, message_len - offset);
@@ -606,7 +619,9 @@ NoiseError NoiseHandshakeState::read_message(
             offset += consumed;
             
             /* es: DH(e, rs) */
-            mix_dh(e_.private_key, rs_.public_key);
+            if (!mix_dh(e_.private_key, rs_.public_key)) {
+                return NoiseError::INVALID_KEY;
+            }
         }
     } else {
         if (message_index_ == 0) {
@@ -632,7 +647,9 @@ NoiseError NoiseHandshakeState::read_message(
             offset += consumed;
             
             /* se: DH(e, rs) */
-            mix_dh(e_.private_key, rs_.public_key);
+            if (!mix_dh(e_.private_key, rs_.public_key)) {
+                return NoiseError::INVALID_KEY;
+            }
             
             handshake_complete_ = true;
             LOG_NOISE_DEBUG("Handshake complete (responder)");
@@ -839,15 +856,10 @@ void NoiseSession::clear() {
 /* ========== Utility Functions ========== */
 
 void noise_generate_keypair(NoiseKeyPair& keypair) {
+    /* Any 32 bytes are an X25519 private key: X25519 clamps them itself. */
     generate_random_bytes(keypair.private_key, NOISE_DH_SIZE);
-    
-    /* Clamp for X25519 */
-    keypair.private_key[0] &= 248;
-    keypair.private_key[31] &= 127;
-    keypair.private_key[31] |= 64;
-    
-    /* Derive public key */
-    rats_curve25519_donna(keypair.public_key, keypair.private_key, rats_curve25519_basepoint);
+    const auto public_key = degitx::crypto::X25519::public_key(key_bytes(keypair.private_key));
+    memcpy(keypair.public_key, public_key.data(), NOISE_DH_SIZE);
     keypair.has_keys = true;
     
     LOG_NOISE_DEBUG("Generated static keypair (pub: " << format_key_prefix(keypair.public_key) << "...)");
@@ -855,17 +867,9 @@ void noise_generate_keypair(NoiseKeyPair& keypair) {
 
 void noise_derive_public_key(const uint8_t private_key[NOISE_DH_SIZE], 
                              uint8_t public_key[NOISE_DH_SIZE]) {
-    uint8_t clamped[NOISE_DH_SIZE];
-    memcpy(clamped, private_key, NOISE_DH_SIZE);
-    
-    clamped[0] &= 248;
-    clamped[31] &= 127;
-    clamped[31] |= 64;
-    
-    rats_curve25519_donna(public_key, clamped, rats_curve25519_basepoint);
-    
-    secure_zero(clamped, NOISE_DH_SIZE);
-    
+    const auto derived = degitx::crypto::X25519::public_key(key_bytes(private_key));
+    memcpy(public_key, derived.data(), NOISE_DH_SIZE);
+
     LOG_NOISE_DEBUG("Derived public key from private key (pub: " << format_key_prefix(public_key) << "...)");
 }
 

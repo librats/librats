@@ -1,12 +1,15 @@
 #include "librats/security/noise_security.h"
 
-#include "librats/crypto/chacha.h"
 #include "librats/crypto/noise.h"
 #include "librats/util/logger.h"
+
+#include <degitx/core/endian.hpp>
+#include <degitx/crypto/chacha20.hpp>
 
 #include <array>
 #include <cstddef>
 #include <cstring>
+#include <span>
 
 namespace librats {
 namespace {
@@ -39,15 +42,16 @@ const char* noise_error_name(librats::NoiseError e) {
 /// cipher key (NoiseCipherState::derive).
 constexpr const char* kHeaderKeyLabel = "librats header protection";
 
-/// Five bytes of ChaCha20 keystream for `sample`: its first eight bytes are the
-/// block counter and the rest the nonce — QUIC's ChaCha20 header protection
-/// (RFC 9001 §5.4.4) laid out for the 64-bit-counter ChaCha the library carries.
+/// Five bytes of ChaCha20 keystream for `sample`: its first four bytes are the
+/// block counter and the other twelve the nonce — QUIC's ChaCha20 header
+/// protection (RFC 9001 §5.4.4).
 void chacha_mask(const uint8_t* key, const uint8_t* sample, uint8_t* mask) {
-    rats_chacha_ctx ctx;
-    rats_chacha_keysetup(&ctx, key, 256);
-    rats_chacha_ivsetup(&ctx, sample + 8, sample);
+    using degitx::crypto::ChaCha20;
+    ChaCha20 cipher(std::as_bytes(std::span<const uint8_t, ChaCha20::kKeySize>{key, 32}),
+                    std::as_bytes(std::span<const uint8_t, ChaCha20::kNonceSize>{sample + 4, 12}),
+                    degitx::load_le<uint32_t>(sample));
     std::memset(mask, 0, 5);
-    rats_chacha_encrypt_bytes(&ctx, mask, mask, 5);
+    cipher.apply(std::as_writable_bytes(std::span{mask, 5}));
 }
 
 /// Session over the two transport ciphers a completed Noise handshake split into.
@@ -183,4 +187,14 @@ std::unique_ptr<Handshaker> NoiseSecurity::create(ConnRole role) {
                                              ByteView(prologue_));
 }
 
+namespace detail {
+
+std::array<uint8_t, 5> header_protection_mask(std::span<const uint8_t, 32> key,
+                                              std::span<const uint8_t, 16> sample) noexcept {
+    std::array<uint8_t, 5> mask{};
+    chacha_mask(key.data(), sample.data(), mask.data());
+    return mask;
+}
+
+} // namespace detail
 } // namespace librats

@@ -13,8 +13,8 @@ vcpkg_from_github(
 vcpkg_from_github(
     OUT_SOURCE_PATH COMMON_SOURCE_PATH
     REPO DEgITx/common
-    REF 66976dc4e7bf38cb0a7f511b7b6008013424aaab
-    SHA512 77ce82fa0a21d0d341f99c2146a317deefd389bae21b272be8e369675a05f6c920b95595e4ab349a064107edea1600b791b39d47483b795bc9a998459281cb67
+    REF fe8a7148d0b1ac014d95afa11010364dd49ebd5a
+    SHA512 fe2bf3e9284a45bb1f96f3c3233937f196bdbdb974aecbb83e4deaab01cc1a1a739596e8db4f654a84bf4fc9ef2e4d026165973dd60cf817b16cab8f4fd8489e
     HEAD_REF main
 )
 
@@ -61,26 +61,14 @@ file(REMOVE_RECURSE
     "${CURRENT_PACKAGES_DIR}/debug/share"
 )
 
-# librats is MIT, but it embeds adapted single-primitive crypto sources. Each keeps
-# its own notice; see THIRD_PARTY_NOTICES.md upstream for provenance and the list
-# of modifications.
+# librats and degitx common are both MIT; common's notices list the code it adapted.
 vcpkg_install_copyright(
     COMMENT [[
-librats is licensed under the MIT license. It additionally embeds adapted
-third-party sources that carry their own notices, reproduced below:
-
-  * src/librats/crypto/curve25519.*   curve25519-donna       BSD-3-Clause
-  * src/librats/crypto/poly1305.*     poly1305-donna         MIT
-  * src/librats/crypto/{chacha,sha256,sha512,blake2*}.*
-                                      noise-c                MIT
-
-The static library also ships degitx common (MIT), whose license follows
-librats' own.
+librats is licensed under the MIT license. The static library also ships
+degitx common (MIT), whose license and third-party notices follow librats' own.
 ]]
     FILE_LIST
         "${SOURCE_PATH}/LICENSE"
         "${COMMON_SOURCE_PATH}/LICENSE"
-        "${SOURCE_PATH}/licenses/curve25519-donna.LICENSE"
-        "${SOURCE_PATH}/licenses/poly1305-donna.LICENSE"
-        "${SOURCE_PATH}/licenses/noise-c.LICENSE"
+        "${COMMON_SOURCE_PATH}/THIRD_PARTY_NOTICES.md"
 )

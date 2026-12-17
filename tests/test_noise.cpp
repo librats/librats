@@ -9,163 +9,7 @@
 #include <vector>
 #include "librats/crypto/noise.h"
 
-extern "C" {
-#include "librats/crypto/chachapoly.h"
-}
-
 using namespace librats;
-
-// =============================================================================
-// ChaCha20-Poly1305 AEAD Tests
-// =============================================================================
-
-class ChaChaPolyTest : public ::testing::Test {
-protected:
-    void SetUp() override {}
-    void TearDown() override {}
-};
-
-TEST_F(ChaChaPolyTest, EncryptDecrypt) {
-    uint8_t key[32];
-    uint8_t nonce[12];
-    
-    for (int i = 0; i < 32; i++) key[i] = static_cast<uint8_t>(i);
-    for (int i = 0; i < 12; i++) nonce[i] = static_cast<uint8_t>(i + 100);
-    
-    const char* plaintext = "Hello, Noise Protocol!";
-    size_t pt_len = strlen(plaintext);
-    
-    std::vector<uint8_t> ciphertext(pt_len + RATS_CHACHAPOLY_TAG_SIZE);
-    std::vector<uint8_t> decrypted(pt_len);
-    
-    // Encrypt
-    size_t ct_len = rats_chachapoly_encrypt(
-        key, nonce,
-        nullptr, 0,
-        reinterpret_cast<const uint8_t*>(plaintext), pt_len,
-        ciphertext.data()
-    );
-    
-    EXPECT_EQ(ct_len, pt_len + RATS_CHACHAPOLY_TAG_SIZE);
-    
-    // Decrypt
-    size_t dec_len = rats_chachapoly_decrypt(
-        key, nonce,
-        nullptr, 0,
-        ciphertext.data(), ct_len,
-        decrypted.data()
-    );
-    
-    EXPECT_EQ(dec_len, pt_len);
-    EXPECT_EQ(memcmp(plaintext, decrypted.data(), pt_len), 0);
-}
-
-TEST_F(ChaChaPolyTest, EncryptDecryptWithAD) {
-    uint8_t key[32];
-    uint8_t nonce[12];
-    
-    for (int i = 0; i < 32; i++) key[i] = static_cast<uint8_t>(i * 3);
-    for (int i = 0; i < 12; i++) nonce[i] = static_cast<uint8_t>(i + 50);
-    
-    const char* plaintext = "Secret message";
-    const char* ad = "Associated data";
-    size_t pt_len = strlen(plaintext);
-    size_t ad_len = strlen(ad);
-    
-    std::vector<uint8_t> ciphertext(pt_len + RATS_CHACHAPOLY_TAG_SIZE);
-    std::vector<uint8_t> decrypted(pt_len);
-    
-    // Encrypt
-    size_t ct_len = rats_chachapoly_encrypt(
-        key, nonce,
-        reinterpret_cast<const uint8_t*>(ad), ad_len,
-        reinterpret_cast<const uint8_t*>(plaintext), pt_len,
-        ciphertext.data()
-    );
-    
-    EXPECT_EQ(ct_len, pt_len + RATS_CHACHAPOLY_TAG_SIZE);
-    
-    // Decrypt with correct AD
-    size_t dec_len = rats_chachapoly_decrypt(
-        key, nonce,
-        reinterpret_cast<const uint8_t*>(ad), ad_len,
-        ciphertext.data(), ct_len,
-        decrypted.data()
-    );
-    
-    EXPECT_EQ(dec_len, pt_len);
-    EXPECT_EQ(memcmp(plaintext, decrypted.data(), pt_len), 0);
-}
-
-TEST_F(ChaChaPolyTest, DecryptWithWrongADFails) {
-    uint8_t key[32];
-    uint8_t nonce[12];
-    
-    for (int i = 0; i < 32; i++) key[i] = static_cast<uint8_t>(i * 3);
-    for (int i = 0; i < 12; i++) nonce[i] = static_cast<uint8_t>(i + 50);
-    
-    const char* plaintext = "Secret message";
-    const char* ad = "Associated data";
-    const char* wrong_ad = "Wrong associated data";
-    size_t pt_len = strlen(plaintext);
-    size_t ad_len = strlen(ad);
-    
-    std::vector<uint8_t> ciphertext(pt_len + RATS_CHACHAPOLY_TAG_SIZE);
-    std::vector<uint8_t> decrypted(pt_len);
-    
-    // Encrypt
-    rats_chachapoly_encrypt(
-        key, nonce,
-        reinterpret_cast<const uint8_t*>(ad), ad_len,
-        reinterpret_cast<const uint8_t*>(plaintext), pt_len,
-        ciphertext.data()
-    );
-    
-    // Decrypt with wrong AD should fail
-    size_t dec_len = rats_chachapoly_decrypt(
-        key, nonce,
-        reinterpret_cast<const uint8_t*>(wrong_ad), strlen(wrong_ad),
-        ciphertext.data(), pt_len + RATS_CHACHAPOLY_TAG_SIZE,
-        decrypted.data()
-    );
-
-    EXPECT_EQ(dec_len, RATS_CHACHAPOLY_DECRYPT_FAILED);
-}
-
-TEST_F(ChaChaPolyTest, TamperedCiphertextFails) {
-    uint8_t key[32];
-    uint8_t nonce[12];
-    
-    for (int i = 0; i < 32; i++) key[i] = static_cast<uint8_t>(i);
-    for (int i = 0; i < 12; i++) nonce[i] = static_cast<uint8_t>(i + 100);
-    
-    const char* plaintext = "Hello, Noise!";
-    size_t pt_len = strlen(plaintext);
-    
-    std::vector<uint8_t> ciphertext(pt_len + RATS_CHACHAPOLY_TAG_SIZE);
-    std::vector<uint8_t> decrypted(pt_len);
-    
-    // Encrypt
-    size_t ct_len = rats_chachapoly_encrypt(
-        key, nonce,
-        nullptr, 0,
-        reinterpret_cast<const uint8_t*>(plaintext), pt_len,
-        ciphertext.data()
-    );
-    
-    // Tamper with ciphertext
-    ciphertext[0] ^= 0x01;
-    
-    // Decrypt should fail
-    size_t dec_len = rats_chachapoly_decrypt(
-        key, nonce,
-        nullptr, 0,
-        ciphertext.data(), ct_len,
-        decrypted.data()
-    );
-
-    EXPECT_EQ(dec_len, RATS_CHACHAPOLY_DECRYPT_FAILED);
-}
 
 // =============================================================================
 // SymmetricState known answers
@@ -221,6 +65,34 @@ TEST(NoiseKnownAnswerTest, SymmetricStateMatchesTheSpecWithAPaddedName) {
     EXPECT_EQ(a.hash, "a00b61332bac53ccac00f72e07175b0d40812300d7ff3526eb4027c03a1e7240");
     EXPECT_EQ(a.first, "0c37776f1e6977af3ff042440cb802f9dc4eee38d992fa8cf002c5a8719c9e50");
     EXPECT_EQ(a.second, "b1f53e1948120084275aa59821c2afa45fb599c36465d3ad01b32186b9a57d4e");
+}
+
+TEST(NoiseKnownAnswerTest, CipherStateIsChaChaPolyWithTheSpecNonce) {
+    // Noise rev. 34 §12.3: ChaCha20-Poly1305 (RFC 8439) with a nonce of four zero bytes
+    // and the 64-bit counter, little-endian. Expected values from pyca/cryptography (OpenSSL).
+    uint8_t key[NOISE_KEY_SIZE];
+    for (size_t i = 0; i < sizeof(key); ++i) key[i] = static_cast<uint8_t>(i);
+    NoiseCipherState cipher;
+    cipher.initialize_key(key);
+    const std::string ad = "associated";
+    const std::string text = "hello noise";
+    uint8_t out[64];
+    const auto* ad_bytes = reinterpret_cast<const uint8_t*>(ad.data());
+    const auto* text_bytes = reinterpret_cast<const uint8_t*>(text.data());
+    size_t n = cipher.encrypt_with_ad(ad_bytes, ad.size(), text_bytes, text.size(), out);
+    EXPECT_EQ(hex(out, n), "70dd2e5dc2c6c8be7a123931a096e26985c2f40200e0ce70042b7a");
+    n = cipher.encrypt_with_ad(ad_bytes, ad.size(), text_bytes, text.size(), out);
+    EXPECT_EQ(hex(out, n), "f7329f33da0ac17740c5cba3e5a2d9b4796f6b87d391965a68f518");
+
+    // The transport path: in place, with the nonce from the caller.
+    uint8_t data[70 + NOISE_TAG_SIZE];
+    std::memset(data, 'x', 70);
+    cipher.seal((uint64_t{1} << 40) + 5, nullptr, 0, data, 70);
+    EXPECT_EQ(hex(data, sizeof(data)),
+              "e7168e4049aa7a21c4de7155bcd5fc65eacb9cbc7bffeac445b063ea644c58da2eb04a37d7c12d76e69e"
+              "e4be755f61ed97a0a1499c1c140597d8c26cd5d7fd6f24e37f56dbe671e2fda9eb54368e8dc2f6444aa1f0d5");
+    EXPECT_EQ(cipher.open((uint64_t{1} << 40) + 5, nullptr, 0, data, sizeof(data)), 70u);
+    EXPECT_EQ(data[0], 'x');
 }
 
 TEST(NoiseKnownAnswerTest, SymmetricStateMatchesTheSpecWithAHashedName) {
@@ -457,6 +329,25 @@ TEST_F(NoiseHandshakeStateTest, XXPatternFullHandshake) {
         initiator.get_local_static_public(),
         32
     ), 0);
+}
+
+TEST_F(NoiseHandshakeStateTest, SmallOrderEphemeralIsRefused) {
+    // An ephemeral key of small order (here 0) makes ee all zeros whatever the
+    // responder's key is: the responder refuses it instead of mixing a DH that
+    // contributes nothing (RFC 7748 §6.1).
+    NoiseHandshakeState initiator;
+    NoiseHandshakeState responder;
+    ASSERT_EQ(initiator.initialize(true), NoiseError::OK);
+    ASSERT_EQ(responder.initialize(false), NoiseError::OK);
+    uint8_t message[256];
+    uint8_t payload[256];
+    size_t msg_len = sizeof(message);
+    ASSERT_EQ(initiator.write_message(nullptr, 0, message, &msg_len), NoiseError::OK);
+    std::memset(message, 0, NOISE_DH_SIZE);
+    size_t payload_len = sizeof(payload);
+    ASSERT_EQ(responder.read_message(message, msg_len, payload, &payload_len), NoiseError::OK);
+    msg_len = sizeof(message);
+    EXPECT_EQ(responder.write_message(nullptr, 0, message, &msg_len), NoiseError::INVALID_KEY);
 }
 
 TEST_F(NoiseHandshakeStateTest, SpecMessageSizesWithEmptyPayloads) {

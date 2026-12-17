@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(librats_bench C CXX)  # C: the ported Noise primitives (bench_crypto) are .c
+project(librats_bench C CXX)  # C: the noise-c reference primitives (bench_crypto) are .c
 
 # ─────────────────────────────────────────────────────────────────────────────
 #  Layout
@@ -176,7 +176,7 @@ endif()
 # ── degitx common ────────────────────────────────────────────────────────────
 #
 # librats is built on it, so the headers the micro-suites compile reach it too
-# (core/result.h, dht/id.h, …), and bench_crypto measures its SHA-2. Added the
+# (core/result.h, dht/id.h, …), and bench_crypto measures its crypto. Added the
 # way the librats tree adds it (and before it, so the librats subproject below
 # reuses this copy): RATS_COMMON_SOURCE_DIR picks another checkout.
 set(RATS_COMMON_SOURCE_DIR "${LIBRATS_ROOT}/external/common" CACHE PATH
@@ -199,17 +199,8 @@ set(IO_UNDER_TEST
     ${LIBRATS_ROOT}/src/librats/wire/frame.cpp                   # needs htonl -> ws2_32
 )
 
-# Crypto primitives librats ported from noise-c. Compiled straight in so they are
-# optimized identically to the reference they are measured against.
-set(CRYPTO_UNDER_TEST
-    ${LIBRATS_ROOT}/src/librats/crypto/blake2b.c
-    ${LIBRATS_ROOT}/src/librats/crypto/blake2s.c
-    ${LIBRATS_ROOT}/src/librats/crypto/chacha.c
-    ${LIBRATS_ROOT}/src/librats/crypto/poly1305.c
-    ${LIBRATS_ROOT}/src/librats/crypto/curve25519.c
-    ${LIBRATS_ROOT}/src/librats/crypto/chachapoly.c
-)
-# The noise-c reference primitives, each symbol-isolated behind nc_* (baseline/).
+# librats' crypto primitives are degitx common's (linked by add_bench, built in
+# this tree's configuration). The noise-c reference primitives, each symbol-isolated behind nc_* (baseline/).
 set(NOISEC_REF
     baseline/noisec_sha256.c
     baseline/noisec_sha512.c
@@ -282,7 +273,7 @@ add_bench(bench_dht
 # Crypto: librats' Noise primitives vs the noise-c reference they were ported from.
 if(BENCH_HAVE_NOISEC)
     add_bench(bench_crypto
-        SOURCES  suites/bench_crypto.cpp ${CRYPTO_UNDER_TEST} ${NOISEC_REF}
+        SOURCES  suites/bench_crypto.cpp ${NOISEC_REF}
         INCLUDES ${NOISEC_DIR}
     )
 endif()

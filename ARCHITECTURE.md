@@ -689,7 +689,7 @@ The directory tree mirrors the layers in this document:
 | `src/librats/dht` | Kademlia + KRPC (bencode shared with BitTorrent) |
 | `src/librats/mdns` | multicast DNS |
 | `src/librats/nat` | STUN, UPnP, NAT-PMP |
-| `src/librats/crypto` | ported curve25519 / chacha / poly1305 / blake2 + the Noise framework; SHA-1/SHA-256, HMAC, HKDF and CRC are degitx common's (`digest.h` adapts the digests) |
+| `src/librats/crypto` | the Noise framework; every primitive (SHA, BLAKE2, ChaCha20-Poly1305, X25519, HMAC, HKDF, CRC) is degitx common's (`digest.h` adapts the digests) |
 | `src/librats/bittorrent` | BitTorrent (gated by `RATS_BITTORRENT`) |
 | `src/librats/storage` | distributed KV store (gated by `RATS_STORAGE`) |
 | `src/librats/bindings` | the C ABI all FFI bindings build on |

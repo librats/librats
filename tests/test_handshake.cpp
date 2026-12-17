@@ -208,6 +208,28 @@ TEST(PeerIdTest, FromBytesIsRawNotHashed) {
     EXPECT_FALSE(PeerId::from_bytes(ByteView(id.id.bytes().data(), 5)).has_value());
 }
 
+TEST(HandshakeTest, HeaderProtectionMaskIsQuicChaCha20) {
+    // RFC 9001 §5.4.4: ChaCha20 with the sample's first 4 bytes as the block counter
+    // and the other 12 as the nonce. Expected values from pyca/cryptography (OpenSSL),
+    // whose ChaCha20 takes exactly that 16-byte layout.
+    std::array<uint8_t, 32> key{};
+    for (size_t i = 0; i < key.size(); ++i) {
+        key[i] = static_cast<uint8_t>(i);
+    }
+    std::array<uint8_t, 16> sample{};
+    for (size_t i = 0; i < sample.size(); ++i) {
+        sample[i] = static_cast<uint8_t>(0x40 + i);
+    }
+    EXPECT_EQ(detail::header_protection_mask(key, sample),
+              (std::array<uint8_t, 5>{0x65, 0x93, 0xa8, 0x52, 0x2a}));
+    // A counter of 2^32 - 1, and nonzero bytes where a 64-bit-counter ChaCha keeps the
+    // counter's high half: the two layouts must agree there.
+    sample = {0xff, 0xff, 0xff, 0xff, 0x01, 0x02, 0x03, 0x04,
+              0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c};
+    EXPECT_EQ(detail::header_protection_mask(key, sample),
+              (std::array<uint8_t, 5>{0xc4, 0xe9, 0xbc, 0x95, 0x85}));
+}
+
 TEST(HandshakeTest, NoiseXXMutualAuthAndEncryptedTransport) {
     Identity alice = Identity::generate();
     Identity bob = Identity::generate();

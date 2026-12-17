@@ -1,7 +1,6 @@
 #include "librats/node/node.h"
 #include "librats/node/host_events.h"
 #include "librats/node/identify.h"
-#include "librats/crypto/blake2s.h"
 #include "librats/subsystems/message_json.h"
 #include "librats/security/noise_security.h"
 #include "librats/security/plaintext_security.h"
@@ -12,11 +11,13 @@
 
 #include <degitx/core/assert.hpp>
 #include <degitx/core/version.hpp>
+#include <degitx/crypto/blake2.hpp>
 
 #include <algorithm>
 #include <cstring>
 #include <format>
 #include <memory>
+#include <span>
 #include <utility>
 
 namespace librats {
@@ -93,12 +94,11 @@ UdpMuxLimits udp_limits_for(const NodeConfig& config, const Identity& identity) 
     // that comes back on the same port can still tell its old peers it has
     // forgotten them — instead of leaving them to time out. One-way, and bound to
     // its purpose, so nothing about the identity key can be learnt from a token.
-    static const char kLabel[] = "librats stateless reset";
-    rats_blake2s_context_t ctx;
-    rats_blake2s_reset(&ctx);
-    rats_blake2s_update(&ctx, identity.static_keypair.private_key, librats::NOISE_DH_SIZE);
-    rats_blake2s_update(&ctx, reinterpret_cast<const uint8_t*>(kLabel), sizeof(kLabel) - 1);
-    rats_blake2s_finish(&ctx, limits.reset_key.data());
+    degitx::crypto::Blake2s hash;
+    hash.update(std::as_bytes(std::span{identity.static_keypair.private_key}));
+    hash.update("librats stateless reset");
+    const degitx::crypto::Blake2s::Digest key = hash.finish();
+    std::memcpy(limits.reset_key.data(), key.data(), limits.reset_key.size());
     return limits;
 }
 

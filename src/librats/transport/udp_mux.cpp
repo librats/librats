@@ -1,9 +1,9 @@
 #include "librats/transport/udp_mux.h"
 #include "librats/core/io_poller.h"
-#include "librats/crypto/blake2s.h"
 #include "librats/transport/udp_transport.h"
 #include "librats/util/logger.h"
 
+#include <degitx/crypto/blake2.hpp>
 #include <degitx/sys/random.hpp>
 
 #include <algorithm>
@@ -119,13 +119,11 @@ void UdpMux::connection_events(UdpConnection& conn, uint32_t events) {
 void UdpMux::reset_token(Cid cid, uint8_t* out) {
     uint8_t id[kCidSize];
     put_cid(id, cid);
-    rats_blake2s_context_t ctx;
-    rats_blake2s_reset(&ctx);
-    rats_blake2s_update(&ctx, reset_key_.data(), reset_key_.size());
-    rats_blake2s_update(&ctx, id, sizeof(id));
-    uint8_t hash[RATS_BLAKE2S_HASH_SIZE];
-    rats_blake2s_finish(&ctx, hash);
-    std::memcpy(out, hash, kResetTokenSize);
+    degitx::crypto::Blake2s hash;
+    hash.update(std::as_bytes(std::span{reset_key_}));
+    hash.update(std::as_bytes(std::span{id}));
+    const degitx::crypto::Blake2s::Digest digest = hash.finish();
+    std::memcpy(out, digest.data(), kResetTokenSize);
 }
 
 void UdpMux::peer_moved(UdpConnection& conn) {
@@ -258,14 +256,12 @@ void UdpMux::token_for(const Address& from, Cid dcid, const Secret& secret, uint
     tail[1] = static_cast<uint8_t>(from.port);
     put_cid(tail + 2, dcid);
 
-    rats_blake2s_context_t ctx;
-    rats_blake2s_reset(&ctx);
-    rats_blake2s_update(&ctx, secret.data(), secret.size());
-    rats_blake2s_update(&ctx, ip.data(), ip.size());
-    rats_blake2s_update(&ctx, tail, sizeof(tail));
-    uint8_t hash[RATS_BLAKE2S_HASH_SIZE];
-    rats_blake2s_finish(&ctx, hash);
-    std::memcpy(out, hash, kTokenSize);
+    degitx::crypto::Blake2s hash;
+    hash.update(std::as_bytes(std::span{secret}));
+    hash.update(std::as_bytes(std::span{ip.data(), ip.size()}));
+    hash.update(std::as_bytes(std::span{tail}));
+    const degitx::crypto::Blake2s::Digest digest = hash.finish();
+    std::memcpy(out, digest.data(), kTokenSize);
 }
 
 bool UdpMux::token_valid(const Address& from, Cid dcid, ByteView token) const {

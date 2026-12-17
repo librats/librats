@@ -464,23 +464,22 @@ mode measures whatever loss the real path actually has.
 
 ## The crypto suite — `bench_crypto`
 
-librats' Noise primitives against the **noise-c** reference they were ported from
-(fetched at configure time, or `-DBENCH_NOISEC_DIR=...`): SHA-256/512, BLAKE2b/2s, ChaCha20, Poly1305, the ChaCha20-Poly1305
-AEAD seal, and X25519 scalar multiplication (the Noise_XX handshake hot path — four
-per side). Both sides are compiled from source at `-O3` into one binary and ranked
-head-to-head over 8 KiB payloads.
+librats' crypto — degitx common's since step 1.3 of the migration — against the
+**noise-c** code librats carried before (fetched at configure time, or
+`-DBENCH_NOISEC_DIR=...`): SHA-256/512, BLAKE2b/2s, ChaCha20, Poly1305, the
+ChaCha20-Poly1305 AEAD seal over 8 KiB and over a 64-byte message, and X25519 scalar
+multiplication (the Noise_XX handshake hot path — four per side). Both sides are
+compiled in this tree's release configuration into one binary and ranked head-to-head;
+the "librats" rows run whatever common selects on the machine (SHA-NI, AVX2, …), so the
+ratio is what the move changed there.
 
-The reference cannot link as-is — librats kept the upstream function names verbatim
-on copy — so each `baseline/noisec_*.c` shim `#define`-renames the upstream public
-symbols behind an `nc_*`/`ncref_*` prefix (the variant is called `noisec` in the
-names) before `#include`-ing the reference `.c`
-(as `<src/crypto/...>`, resolved against whatever noise-c root is on the include
-path), exposing only the small one-shot API in `baseline/noisec.h`. Nothing of
-noise-c is *built* — only those few `.c` files are pulled in. For the byte-primitives
-the two sides are the *same source*, so **matching numbers (≈1.00×) are the expected,
-correct result** — the suite exists to prove the port introduced no regression, and
-to catch one if a future edit diverges. The AEAD group pits librats' own `chachapoly`
-glue against the identical RFC 8439 construction over the reference primitives.
+Each `baseline/noisec_*.c` shim `#define`-renames the upstream public symbols behind
+an `nc_*`/`ncref_*` prefix (the variant is called `noisec` in the names) before
+`#include`-ing the reference `.c` (as `<src/crypto/...>`, resolved against whatever
+noise-c root is on the include path), exposing only the small one-shot API in
+`baseline/noisec.h`. Nothing of noise-c is *built* — only those few `.c` files are
+pulled in. The AEAD group pits common's `ChaCha20Poly1305` against the identical
+RFC 8439 construction over the reference primitives.
 
 Because these are C sources, the bench project enables the C language
 (`project(librats_bench C CXX)`); the other suites are C++ only.

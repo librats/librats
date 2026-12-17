@@ -456,21 +456,9 @@ set(LIBRARY_SOURCES
     src/librats/mdns/log.h
     src/librats/mdns/mdns.cpp
 
-# crypto/ — ciphers and curve (hashes, HMAC, HKDF and CRC come from degitx common)
+# crypto/ — the primitives (SHA, BLAKE2, ChaCha20-Poly1305, X25519, HKDF, CRC) are degitx
+# common's; digest.h adapts its digests to librats' byte arrays
     src/librats/crypto/digest.h
-    src/librats/crypto/curve25519.c
-    src/librats/crypto/curve25519.h
-    src/librats/crypto/chacha.c
-    src/librats/crypto/chacha.h
-    src/librats/crypto/poly1305.c
-    src/librats/crypto/poly1305.h
-    src/librats/crypto/chachapoly.c
-    src/librats/crypto/chachapoly.h
-    src/librats/crypto/blake2s.c
-    src/librats/crypto/blake2s.h
-    src/librats/crypto/blake2b.c
-    src/librats/crypto/blake2b.h
-    src/librats/crypto/blake2_endian.h
 
 # crypto/ — Noise Protocol framework (Noise_XX transport encryption)
     src/librats/crypto/noise.cpp
@@ -833,10 +821,7 @@ if(RATS_BUILD_TESTS)
         tests/test_fs.cpp
         tests/test_json.cpp
         tests/test_main.cpp
-# Noise Protocol Crypto tests
-        tests/test_crypto_curve25519.cpp
-        tests/test_crypto_chacha_poly.cpp
-        tests/test_crypto_blake2.cpp
+# Noise Protocol tests (the primitives are tested in degitx common)
         tests/test_noise.cpp
 # NAT traversal tests (STUN)
         tests/test_stun.cpp

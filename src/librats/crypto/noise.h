@@ -315,8 +315,9 @@ private:
     /* Generate ephemeral key pair */
     void generate_ephemeral();
     
-    /* Perform DH and mix result into state */
-    void mix_dh(const uint8_t* local_private, const uint8_t* remote_public);
+    /* Perform DH and mix result into state; false (nothing mixed) when the
+     * remote key has small order */
+    [[nodiscard]] bool mix_dh(const uint8_t* local_private, const uint8_t* remote_public);
     
     /* Write a public key to message */
     size_t write_e(uint8_t* out);
