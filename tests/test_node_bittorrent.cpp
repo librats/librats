@@ -7,7 +7,6 @@
 #include "librats/subsystems/dht_discovery.h"
 #include "librats/bittorrent/bt_client.h"
 #include "librats/core/address.h"
-#include "librats/util/fs.h"
 
 #include <chrono>
 #include <memory>

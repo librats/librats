@@ -380,7 +380,7 @@ private:
     void                 send_identify(Connection& conn);            ///< on establish
     void                 handle_identify(Connection& conn, const Frame& frame);  ///< Control frame
     std::vector<Address> advertised_addresses() const;              ///< our dialable addrs (sent in identify)
-    void                 rebuild_advertised_addresses(const std::vector<std::string>& local_ips);
+    void                 rebuild_advertised_addresses(const std::vector<IpAddress>& local_ips);
     void                 record_observed_address(const Address& addr);
     /// Whether `addr` is an endpoint this node holds itself — i.e. a peer reporting
     /// it saw us there saw no NAT in between. Compares against the advertised set.
@@ -413,7 +413,7 @@ private:
     std::thread                     maintenance_thread_;
     std::mutex                      maintenance_mutex_;
     std::condition_variable         maintenance_cv_;
-    std::vector<std::string>        pending_addresses_;
+    std::vector<IpAddress>          pending_addresses_;
     bool                            maintenance_pending_ = false;
     bool                            maintenance_stop_    = false;
 

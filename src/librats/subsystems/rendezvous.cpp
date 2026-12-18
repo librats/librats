@@ -7,7 +7,7 @@
 #include "librats/subsystems/hole_punch_service.h"
 #include "librats/subsystems/relay_service.h"
 #include "librats/core/log.h"
-#include "librats/util/network_utils.h"
+#include "librats/core/network.h"
 #include "librats/wire/address_codec.h"
 
 #include <degitx/core/byte_io.hpp>
@@ -66,11 +66,9 @@ std::vector<Address> endpoints_of(const PeerInfo& info) {
 }
 
 std::optional<Address> resolve(const HostAddress& at) {
-    if (auto ip = IpAddress::parse(at.host)) return Address{*ip, at.port};
-    std::string ip = network_utils::resolve_hostname(at.host);
-    if (ip.empty()) ip = network_utils::resolve_hostname_v6(at.host);
-    if (auto parsed = IpAddress::parse(ip)) return Address{*parsed, at.port};
-    return std::nullopt;
+    const auto ip = resolve_host(at.host, {IpFamily::v4, IpFamily::v6});
+    if (!ip) return std::nullopt;
+    return Address{*ip, at.port};
 }
 
 } // namespace

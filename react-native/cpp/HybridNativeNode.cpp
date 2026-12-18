@@ -21,7 +21,7 @@
 #include <librats/subsystems/pubsub.h>
 #include <librats/subsystems/reconnection.h>
 #include <librats/subsystems/relay.h>
-#include <librats/util/network_utils.h>
+#include <librats/core/network.h>
 
 #include <degitx/json/parse.hpp>
 #include <degitx/json/writer.hpp>
@@ -197,11 +197,9 @@ FileProgress toProgress(const rats::FileTransfer::Progress& p) {
 /// a hostname -- pass literals from latency-sensitive code.
 rats::Address resolve(const std::string& host, double port) {
   const uint16_t p = toPort(port);
-  if (auto ip = rats::IpAddress::parse(host)) return rats::Address{*ip, p};
-  std::string resolved = rats::network_utils::resolve_hostname(host);
-  if (resolved.empty()) resolved = rats::network_utils::resolve_hostname_v6(host);
-  if (auto ip = rats::IpAddress::parse(resolved)) return rats::Address{*ip, p};
-  throw std::invalid_argument("cannot resolve host \"" + host + "\"");
+  const auto ip = rats::resolve_host(host, {rats::IpFamily::v4, rats::IpFamily::v6});
+  if (!ip) throw std::invalid_argument(ip.error().message());
+  return rats::Address{*ip, p};
 }
 
 degitx::json::Value parseJson(const std::string& text) {

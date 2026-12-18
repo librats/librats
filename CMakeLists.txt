@@ -270,18 +270,16 @@ set(LIBRARY_SOURCES
     src/librats/core/log.h
     src/librats/core/log_output.h
     src/librats/core/log_output.cpp
+    src/librats/core/network.h
+    src/librats/core/network.cpp
 
-# util/ — networking helpers, OS/filesystem, logging, version
-    src/librats/util/network_utils.h
-    src/librats/util/network_utils.cpp
+# util/ — HTTP, network change detection, directory walks, version
     src/librats/util/http.h
     src/librats/util/http.cpp
     src/librats/util/network_monitor.h
     src/librats/util/network_monitor.cpp
-    src/librats/util/os.h
-    src/librats/util/os.cpp
-    src/librats/util/fs.h
-    src/librats/util/fs.cpp
+    src/librats/util/file_tree.h
+    src/librats/util/file_tree.cpp
     src/librats/util/version.cpp
     src/librats/util/rats_export.h
     ${PROJECT_BINARY_DIR}/src/librats/util/version.h
@@ -773,7 +771,7 @@ if(RATS_BUILD_TESTS)
         tests/test_socket.cpp
         tests/test_address.cpp
         tests/test_address_codec.cpp
-        tests/test_network_utils.cpp
+        tests/test_network.cpp
         tests/test_http.cpp
         tests/test_dht.cpp
         tests/test_dht_krpc.cpp
@@ -790,8 +788,7 @@ if(RATS_BUILD_TESTS)
         tests/test_dht_persistence_v2.cpp
         tests/test_dht_udp.cpp
         tests/test_dht_shutdown.cpp
-        tests/test_os.cpp
-        tests/test_fs.cpp
+        tests/test_file_tree.cpp
         tests/test_main.cpp
 # Noise Protocol tests (the primitives are tested in libdegitx)
         tests/test_noise.cpp

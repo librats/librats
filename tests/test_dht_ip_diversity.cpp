@@ -139,9 +139,9 @@ TEST(DhtIpDiversity, SameIdRoamingToNewIpKeepsIndexBalanced) {
 
 TEST(DhtIpDiversity, Ipv6SameSlash64LimitedWithinBucket) {
     RoutingTable rt(kZeroSelf);
-    EXPECT_TRUE(rt.node_seen(id_in_bucket(40, 1), make_address("2001:db8::1", 6881), 20));
+    EXPECT_TRUE(rt.node_seen(id_in_bucket(40, 1), make_address("2620:fe::1", 6881), 20));
     // Same /64 (first 8 bytes equal), same bucket -> rejected.
-    EXPECT_FALSE(rt.node_seen(id_in_bucket(40, 2), make_address("2001:db8::2", 6881), 20));
+    EXPECT_FALSE(rt.node_seen(id_in_bucket(40, 2), make_address("2620:fe::2", 6881), 20));
     // A different /64 is fine.
     EXPECT_TRUE(rt.node_seen(id_in_bucket(40, 3), make_address("2001:dead::1", 6881), 20));
     EXPECT_EQ(rt.size(), 2u);
@@ -248,7 +248,7 @@ TEST(DhtIpDiversity, LookupIgnoresFloodedSubnetIpv6) {
     fp.start(librats::dht::TimePoint{});
 
     // Two nodes in one public /64 (first 8 bytes equal) plus one in a different /64.
-    const Address a1 = make_address("2001:db8::1", 6881), a2 = make_address("2001:db8::2", 6881), b1 = make_address("2001:dead::1", 6881);
+    const Address a1 = make_address("2620:fe::1", 6881), a2 = make_address("2620:fe::2", 6881), b1 = make_address("2001:dead::1", 6881);
     std::vector<KrpcNode> nodes = {KrpcNode{nid(0x50), a1},
                                    KrpcNode{nid(0x51), a2},
                                    KrpcNode{nid(0x52), b1}};
@@ -265,7 +265,7 @@ TEST(DhtIpDiversity, LookupDoesNotRestrictPrivateSubnets) {
     // The lookup filter, like the routing table, constrains only public addresses. Several
     // candidates sharing one private /24 (a LAN / integration-test topology) must all be
     // queried, or local multi-node tests would starve. Exercises register_subnet()'s
-    // is_public_address guard returning "no collision" for private endpoints.
+    // is_public() guard returning "no collision" for private endpoints.
     RecordingTransport tp;
     RpcManager rpc(tp);
     const NodeId self = nid(0x00), info_hash = nid(0x55);

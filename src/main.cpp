@@ -42,7 +42,6 @@
 #include "librats/subsystems/peer_exchange.h"
 #include "librats/subsystems/reconnection.h"
 #include "librats/core/address.h"
-#include "librats/util/fs.h"
 #ifdef RATS_BITTORRENT
 #include "librats/subsystems/bittorrent.h"
 #endif
@@ -55,6 +54,7 @@
 #include <degitx/log/sinks.hpp>
 
 #include <cstdint>
+#include <filesystem>
 #include <iostream>
 #include <memory>
 #include <sstream>
@@ -335,7 +335,7 @@ int main(int argc, char** argv) {
     });
 
     // Auto-accept incoming files into ./downloads and report progress/result.
-    create_directories("./downloads");
+    std::filesystem::create_directories("./downloads");
     sub.files->on_offer([&](const FileTransfer::Offer& offer) {
         std::cout << "[file] offer from " << offer.from.short_hex() << ": " << offer.name
                   << " (" << offer.size << " bytes) — accepting into ./downloads\n";

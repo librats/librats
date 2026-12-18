@@ -7,7 +7,7 @@
 // iphlpapi / windows headers below to avoid the classic winsock2/windows.h clash).
 #include "librats/core/socket.h"
 #include "librats/util/network_monitor.h"
-#include "librats/util/network_utils.h"
+#include "librats/core/network.h"
 #include "librats/core/log.h"
 
 #include <algorithm>
@@ -54,8 +54,8 @@ namespace librats {
 
 namespace {
 
-std::vector<std::string> snapshot_addresses() {
-    auto addrs = network_utils::get_local_interface_addresses();
+std::vector<IpAddress> snapshot_addresses() {
+    auto addrs = local_addresses();
     std::sort(addrs.begin(), addrs.end());
     addrs.erase(std::unique(addrs.begin(), addrs.end()), addrs.end());
     return addrs;

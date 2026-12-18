@@ -13,7 +13,7 @@
  *
  * An event type is any value type; subscription and dispatch are keyed by it:
  *
- *     struct NetworkChanged { std::vector<std::string> addresses; };
+ *     struct NetworkChanged { std::vector<IpAddress> addresses; };
  *     bus.on<NetworkChanged>([](const NetworkChanged& e){ ... });   // subscribe
  *     bus.emit(NetworkChanged{addrs});                              // publish → all handlers
  *

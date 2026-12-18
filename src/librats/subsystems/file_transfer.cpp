@@ -1,10 +1,12 @@
 #include "librats/subsystems/file_transfer.h"
 #include "librats/crypto/digest.h"
 #include "librats/node/node_context.h"
-#include "librats/util/fs.h"
+#include "librats/util/file_tree.h"
 #include "librats/core/log.h"
 
 #include <degitx/core/byte_io.hpp>
+#include <degitx/sys/file.hpp>
+#include <degitx/sys/paths.hpp>
 
 #include <algorithm>
 #include <cstring>
@@ -15,6 +17,10 @@
 #include <vector>
 
 namespace librats {
+
+using degitx::sys::File;
+using degitx::sys::FileType;
+using degitx::sys::OpenMode;
 
 namespace {
 
@@ -62,21 +68,45 @@ std::optional<std::string_view> read_name(degitx::ByteReader& in) {
 // with a zero-length path.
 constexpr uint64_t kMinManifestEntry = 2 + 8;
 
-// Recursively collect regular files under abs_dir, recording POSIX relative paths.
-void scan_directory(const std::string& abs_dir, const std::string& rel_prefix,
-                    std::vector<FileTransfer::FileEntry>& files, std::vector<std::string>& sources) {
-    std::vector<DirectoryEntry> entries;
-    if (!list_directory(abs_dir.c_str(), entries)) return;
-    for (const auto& e : entries) {
-        const std::string rel = rel_prefix.empty() ? e.name : rel_prefix + "/" + e.name;
-        if (e.is_directory) {
-            scan_directory(e.path, rel, files, sources);
-        } else {
-            const int64_t sz = get_file_size(e.path.c_str());
-            files.push_back({rel, sz > 0 ? static_cast<uint64_t>(sz) : 0});
-            sources.push_back(e.path);
-        }
+std::span<std::byte> writable_bytes(uint8_t* data, size_t size) {
+    return std::as_writable_bytes(std::span(data, size));
+}
+
+// Feeds the first `size` bytes of the file at `path` to `visit`, piece by piece, until
+// it returns false. An error when the file cannot be read, or is shorter than that.
+template <class Visit>
+Status read_prefix(const std::string& path, uint64_t size, Visit visit) {
+    DEGITX_TRY_ASSIGN(const File file, File::open(path, OpenMode::read));
+    std::vector<std::byte> buffer(64 * 1024);
+    for (uint64_t done = 0; done < size;) {
+        const auto piece = std::span(buffer).first(
+            static_cast<size_t>(std::min<uint64_t>(buffer.size(), size - done)));
+        DEGITX_TRY_ASSIGN(const size_t count, file.read_at(done, piece));
+        if (count != piece.size())
+            return Error{Errc::io_error, std::format("'{}' ends at byte {}", path, done + count)};
+        if (!visit(std::span<const std::byte>(piece))) break;
+        done += count;
     }
+    return {};
+}
+
+Status make_parent(const std::string& path) {
+    const std::string_view parent = degitx::sys::parent_path(path);
+    return parent.empty() ? Status() : degitx::sys::create_directories(parent);
+}
+
+void remove_if_exists(const std::string& path) {
+    if (const Status removed = degitx::sys::remove_file(path); !removed && removed != Errc::not_found)
+        DEGITX_LOG_WARN(kLogFileTransfer, "{}", removed.error().message());
+}
+
+// Moves `from` to `to`, replacing what is there.
+Status move_file(const std::string& from, const std::string& to) {
+    if (degitx::sys::rename_file(from, to)) return {};
+    // A rename does not cross volumes; whatever else was wrong, the copy says.
+    DEGITX_TRY(degitx::sys::copy_file(from, to));
+    remove_if_exists(from);  // `to` is in place: a leftover does not undo that
+    return {};
 }
 
 } // namespace
@@ -208,32 +238,36 @@ void FileTransfer::send_complete(const PeerId& peer, uint64_t id, bool ok) {
 // ── Sender: build + offer ───────────────────────────────────────────────────
 
 Result<uint64_t> FileTransfer::send_file(const PeerId& to, const std::string& path) {
-    if (!is_file(path.c_str()))
+    DEGITX_TRY_ASSIGN(const auto info, degitx::sys::file_info(path));
+    if (info.type != FileType::file)
         return Error{Errc::not_found, std::format("'{}' is not a file", path)};
-    const int64_t size = get_file_size(path.c_str());
-    if (size < 0) return Error{Errc::io_error, std::format("cannot read the size of '{}'", path)};
 
     auto t = std::make_shared<Outgoing>();
     t->peer = to;
-    t->name = get_filename_from_path(path.c_str());
+    t->name = std::string(degitx::sys::file_name(path));
     t->root = path;
     t->is_directory = false;
-    t->files.push_back({t->name, static_cast<uint64_t>(size)});
+    t->files.push_back({t->name, info.size});
     t->sources.push_back(path);
-    t->total_bytes = static_cast<uint64_t>(size);
+    t->total_bytes = info.size;
     return start_send(std::move(t));
 }
 
 Result<uint64_t> FileTransfer::send_directory(const PeerId& to, const std::string& dir_path) {
-    if (!is_directory(dir_path.c_str()))
+    DEGITX_TRY_ASSIGN(const auto info, degitx::sys::file_info(dir_path));
+    if (info.type != FileType::directory)
         return Error{Errc::not_found, std::format("'{}' is not a directory", dir_path)};
+    DEGITX_TRY_ASSIGN(std::vector<TreeFile> files, list_files(dir_path));
 
     auto t = std::make_shared<Outgoing>();
-    t->name = get_filename_from_path(dir_path.c_str());
+    t->name = std::string(degitx::sys::file_name(dir_path));
     t->root = dir_path;
     t->is_directory = true;
-    scan_directory(dir_path, "", t->files, t->sources);
-    for (const auto& f : t->files) t->total_bytes += f.size;
+    for (TreeFile& f : files) {
+        t->total_bytes += f.size;
+        t->files.push_back({std::move(f.relative_path), f.size});
+        t->sources.push_back(std::move(f.path));
+    }
     t->peer = to;
     return start_send(std::move(t));
 }
@@ -312,8 +346,8 @@ void FileTransfer::run_send(const std::shared_ptr<Outgoing>& t) {
     // The source file is held open across all of its chunks (one open()/close()
     // per file instead of one per chunk) and read sequentially straight into the
     // reused send buffer.
-    FileStream fp;
-    size_t     open_idx = SIZE_MAX;
+    File   fp;
+    size_t open_idx = SIZE_MAX;
 
     while (running_.load()) {
         size_t      file_index;
@@ -347,27 +381,22 @@ void FileTransfer::run_send(const std::shared_ptr<Outgoing>& t) {
             // mutex is what the reactor thread takes to deliver acks and cancels, and
             // a multi-gigabyte prefix read is not something to hold it across.
             degitx::crypto::Sha256 seed;
-            FileStream hp;
-            std::vector<uint8_t> buf(64 * 1024);
-            bool ok = hp.open_read(source.c_str());
-            uint64_t left = offset;
-            while (ok && left > 0) {
+            bool stopped = false;
+            const Status hashed = read_prefix(source, offset, [&](std::span<const std::byte> bytes) {
                 {
                     std::lock_guard<std::mutex> lk(t->mtx);
-                    if (t->status != State::Active) return;
+                    stopped = t->status != State::Active || !running_.load();
                     // Hashing a multi-gigabyte prefix outlasts the idle timeout, and
                     // the maintenance thread cannot tell that work from silence.
                     t->last_activity = std::chrono::steady_clock::now();
                 }
-                if (!running_.load()) return;
-                const size_t want = static_cast<size_t>(std::min<uint64_t>(buf.size(), left));
-                if (hp.read(buf.data(), want) != want) { ok = false; break; }
-                seed.update(std::as_bytes(std::span{buf.data(), want}));
-                left -= want;
-            }
-            if (!ok) {
-                DEGITX_LOG_ERROR(kLogFileTransfer, "cannot hash the first {} B of {}", offset,
-                                 source);
+                if (!stopped) seed.update(bytes);
+                return !stopped;
+            });
+            if (stopped) return;
+            if (!hashed) {
+                DEGITX_LOG_ERROR(kLogFileTransfer, "cannot hash what the receiver has already: {}",
+                                 hashed.error().message());
                 send_complete(t->peer, t->id, false);
                 finish_outgoing(t, false);
                 return;
@@ -380,21 +409,22 @@ void FileTransfer::run_send(const std::shared_ptr<Outgoing>& t) {
         // Empty file: no chunks, just the per-file SHA (of the empty input).
         if (file_size == 0) {
             send_to(t->peer, file_end(t->id, file_index, sha256(std::span<const uint8_t>{})));
-            fp.close(); open_idx = SIZE_MAX;
+            fp = File(); open_idx = SIZE_MAX;
             std::lock_guard<std::mutex> lk(t->mtx);
             t->cur_file++; t->cur_offset = 0; t->files_done++;
             continue;
         }
 
-        // (Re)open the source when we start a new file, seeking to the resume offset.
+        // (Re)open the source when we start a new file.
         if (open_idx != file_index) {
-            fp.close();
-            if (!fp.open_read(source.c_str()) || !fp.seek(offset)) {
-                DEGITX_LOG_ERROR(kLogFileTransfer, "open/seek error on {} at {}", source, offset);
+            auto opened = File::open(source, OpenMode::read);
+            if (!opened) {
+                DEGITX_LOG_ERROR(kLogFileTransfer, "{}", opened.error().message());
                 send_complete(t->peer, t->id, false);
                 finish_outgoing(t, false);
                 return;
             }
+            fp = *std::move(opened);
             open_idx = file_index;
         }
 
@@ -404,8 +434,10 @@ void FileTransfer::run_send(const std::shared_ptr<Outgoing>& t) {
         degitx::write_be<uint64_t>(m.data() + 1, t->id);
         degitx::write_be(m.data() + 9, static_cast<uint32_t>(file_index));
         degitx::write_be<uint64_t>(m.data() + 13, offset);
-        if (fp.read(m.data() + kChunkHeader, want) != want) {
-            DEGITX_LOG_ERROR(kLogFileTransfer, "read error on {} at {}", source, offset);
+        const auto count = fp.read_at(offset, writable_bytes(m.data() + kChunkHeader, want));
+        if (!count || *count != want) {
+            DEGITX_LOG_ERROR(kLogFileTransfer, "reading '{}' at {}: {}", source, offset,
+                             count ? "the file became shorter" : count.error().message());
             send_complete(t->peer, t->id, false);
             finish_outgoing(t, false);
             return;
@@ -510,7 +542,7 @@ Status FileTransfer::accept_impl(const PeerId& from, uint64_t id, const std::str
         t->dest_root = dest_path;
         for (size_t i = 0; i < t->files.size(); ++i) {
             IncomingFile& f = t->files[i];
-            f.final_path = t->is_directory ? combine_paths(dest_path, f.relative_path) : dest_path;
+            f.final_path = t->is_directory ? degitx::sys::join_path(dest_path, f.relative_path) : dest_path;
             // Transfer ids are only unique per sender (every node's first offer is
             // id 1), so the sender's PeerId is what keeps two peers' temp files
             // apart. Use the full hex: short_hex() is 32 bits, which a peer could
@@ -519,7 +551,7 @@ Status FileTransfer::accept_impl(const PeerId& from, uint64_t id, const std::str
             // A resuming caller supplies the path instead, because the name above
             // changes with every new offer and so can never be found again.
             f.temp_path  = partial_path.empty()
-                ? combine_paths(config_.temp_directory,
+                ? degitx::sys::join_path(config_.temp_directory,
                                 from.to_hex() + "." + std::to_string(id) + "."
                                     + std::to_string(i) + ".part")
                 : partial_path;
@@ -527,11 +559,12 @@ Status FileTransfer::accept_impl(const PeerId& from, uint64_t id, const std::str
         }
         if (!partial_path.empty() && !t->files.empty()) {
             IncomingFile& f = t->files[0];
-            const int64_t have = get_file_size(partial_path.c_str());
+            const auto info = degitx::sys::file_info(partial_path);
+            const uint64_t have = info ? info->size : 0;
             // A partial as long as the offered file is not a prefix to continue —
             // it is a finished download of something else, or wreckage. Start over.
-            if (have > 0 && static_cast<uint64_t>(have) < f.size) {
-                resume_from   = static_cast<uint64_t>(have);
+            if (have > 0 && have < f.size) {
+                resume_from   = have;
                 f.resume_offset = resume_from;
                 f.enqueued    = resume_from;
                 f.received    = resume_from;
@@ -544,12 +577,15 @@ Status FileTransfer::accept_impl(const PeerId& from, uint64_t id, const std::str
         t->last_activity = std::chrono::steady_clock::now();
         empty_transfer = t->files.empty();
     }
-    create_directories(config_.temp_directory.c_str());
-    if (!partial_path.empty()) {
-        const std::string parent = get_parent_directory(partial_path.c_str());
-        if (!parent.empty()) create_directories(parent.c_str());
-    }
-    if (t->is_directory) create_directories(dest_path.c_str());
+    // A directory that cannot be made is found out, with its reason, by the first write.
+    const auto make = [](std::string_view directory) {
+        if (directory.empty()) return;
+        if (const Status made = degitx::sys::create_directories(directory); !made)
+            DEGITX_LOG_WARN(kLogFileTransfer, "{}", made.error().message());
+    };
+    make(config_.temp_directory);
+    make(degitx::sys::parent_path(partial_path));
+    if (t->is_directory) make(dest_path);
 
     // The offset rides on the accept, so one round trip still starts the stream.
     // It is appended rather than always present: a sender from before this existed
@@ -592,11 +628,11 @@ Status FileTransfer::reject(const PeerId& from, uint64_t id) {
 // worker touches them outside t->mtx.
 
 FileTransfer::Incoming::~Incoming() {
-    out.close();  // must precede the temp-file delete on Windows (can't unlink an open file)
+    out = File();  // must precede the temp-file delete on Windows (can't unlink an open file)
     // keep_partial is the point of accept_resume(): the bytes received so far are
     // what the next attempt continues from, so a failure must leave them alone.
     for (auto& f : files)
-        if (f.temp_created && !f.finalized && !f.keep_partial) delete_file(f.temp_path.c_str());
+        if (f.temp_created && !f.finalized && !f.keep_partial) remove_if_exists(f.temp_path);
 }
 
 void FileTransfer::schedule_writer(const std::shared_ptr<Incoming>& t) {
@@ -646,21 +682,16 @@ bool FileTransfer::begin_hash(const std::shared_ptr<Incoming>& t, uint32_t fidx,
     t->hashing_file = static_cast<int>(fidx);
     if (prefix == 0) return true;
 
-    FileStream in;
-    if (!in.open_read(path.c_str())) return false;
-    std::vector<uint8_t> buf(64 * 1024);
-    uint64_t left = prefix;
-    while (left > 0) {
-        const size_t want = static_cast<size_t>(std::min<uint64_t>(buf.size(), left));
-        if (in.read(buf.data(), want) != want) return false;
-        t->hash.update(std::as_bytes(std::span{buf.data(), want}));
-        left -= want;
+    const Status read = read_prefix(path, prefix, [&](std::span<const std::byte> bytes) {
+        t->hash.update(bytes);
         // Same reason as on the send side: this is work, and the maintenance thread
         // would otherwise read the whole read as a dead link.
         std::lock_guard<std::mutex> lk(t->mtx);
         t->last_activity = std::chrono::steady_clock::now();
-    }
-    return true;
+        return true;
+    });
+    if (!read) DEGITX_LOG_ERROR(kLogFileTransfer, "transfer {}: {}", t->id, read.error().message());
+    return read.has_value();
 }
 
 void FileTransfer::process_data(const std::shared_ptr<Incoming>& t, WriteJob& job) {
@@ -688,22 +719,26 @@ void FileTransfer::process_data(const std::shared_ptr<Incoming>& t, WriteJob& jo
 
     // Open the temp file once per file, then write sequentially at the given offset.
     if (t->out_idx != fidx) {
-        t->out.close();
+        t->out = File();
         // Writes are positioned, never truncating, so anything left at this path
         // would survive under the new data and be renamed into place with a tail
         // that is not ours. A transfer starting at zero starts from no file at all.
-        if (resume_offset == 0 && file_exists(temp_path.c_str())) delete_file(temp_path.c_str());
-        if (!t->out.open_write(temp_path.c_str())) {
+        if (resume_offset == 0) remove_if_exists(temp_path);
+        auto opened = File::open(temp_path, OpenMode::read_write);
+        if (!opened) {
+            DEGITX_LOG_ERROR(kLogFileTransfer, "transfer {}: {}", t->id, opened.error().message());
             send_complete(t->peer, t->id, false);
             finish_incoming(t, false, "cannot create temp file");
             return;
         }
+        t->out = *std::move(opened);
         t->out_idx = fidx;
         { std::lock_guard<std::mutex> lk(t->mtx); t->files[fidx].temp_created = true; }
     }
 
-    if (!t->out.write_at(job.offset, job.data.data(), job.data.size())) {
-        DEGITX_LOG_ERROR(kLogFileTransfer, "transfer {}: disk write failed", t->id);
+    if (const Status written = t->out.write_at(job.offset, std::as_bytes(std::span(job.data))); !written) {
+        DEGITX_LOG_ERROR(kLogFileTransfer, "transfer {}: writing '{}': {}", t->id, temp_path,
+                         written.error().message());
         send_complete(t->peer, t->id, false);
         finish_incoming(t, false, "failed to write chunk to disk");
         return;
@@ -773,30 +808,19 @@ void FileTransfer::process_file_end(const std::shared_ptr<Incoming>& t, WriteJob
         return;
     }
 
-    // Close the temp handle before moving it into place (Windows can't rename an
-    // open file).
-    if (t->out_idx == fidx) { t->out.close(); t->out_idx = SIZE_MAX; }
-
-    const std::string parent = get_parent_directory(final_path.c_str());
-    if (!parent.empty()) create_directories(parent.c_str());
-    // Never when the partial IS the destination (accept_resume() refuses that, but
-    // the delete is the one step here that destroys verified bytes).
-    if (temp_path != final_path && file_exists(final_path.c_str()))
-        delete_file(final_path.c_str());
-
-    bool ok;
-    if (fsize == 0) {
-        ok = create_file_with_size(final_path.c_str(), 0);
-        if (file_exists(temp_path.c_str())) delete_file(temp_path.c_str());
-    } else {
-        ok = rename_file(temp_path.c_str(), final_path.c_str());
-        if (!ok) {  // rename fails across volumes; fall back to copy + delete
-            ok = copy_file(temp_path.c_str(), final_path.c_str());
-            if (ok) delete_file(temp_path.c_str());
-        }
+    // Closed before it is moved into place: a write that fails late (a network file
+    // system) fails here.
+    Status placed;
+    if (t->out_idx == fidx) { placed = t->out.close(); t->out_idx = SIZE_MAX; }
+    if (placed) placed = make_parent(final_path);
+    if (placed && fsize == 0) {  // no chunk came, so there is no temp file to move
+        placed = degitx::sys::write_file(final_path, "");
+        remove_if_exists(temp_path);
+    } else if (placed) {
+        placed = move_file(temp_path, final_path);
     }
-    if (!ok) {
-        DEGITX_LOG_ERROR(kLogFileTransfer, "cannot place file {}", final_path);
+    if (!placed) {
+        DEGITX_LOG_ERROR(kLogFileTransfer, "transfer {}: {}", t->id, placed.error().message());
         send_complete(t->peer, t->id, false);
         finish_incoming(t, false, "cannot write destination file");
         return;
@@ -975,6 +999,16 @@ void FileTransfer::on_message(const Peer& peer, ByteView payload) {
 void FileTransfer::handle_offer(const PeerId& from, uint64_t id, bool is_dir, uint64_t total,
                                 std::string name, std::vector<FileEntry> files) {
     if (find_incoming(from, id)) return;  // duplicate offer
+
+    // The name is the peer's as well, and the first thing an application appends to its
+    // download directory. An older sender gives none for a path with a '/' at its end.
+    if (!name.empty() && (!is_safe_relative_path(name) ||
+                          name.find_first_of(std::string_view("/\\\0", 3)) != std::string::npos)) {
+        DEGITX_LOG_WARN(kLogFileTransfer, "Rejecting offer {} from {}: '{}' is not a file name",
+                        id, from.short_hex(), name);
+        send_to(from, response(id, false));
+        return;
+    }
 
     // Validate every peer-supplied relative path in a directory manifest before
     // it can be used to build a destination path.

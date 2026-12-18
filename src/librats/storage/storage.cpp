@@ -1,23 +1,22 @@
 #include "librats/storage/storage.h"
 #include "librats/node/node_context.h"
-#include "librats/util/fs.h"
 #include "librats/core/log.h"
 
 #include <degitx/core/byte_io.hpp>
 #include <degitx/core/crc.hpp>
 #include <degitx/json/parse.hpp>
 #include <degitx/json/writer.hpp>
+#include <degitx/sys/file.hpp>
+#include <degitx/sys/paths.hpp>
 
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <cerrno>
 #include <format>
 #include <optional>
 #include <span>
 #include <cstring>
 #include <cstdlib>
-#include <cstdio>
 #include <string_view>
 
 namespace librats {
@@ -229,7 +228,7 @@ StorageManager::~StorageManager() {
 void StorageManager::initialize() {
     // Ensure data directory exists and load any existing data from disk.
     if (config_.persist_to_disk) {
-        create_directories(config_.data_directory.c_str());
+        create_data_directory();
         // A store that cannot be read starts empty; the next save replaces it.
         if (Status loaded = load(); !loaded)
             DEGITX_LOG_ERROR(kLogStorage, "Starting empty: {}", loaded.error().message());
@@ -273,21 +272,19 @@ void StorageManager::shutdown() {
 }
 
 void StorageManager::persistence_thread_loop() {
-    const auto save_interval = std::chrono::seconds(5);
+    // A change is saved at once, the ones right behind it together: a save writes the
+    // whole store. It is also how long a save that failed waits for its next try.
+    constexpr auto kSaveGap = std::chrono::seconds(1);
 
+    std::unique_lock<std::mutex> lock(persistence_mutex_);
     while (running_.load()) {
-        std::unique_lock<std::mutex> lock(persistence_mutex_);
-        persistence_cv_.wait_for(lock, save_interval, [this] {
-            return !running_.load() || dirty_;
-        });
+        persistence_cv_.wait(lock, [this] { return !running_.load() || dirty_; });
+        if (!running_.load()) return;
 
-        if (!running_.load()) break;
-
-        if (dirty_) {
-            lock.unlock();
-            // Still dirty, so the next round tries again.
-            if (Status saved = save(); !saved) DEGITX_LOG_ERROR(kLogStorage, "{}", saved.error().message());
-        }
+        lock.unlock();
+        if (Status saved = save(); !saved) DEGITX_LOG_ERROR(kLogStorage, "{}", saved.error().message());
+        lock.lock();
+        persistence_cv_.wait_for(lock, kSaveGap, [this] { return !running_.load(); });
     }
 }
 
@@ -348,7 +345,7 @@ void StorageManager::set_config(const StorageConfig& config) {
     sanitize_config(config_);
 
     if (config_.persist_to_disk) {
-        create_directories(config_.data_directory.c_str());
+        create_data_directory();
     }
 }
 
@@ -667,21 +664,32 @@ Status StorageManager::save() {
         return {};
     }
 
-    std::lock_guard<std::mutex> lock(storage_mutex_);
+    // One save at a time, so that an older image never lands on top of a newer one.
+    // The store itself is locked only while the image is taken: nobody who reads or
+    // writes it waits for the disk.
+    std::lock_guard<std::mutex> save_lock(save_mutex_);
 
-    Status result = write_data_file();
-
-    if (result) {
-        // dirty_ belongs to persistence_mutex_, not storage_mutex_ — the persistence
-        // thread reads it under that lock. Same order as load() (storage → persistence).
-        {
-            std::lock_guard<std::mutex> dirty_lock(persistence_mutex_);
-            dirty_ = false;
-        }
-        DEGITX_LOG_DEBUG(kLogStorage, "Saved {} entries to disk", entries_.size());
+    Bytes       image;
+    std::string path;
+    size_t      count = 0;
+    {
+        std::lock_guard<std::mutex> lock(storage_mutex_);
+        image = serialize_store();
+        path  = get_data_file_path();
+        count = entries_.size();
+        // What changes from here on is for the next save. dirty_ belongs to
+        // persistence_mutex_, taken after storage_mutex_ everywhere.
+        std::lock_guard<std::mutex> dirty_lock(persistence_mutex_);
+        dirty_ = false;
     }
 
-    return result;
+    const std::string_view contents(reinterpret_cast<const char*>(image.data()), image.size());
+    if (Status written = degitx::sys::write_file_atomic(path, contents); !written) {
+        mark_dirty();
+        return written;
+    }
+    DEGITX_LOG_DEBUG(kLogStorage, "Saved {} entries to disk", count);
+    return {};
 }
 
 Status StorageManager::load() {
@@ -691,13 +699,11 @@ Status StorageManager::load() {
 
     std::lock_guard<std::mutex> lock(storage_mutex_);
 
-    std::string data_path = get_data_file_path();
-    if (!file_exists(data_path.c_str())) {
-        DEGITX_LOG_DEBUG(kLogStorage, "No existing data file found at {}", data_path);
-        return {};  // Not an error, just no data yet
-    }
-
     Status result = read_data_file();
+    if (result == Errc::not_found) {
+        DEGITX_LOG_DEBUG(kLogStorage, "No data file yet: {}", result.error().message());
+        return {};
+    }
 
     if (result) {
         DEGITX_LOG_INFO(kLogStorage, "Loaded {} entries from disk", entries_.size());
@@ -1289,84 +1295,29 @@ bool StorageManager::apply_remote_entry(const StorageEntry& entry, StorageChange
 //=============================================================================
 
 std::string StorageManager::get_data_file_path() const {
-    return combine_paths(config_.data_directory, config_.database_name + ".dat");
+    return degitx::sys::join_path(config_.data_directory, config_.database_name + ".dat");
 }
 
-std::string StorageManager::get_index_file_path() const {
-    return combine_paths(config_.data_directory, config_.database_name + ".idx");
+void StorageManager::create_data_directory() const {
+    if (Status made = degitx::sys::create_directories(config_.data_directory); !made)
+        DEGITX_LOG_ERROR(kLogStorage, "{}", made.error().message());
 }
 
-Status StorageManager::write_data_file() {
-    std::string data_path = get_data_file_path();
-    std::string temp_path = data_path + ".tmp";
-
-    try {
-        FILE* file = fopen(temp_path.c_str(), "wb");
-        if (!file) return Error::from_errno(errno).with_context("opening '{}'", temp_path);
-        // Every write is checked: a short one (a full disk) would otherwise be
-        // renamed over the last good file below, and the store lost with it.
-        bool written = true;
-        const auto write_bytes = [&](const void* data, size_t size) {
-            if (written && fwrite(data, 1, size, file) != size) written = false;
-        };
-
-        // [magic][version:u32][entry count:u32], then the entries.
-        std::array<uint8_t, kFileHeaderSize> header;
-        std::memcpy(header.data(), kFileMagic.data(), kFileMagic.size());
-        degitx::write_be<uint32_t>(header.data() + 4, kFileVersion);
-        degitx::write_be(header.data() + 8, static_cast<uint32_t>(entries_.size()));
-        write_bytes(header.data(), header.size());
-
-        // Write each entry, reusing one buffer rather than allocating per entry.
-        std::vector<uint8_t> serialized;
-        for (const auto& pair : entries_) {
-            serialized.clear();
-            pair.second.serialize_into(serialized);
-            write_bytes(serialized.data(), serialized.size());
-        }
-
-        int write_error = written ? 0 : errno;
-        if (fclose(file) != 0 && written) {
-            written = false;
-            write_error = errno;
-        }
-        if (!written) {
-            delete_file(temp_path.c_str());
-            if (write_error == 0) return Error{Errc::io_error, std::format("short write to '{}'", temp_path)};
-            return Error::from_errno(write_error).with_context("writing '{}'", temp_path);
-        }
-
-        // On Windows, rename fails if destination exists, so delete it first
-        if (file_exists(data_path.c_str())) {
-            delete_file(data_path.c_str());
-        }
-
-        // Atomically rename temp file to final
-        if (!rename_file(temp_path.c_str(), data_path.c_str())) {
-            delete_file(temp_path.c_str());
-            return Error{Errc::io_error,
-                         std::format("could not rename '{}' to '{}'", temp_path, data_path)};
-        }
-
-        return {};
-
-    } catch (const std::exception& e) {
-        delete_file(temp_path.c_str());
-        return Error{Errc::resource_exhausted, std::format("writing '{}': {}", temp_path, e.what())};
-    }
+Bytes StorageManager::serialize_store() const {
+    // [magic][version:u32][entry count:u32], then the entries.
+    Bytes out(kFileMagic.begin(), kFileMagic.end());
+    degitx::append_be<uint32_t>(out, kFileVersion);
+    degitx::append_be(out, static_cast<uint32_t>(entries_.size()));
+    for (const auto& pair : entries_) pair.second.serialize_into(out);
+    return out;
 }
 
 Status StorageManager::read_data_file() {
     std::string data_path = get_data_file_path();
 
     try {
-        size_t file_size;
-        void* file_data = read_file_binary(data_path.c_str(), &file_size);
-        if (!file_data) return Error{Errc::io_error, std::format("could not read '{}'", data_path)};
-
-        std::vector<uint8_t> buffer(static_cast<uint8_t*>(file_data),
-                                    static_cast<uint8_t*>(file_data) + file_size);
-        free_file_buffer(file_data);
+        DEGITX_TRY_ASSIGN(const std::string contents, degitx::sys::read_file(data_path));
+        const ByteView buffer(contents);
 
         // Read header
         if (buffer.size() < kFileHeaderSize)
@@ -1391,7 +1342,7 @@ Status StorageManager::read_data_file() {
             StorageEntry entry;
             size_t bytes_read = 0;
 
-            if (!StorageEntry::deserialize(buffer, offset, entry, bytes_read))
+            if (!StorageEntry::deserialize(buffer.data(), buffer.size(), offset, entry, bytes_read))
                 return Error{Errc::data_corrupted,
                              std::format("'{}': entry {} at offset {} is malformed", data_path, i, offset)};
 

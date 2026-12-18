@@ -8,6 +8,8 @@ src/librats/core/address.h
 src/librats/core/log.h
 src/librats/core/log_output.cpp
 src/librats/core/log_output.h
+src/librats/core/network.cpp
+src/librats/core/network.h
 src/librats/core/result.h
 src/librats/crypto/digest.h
 src/librats/dht/krpc.cpp
@@ -18,6 +20,8 @@ src/librats/peer
 src/librats/security
 src/librats/subsystems/message_json.cpp
 src/librats/subsystems/message_json.h
+src/librats/util/file_tree.cpp
+src/librats/util/file_tree.h
 src/librats/wire
 tests/bt_test_torrent.h
 tests/test_address.cpp
@@ -25,9 +29,12 @@ tests/test_address.h
 tests/test_address_codec.cpp
 tests/test_bytes.h
 tests/test_dht_krpc.cpp
+tests/test_file_tree.cpp
+tests/test_files.h
 tests/test_frame.cpp
 tests/test_handshake.cpp
 tests/test_logging.cpp
+tests/test_network.cpp
 tests/test_peer_table.cpp
 tests/test_raw_peer.h
 tests/test_status.h

@@ -9,6 +9,7 @@
  * They are plain value types; a subsystem subscribes via `ctx.events.on<...>()`.
  */
 
+#include "librats/core/address.h"
 #include "librats/nat/port_mapping.h"
 
 #include <cstdint>
@@ -23,7 +24,7 @@ namespace librats {
 /// re-discovering/re-announcing their public endpoint, which would otherwise go
 /// stale. Emitted (debounced) by the Node's NetworkMonitor.
 struct NetworkChanged {
-    std::vector<std::string> local_addresses;  ///< new, full list of local IPs
+    std::vector<IpAddress> local_addresses;  ///< new, full list of local IPs
 };
 
 /// The router forwards a public port to the node's listen port (UPnP / NAT-PMP):

@@ -2,7 +2,7 @@
 #include "test_status.h"
 #include "librats/storage/storage.h"
 #include "librats/node/node.h"
-#include "librats/util/fs.h"
+#include "test_files.h"
 #include "test_paths.h"
 #include "test_bytes.h"
 #include <algorithm>
@@ -38,19 +38,19 @@ protected:
         // Named after the running case: TearDown deletes this directory, and ctest
         // runs the cases as concurrent processes in one working directory.
         test_dir_ = "./" + librats_test::scratch_name("test_storage_data");
-        create_directories(test_dir_.c_str());
+        ASSERT_OK(degitx::sys::create_directories(test_dir_));
         cleanup_test_dir();
     }
 
     void TearDown() override {
         cleanup_test_dir();
-        delete_directory(test_dir_.c_str());
+        test::remove(test_dir_);
     }
 
     void cleanup_test_dir() {
-        delete_file((test_dir_ + "/rats_storage.dat").c_str());
-        delete_file((test_dir_ + "/rats_storage.idx").c_str());
-        delete_file((test_dir_ + "/rats_storage.dat.tmp").c_str());
+        test::remove(test_dir_ + "/rats_storage.dat");
+        test::remove(test_dir_ + "/rats_storage.idx");
+        test::remove(test_dir_ + "/rats_storage.dat.tmp");
     }
 
     std::string test_dir_;
@@ -204,9 +204,9 @@ protected:
     void TearDown() override {
         storage_.reset();
 
-        delete_file((test_dir_ + "/test_storage.dat").c_str());
-        delete_file((test_dir_ + "/test_storage.idx").c_str());
-        delete_file((test_dir_ + "/test_storage.dat.tmp").c_str());
+        test::remove(test_dir_ + "/test_storage.dat");
+        test::remove(test_dir_ + "/test_storage.idx");
+        test::remove(test_dir_ + "/test_storage.dat.tmp");
 
         StorageTest::TearDown();
     }
@@ -1055,18 +1055,14 @@ TEST_F(StorageManagerTest, AStoreFileIsTheBytesItWas) {
                               entry_bytes("int", StorageValueType::INT64, librats::test::hex("fffffffffffffffe"))})
         file.insert(file.end(), bytes.begin(), bytes.end());
     const std::string path = test_dir_ + "/test_storage.dat";
-    ASSERT_TRUE(create_file_binary(path.c_str(), file.data(), file.size()));
+    ASSERT_OK(test::write_file(path, file));
 
     storage_ = std::make_unique<StorageManager>(config_);
     EXPECT_EQ(storage_->get_int("int"), -2);
     EXPECT_EQ(storage_->get_double("double"), -1.5);
-    delete_file(path.c_str());
+    test::remove(path);
     ASSERT_OK(storage_->save());
-    size_t size = 0;
-    void* saved = read_file_binary(path.c_str(), &size);
-    ASSERT_NE(saved, nullptr);
-    EXPECT_EQ(std::vector<uint8_t>(static_cast<uint8_t*>(saved), static_cast<uint8_t*>(saved) + size), file);
-    free_file_buffer(saved);
+    EXPECT_EQ(librats::test::read_file(path), file);
 }
 
 #endif // RATS_STORAGE

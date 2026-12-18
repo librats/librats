@@ -18,7 +18,7 @@
 #include "librats/subsystems/bittorrent.h"
 #endif
 #include "librats/core/address.h"
-#include "librats/util/network_utils.h"
+#include "librats/core/network.h"
 #include "librats/core/log.h"
 #include "librats/core/log_output.h"
 #include "librats/util/version.h"
@@ -140,11 +140,9 @@ ByteView bytes(const void* data, size_t len) {
 // A numeric literal is used as is; a hostname is resolved here (IPv4 first, then
 // IPv6), so the reconnection subsystem only ever holds resolved endpoints.
 std::optional<Address> resolve_target(const char* host, uint16_t port) {
-    if (auto ip = IpAddress::parse(host)) return Address{*ip, port};
-    std::string resolved = network_utils::resolve_hostname(host);
-    if (resolved.empty()) resolved = network_utils::resolve_hostname_v6(host);
-    if (auto ip = IpAddress::parse(resolved)) return Address{*ip, port};
-    return std::nullopt;
+    const auto ip = resolve_host(host, {IpFamily::v4, IpFamily::v6});
+    if (!ip) return std::nullopt;
+    return Address{*ip, port};
 }
 
 char* dup_string(const std::string& s) {

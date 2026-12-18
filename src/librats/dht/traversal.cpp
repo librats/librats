@@ -105,9 +105,9 @@ void Traversal::add_entry(const NodeId& id, const Address& ep, uint8_t flags) {
 
 bool Traversal::register_subnet(const Address& ep) {
     // Only public addresses are constrained; a LAN/loopback/CGNAT topology is exempt (the
-    // same rule the routing table applies) and never collides. is_public_address implies a
+    // same rule the routing table applies) and never collides. is_public() implies a
     // specified v4/v6 address, so bytes() below has the octets we index.
-    if (!is_public_address(ep.ip)) return false;
+    if (!ep.ip.is_public()) return false;
 
     const auto octets = ep.ip.bytes();  // network order
     if (ep.ip.is_v6()) {

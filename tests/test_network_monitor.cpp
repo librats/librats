@@ -12,7 +12,6 @@
 
 #include <gtest/gtest.h>
 #include "librats/util/network_monitor.h"
-#include "librats/util/network_utils.h"
 #include "librats/core/socket.h"
 
 #include <atomic>
@@ -36,7 +35,7 @@ TEST_F(NetworkMonitorTest, StartStopIsClean) {
     std::atomic<int> changes{0};
 
     EXPECT_FALSE(monitor.is_running());
-    monitor.start([&](const std::vector<std::string>&) { changes.fetch_add(1); });
+    monitor.start([&](const std::vector<IpAddress>&) { changes.fetch_add(1); });
     EXPECT_TRUE(monitor.is_running());
 
     // Teardown must be responsive even with the worker (and any reader) running.
@@ -50,9 +49,9 @@ TEST_F(NetworkMonitorTest, StartStopIsClean) {
 
 TEST_F(NetworkMonitorTest, DoubleStartAndDoubleStopAreSafe) {
     NetworkMonitor monitor;
-    monitor.start([](const std::vector<std::string>&) {});
+    monitor.start([](const std::vector<IpAddress>&) {});
     // A second start while already running must not spawn a second worker or throw.
-    monitor.start([](const std::vector<std::string>&) {});
+    monitor.start([](const std::vector<IpAddress>&) {});
     EXPECT_TRUE(monitor.is_running());
 
     monitor.stop();
@@ -64,7 +63,7 @@ TEST_F(NetworkMonitorTest, DestructorStopsRunningMonitor) {
     // Leaving scope with a running monitor must not leak or hang.
     {
         NetworkMonitor monitor;
-        monitor.start([](const std::vector<std::string>&) {});
+        monitor.start([](const std::vector<IpAddress>&) {});
         EXPECT_TRUE(monitor.is_running());
     }
     SUCCEED();
@@ -78,7 +77,7 @@ TEST_F(NetworkMonitorTest, NoSpuriousCallbackWithoutChange) {
     NetworkMonitor monitor;
     std::atomic<int> changes{0};
     monitor.set_debounce(std::chrono::milliseconds(50));
-    monitor.start([&](const std::vector<std::string>&) { changes.fetch_add(1); });
+    monitor.start([&](const std::vector<IpAddress>&) { changes.fetch_add(1); });
 
     for (int i = 0; i < 3; ++i) {
         monitor.check_now();
@@ -100,7 +99,7 @@ TEST_F(NetworkMonitorTest, CheckNowBeforeStartIsNoOp) {
 
 TEST_F(NetworkMonitorTest, BackendModeQueryIsConsistent) {
     NetworkMonitor monitor;
-    monitor.start([](const std::vector<std::string>&) {});
+    monitor.start([](const std::vector<IpAddress>&) {});
     // Whether event-driven or polling, the query must simply not crash and the
     // monitor must be running.
     bool event_driven = monitor.is_event_driven();

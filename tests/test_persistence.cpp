@@ -1,8 +1,12 @@
 #include <gtest/gtest.h>
 
 #include "librats/node/node.h"
-#include "librats/util/fs.h"
+#include "test_files.h"
+#include "test_status.h"
 
+#include <degitx/sys/paths.hpp>
+
+#include <filesystem>
 #include <string>
 
 using namespace librats;
@@ -23,7 +27,7 @@ std::string id_of(Node& n) { return n.local_id().to_hex(); }
 // A node with a data_dir keeps the same self-certifying PeerId across restarts.
 TEST(PersistenceTest, IdentityStableAcrossRestart) {
     const std::string dir = "rats_test_identity";
-    delete_directory(dir.c_str());  // start clean
+    test::remove(dir);  // start clean
 
     std::string first, second;
     { Node n(persistent_config(dir)); first = id_of(n); }   // generates + saves
@@ -31,10 +35,39 @@ TEST(PersistenceTest, IdentityStableAcrossRestart) {
 
     EXPECT_EQ(first, second);
     EXPECT_EQ(first.size(), 64u);
-    EXPECT_TRUE(file_exists(combine_paths(dir, "identity.key")));
+    EXPECT_TRUE(test::exists(degitx::sys::join_path(dir, "identity.key")));
 
-    delete_directory(dir.c_str());
+    test::remove(dir);
 }
+
+// A key that is there but cannot be read is not replaced: that would change who the node
+// is for good, because of a trouble that may pass.
+TEST(PersistenceTest, KeepsAKeyItCannotRead) {
+    const std::string dir = "rats_test_identity_unreadable";
+    test::remove(dir);
+    const std::string key = degitx::sys::join_path(dir, "identity.key");
+    ASSERT_OK(degitx::sys::create_directories(key));  // a directory: opening or reading it fails
+
+    Node a(persistent_config(dir));
+    Node b(persistent_config(dir));
+    EXPECT_NE(a.local_id(), b.local_id()) << "both temporary";
+    EXPECT_EQ(degitx::sys::file_info(key)->type, degitx::sys::FileType::directory);
+
+    test::remove(dir);
+}
+
+#ifndef _WIN32
+// The private key is nobody else's to read.
+TEST(PersistenceTest, TheKeyIsForItsOwnerAlone) {
+    using std::filesystem::perms;
+    const std::string dir = "rats_test_identity_private";
+    test::remove(dir);
+    Node node(persistent_config(dir));
+    EXPECT_EQ(std::filesystem::status(test::fs_path(dir + "/identity.key")).permissions(),
+              perms::owner_read | perms::owner_write);
+    test::remove(dir);
+}
+#endif
 
 // Without a data_dir each node gets a fresh random identity.
 TEST(PersistenceTest, EphemeralIdentitiesDiffer) {
@@ -47,15 +80,14 @@ TEST(PersistenceTest, EphemeralIdentitiesDiffer) {
 // A corrupt key file is ignored and a fresh identity is generated + saved.
 TEST(PersistenceTest, RegeneratesOnCorruptKey) {
     const std::string dir = "rats_test_identity_corrupt";
-    delete_directory(dir.c_str());
-    create_directories(dir.c_str());
-    const std::string key = combine_paths(dir, "identity.key");
-    const char junk[] = "not a key";
-    ASSERT_TRUE(create_file_binary(key.c_str(), junk, sizeof(junk)));
+    test::remove(dir);
+    ASSERT_OK(degitx::sys::create_directories(dir));
+    const std::string key = degitx::sys::join_path(dir, "identity.key");
+    ASSERT_OK(degitx::sys::write_file(key, "not a key"));
 
     std::string regenerated;
     { Node n(persistent_config(dir)); regenerated = id_of(n); }
     { Node n(persistent_config(dir)); EXPECT_EQ(regenerated, id_of(n)); }  // now stable
 
-    delete_directory(dir.c_str());
+    test::remove(dir);
 }

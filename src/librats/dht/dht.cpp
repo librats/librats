@@ -5,9 +5,9 @@
 #include "librats/dht/persistence.h"
 #include "librats/dht/bep42.h"
 #include "librats/core/log.h"
-#include "librats/util/network_utils.h"
-#include "librats/util/fs.h"
+#include "librats/core/network.h"
 
+#include <degitx/sys/file.hpp>
 #include <degitx/sys/random.hpp>
 
 #include <atomic>
@@ -29,7 +29,8 @@ constexpr std::chrono::minutes kAutosaveInterval{5};
 bool write_routing_table(const std::string& path, const std::string& data_dir,
                          const NodeId& self, const std::vector<dht::NodeEntry>& contacts) {
     if (!data_dir.empty() && data_dir != ".")
-        create_directories(data_dir.c_str());
+        if (const Status made = degitx::sys::create_directories(data_dir); !made)
+            DEGITX_LOG_WARN(kLogDht, "{}", made.error().message());
     if (auto saved = dht::save_routing_table(path, self, contacts); !saved) {
         DEGITX_LOG_WARN(kLogDht, "{}", saved.error().message());
         return false;
@@ -352,7 +353,7 @@ void DhtClient::set_external_ip(const std::string& ip_str) {
     }
     // Before start: apply BEP 42 to the cached identity so get_node_id() reflects it
     // and the node adopts it at start.
-    if (!dht::is_public_address(*ip)) return;
+    if (!ip->is_public()) return;
     if (ip->is_v6() != impl_->ipv6) return;
     impl_->external_address = ip_str;
     if (dht::verify_node_id_for_ip(impl_->self, *ip)) return;
@@ -508,17 +509,10 @@ std::vector<Address> resolve_bootstrap_nodes(const std::vector<HostAddress>& nod
     for (const auto& n : nodes) {
         if (n.host.empty() || n.port == 0) continue;
 
-        // Numeric literal: keep it only if it belongs to this node's family.
-        if (auto ip = IpAddress::parse(n.host)) {
-            if (ip->is_v6() == ipv6) out.push_back(Address{*ip, n.port});
-            continue;
-        }
-
-        // Hostname: resolve to our family (A for IPv4, AAAA for IPv6). Drop it if it
-        // has no record there, rather than feed the engine an unmatchable hostname.
-        const std::string ip = ipv6 ? network_utils::resolve_hostname_v6(n.host)
-                                    : network_utils::resolve_hostname(n.host);
-        if (auto a = IpAddress::parse(ip)) out.push_back(Address{*a, n.port});
+        // Only in our family (A for IPv4, AAAA for IPv6), a literal included. Without an
+        // address there a seed is dropped, rather than feed the engine one it cannot match.
+        const auto ip = resolve_host(n.host, {ipv6 ? IpFamily::v6 : IpFamily::v4});
+        if (ip) out.push_back(Address{*ip, n.port});
     }
     return out;
 }

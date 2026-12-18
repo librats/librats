@@ -19,10 +19,6 @@
 namespace librats {
 namespace dht {
 
-// Is `ip` publicly routable? Only public IPs can be (and must be) verified. Thin
-// wrapper over network_utils::is_public_ip so every subsystem shares one definition.
-bool is_public_address(const IpAddress& ip);
-
 // Build a fresh BEP 42-compliant id for `ip`, its seed and random tail from the OS
 // (sys::secure_random).
 NodeId generate_node_id_from_ip(const IpAddress& ip);

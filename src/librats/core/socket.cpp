@@ -1,5 +1,5 @@
 #include "librats/core/socket.h"
-#include "librats/util/network_utils.h"
+#include "librats/core/network.h"
 #include "librats/core/log.h"
 #include <array>
 #include <iostream>
@@ -164,99 +164,26 @@ std::optional<Address> address_from_sockaddr(const sockaddr_storage& addr) {
 
 // ── Static TCP client helpers (IPv4 / IPv6) ─────────────────────────────────
 
-static socket_t create_tcp_client_v4(const std::string& host, int port, int timeout_ms) {
-    DEGITX_LOG_DEBUG(kLogSocket, "Creating TCP client socket (IPv4) for {}:{}", host, port);
-
-    socket_t client_socket = socket(AF_INET, SOCK_STREAM, 0);
+static socket_t connect_tcp(const Address& to, int timeout_ms) {
+    const AddressFamily af = to.ip.is_v4() ? AddressFamily::IPv4 : AddressFamily::IPv6;
+    const socket_t client_socket = socket(to.ip.is_v4() ? AF_INET : AF_INET6, SOCK_STREAM, 0);
     if (client_socket == RATS_INVALID_SOCKET) {
-        DEGITX_LOG_ERROR(kLogSocket, "Failed to create IPv4 client socket");
+        DEGITX_LOG_ERROR(kLogSocket, "Failed to create a client socket for {}", to.to_string());
         return RATS_INVALID_SOCKET;
     }
     suppress_sigpipe(client_socket);
 
-    sockaddr_in server_addr;
-    memset(&server_addr, 0, sizeof(server_addr));
-    server_addr.sin_family = AF_INET;
-    server_addr.sin_port = htons(static_cast<uint16_t>(port));
-
-    std::string resolved_ip = network_utils::resolve_hostname(host);
-    if (resolved_ip.empty()) {
-        DEGITX_LOG_ERROR(kLogSocket, "Failed to resolve hostname: {}", host);
-        close_socket(client_socket);
-        return RATS_INVALID_SOCKET;
-    }
-
-    if (inet_pton(AF_INET, resolved_ip.c_str(), &server_addr.sin_addr) <= 0) {
-        DEGITX_LOG_ERROR(kLogSocket, "Invalid address: {}", resolved_ip);
-        close_socket(client_socket);
-        return RATS_INVALID_SOCKET;
-    }
-
-    DEGITX_LOG_DEBUG(kLogSocket, "Connecting to {}:{}", resolved_ip, port);
-    bool ok;
-    if (timeout_ms > 0) {
-        ok = connect_with_timeout(client_socket, reinterpret_cast<sockaddr*>(&server_addr),
-                                  sizeof(server_addr), timeout_ms);
-    } else {
-        ok = (connect(client_socket, reinterpret_cast<sockaddr*>(&server_addr),
-                      sizeof(server_addr)) != RATS_SOCKET_ERROR);
-    }
-
+    sockaddr_storage raw;
+    const socklen_t  length = to_sockaddr(to, af, raw);
+    const bool ok = timeout_ms > 0
+        ? connect_with_timeout(client_socket, reinterpret_cast<sockaddr*>(&raw), length, timeout_ms)
+        : connect(client_socket, reinterpret_cast<sockaddr*>(&raw), length) != RATS_SOCKET_ERROR;
     if (!ok) {
-        DEGITX_LOG_DEBUG(kLogSocket, "Connection to {}:{} failed", resolved_ip, port);
+        DEGITX_LOG_DEBUG(kLogSocket, "Connection to {} failed", to.to_string());
         close_socket(client_socket);
         return RATS_INVALID_SOCKET;
     }
-
-    DEGITX_LOG_DEBUG(kLogSocket, "Successfully connected to {}:{}", resolved_ip, port);
-    return client_socket;
-}
-
-static socket_t create_tcp_client_v6(const std::string& host, int port, int timeout_ms) {
-    DEGITX_LOG_DEBUG(kLogSocket, "Creating TCP client socket (IPv6) for {}:{}", host, port);
-
-    socket_t client_socket = socket(AF_INET6, SOCK_STREAM, 0);
-    if (client_socket == RATS_INVALID_SOCKET) {
-        DEGITX_LOG_ERROR(kLogSocket, "Failed to create IPv6 client socket");
-        return RATS_INVALID_SOCKET;
-    }
-    suppress_sigpipe(client_socket);
-
-    sockaddr_in6 server_addr;
-    memset(&server_addr, 0, sizeof(server_addr));
-    server_addr.sin6_family = AF_INET6;
-    server_addr.sin6_port = htons(static_cast<uint16_t>(port));
-
-    std::string resolved_ip = network_utils::resolve_hostname_v6(host);
-    if (resolved_ip.empty()) {
-        DEGITX_LOG_DEBUG(kLogSocket, "Failed to resolve hostname to IPv6: {}", host);
-        close_socket(client_socket);
-        return RATS_INVALID_SOCKET;
-    }
-
-    if (inet_pton(AF_INET6, resolved_ip.c_str(), &server_addr.sin6_addr) <= 0) {
-        DEGITX_LOG_ERROR(kLogSocket, "Invalid IPv6 address: {}", resolved_ip);
-        close_socket(client_socket);
-        return RATS_INVALID_SOCKET;
-    }
-
-    DEGITX_LOG_DEBUG(kLogSocket, "Connecting to IPv6 {}:{}", resolved_ip, port);
-    bool ok;
-    if (timeout_ms > 0) {
-        ok = connect_with_timeout(client_socket, reinterpret_cast<sockaddr*>(&server_addr),
-                                  sizeof(server_addr), timeout_ms);
-    } else {
-        ok = (connect(client_socket, reinterpret_cast<sockaddr*>(&server_addr),
-                      sizeof(server_addr)) != RATS_SOCKET_ERROR);
-    }
-
-    if (!ok) {
-        DEGITX_LOG_DEBUG(kLogSocket, "Connection to IPv6 {}:{} failed", resolved_ip, port);
-        close_socket(client_socket);
-        return RATS_INVALID_SOCKET;
-    }
-
-    DEGITX_LOG_DEBUG(kLogSocket, "Successfully connected to IPv6 {}:{}", resolved_ip, port);
+    DEGITX_LOG_DEBUG(kLogSocket, "Connected to {}", to.to_string());
     return client_socket;
 }
 
@@ -433,11 +360,11 @@ socket_t tcp_connect_start(const std::string& host, int port) {
     // Note: fallback happens at *resolution* time; a v6 address that resolves
     // but fails asynchronously surfaces later as ConnectFailed (happy-eyeballs
     // sequencing belongs in the higher-level dialer).
-    if (const auto ip6 = IpAddress::parse(network_utils::resolve_hostname_v6(host))) {
+    if (const auto ip6 = resolve_host(host, {IpFamily::v6})) {
         socket_t s = tcp_connect_start_to({*ip6, target_port});
         if (is_valid_socket(s)) return s;
     }
-    if (const auto ip4 = IpAddress::parse(network_utils::resolve_hostname(host))) {
+    if (const auto ip4 = resolve_host(host, {IpFamily::v4})) {
         socket_t s = tcp_connect_start_to({*ip4, target_port});
         if (is_valid_socket(s)) return s;
     }
@@ -463,24 +390,14 @@ int tcp_connect_result(socket_t socket) {
 socket_t create_tcp_client(const std::string& host, int port, int timeout_ms) {
     if (!validate_port(port)) return RATS_INVALID_SOCKET;
 
-    DEGITX_LOG_DEBUG(kLogSocket, "Creating TCP client socket (dual stack) for {}:{}", host, port);
-
-    // Try IPv6 first
-    socket_t client_socket = create_tcp_client_v6(host, port, timeout_ms);
-    if (client_socket != RATS_INVALID_SOCKET) {
-        DEGITX_LOG_DEBUG(kLogSocket, "Successfully connected using IPv6");
-        return client_socket;
+    // IPv6 first, IPv4 if the host has no such address or does not answer there.
+    for (const IpFamily family : {IpFamily::v6, IpFamily::v4}) {
+        const auto ip = resolve_host(host, {family});
+        if (!ip) continue;
+        const socket_t client = connect_tcp({*ip, static_cast<uint16_t>(port)}, timeout_ms);
+        if (client != RATS_INVALID_SOCKET) return client;
     }
-
-    // Fall back to IPv4
-    DEGITX_LOG_DEBUG(kLogSocket, "IPv6 connection failed, trying IPv4");
-    client_socket = create_tcp_client_v4(host, port, timeout_ms);
-    if (client_socket != RATS_INVALID_SOCKET) {
-        DEGITX_LOG_DEBUG(kLogSocket, "Successfully connected using IPv4");
-        return client_socket;
-    }
-
-    DEGITX_LOG_DEBUG(kLogSocket, "Failed to connect using both IPv6 and IPv4");
+    DEGITX_LOG_DEBUG(kLogSocket, "Failed to connect to {}:{}", host, port);
     return RATS_INVALID_SOCKET;
 }
 
@@ -1075,15 +992,13 @@ static std::optional<IpAddress> udp_destination(const std::string& host, Address
     const auto literal = IpAddress::parse(host);
     if (literal && (literal->is_v6() || af != AddressFamily::IPv6)) return *literal;
 
-    const auto resolved = IpAddress::parse(af == AddressFamily::IPv6
-                                               ? network_utils::resolve_hostname_v6(host)
-                                               : network_utils::resolve_hostname(host));
+    const auto resolved = resolve_host(host, {af == AddressFamily::IPv6 ? IpFamily::v6 : IpFamily::v4});
     if (resolved) return *resolved;
     if (af == AddressFamily::IPv6) {
         // Ordinary: most names have no IPv6 address.
-        DEGITX_LOG_DEBUG(kLogSocket, "Failed to resolve hostname to IPv6: {}", host);
+        DEGITX_LOG_DEBUG(kLogSocket, "{}", resolved.error().message());
     } else {
-        DEGITX_LOG_ERROR(kLogSocket, "Failed to resolve hostname: {}", host);
+        DEGITX_LOG_ERROR(kLogSocket, "{}", resolved.error().message());
     }
     return std::nullopt;
 }

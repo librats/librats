@@ -6,12 +6,16 @@
 #include "librats/crypto/digest.h"
 #include "librats/node/node.h"
 #include "librats/subsystems/file_transfer.h"
-#include "librats/util/fs.h"
+#include "test_files.h"
+
+#include <degitx/sys/paths.hpp>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -44,14 +48,7 @@ std::vector<uint8_t> make_pattern(size_t n) {
     return v;
 }
 
-std::vector<uint8_t> read_all(const std::string& path) {
-    size_t n = 0;
-    void* p = read_file_binary(path.c_str(), &n);
-    if (!p) return {};
-    std::vector<uint8_t> v(static_cast<uint8_t*>(p), static_cast<uint8_t*>(p) + n);
-    free_file_buffer(p);
-    return v;
-}
+std::vector<uint8_t> read_all(const std::string& path) { return test::read_file(path); }
 
 // Big-endian writers, for hand-building a raw FileChunk payload that no honest
 // sender would ever emit.
@@ -61,6 +58,11 @@ void put_u16(std::vector<uint8_t>& b, uint16_t v) {
 }
 void put_u32(std::vector<uint8_t>& b, uint32_t v) { for (int i = 3; i >= 0; --i) b.push_back((v >> (i * 8)) & 0xFF); }
 void put_u64(std::vector<uint8_t>& b, uint64_t v) { for (int i = 7; i >= 0; --i) b.push_back((v >> (i * 8)) & 0xFF); }
+
+void put_name(std::vector<uint8_t>& b, const std::string& name) {
+    put_u16(b, static_cast<uint16_t>(name.size()));
+    b.insert(b.end(), name.begin(), name.end());
+}
 
 // Two connected nodes, each with a FileTransfer subsystem. `send` lives on the
 // dialing client, `recv` on the listening server. Nodes stop on destruction.
@@ -118,7 +120,7 @@ TEST(FilexferTest, SendMissingPathIsNotFound) {
 TEST(FilexferTest, SenderCancelBeforeAccept) {
     const std::string src = "ft_precancel_src.bin";
     const auto content = make_pattern(512 * 1024);
-    ASSERT_TRUE(create_file_binary(src.c_str(), content.data(), content.size()));
+    ASSERT_OK(test::write_file(src, content));
 
     Pair p = make_pair();
     std::atomic<bool> offered{false}, sdone{false}, sok{true};
@@ -137,14 +139,14 @@ TEST(FilexferTest, SenderCancelBeforeAccept) {
     ASSERT_TRUE(wait_for([&] { return sdone.load(); }));
     EXPECT_FALSE(sok.load());
 
-    delete_file(src.c_str());
+    test::remove(src);
 }
 
 // A zero-byte file round-trips: no chunks, just the per-file SHA marker.
 TEST(FilexferTest, SendsEmptyFile) {
     const std::string src = "ft_empty_src.bin", dst = "ft_empty_dst.bin";
-    ASSERT_TRUE(create_file_binary(src.c_str(), "", 0));
-    delete_file(dst.c_str());
+    ASSERT_OK(test::write_file(src, {}));
+    test::remove(dst);
 
     Pair p = make_pair();
     std::atomic<bool> rdone{false}, rok{false}, sdone{false}, sok{false};
@@ -157,25 +159,25 @@ TEST(FilexferTest, SendsEmptyFile) {
     ASSERT_TRUE(wait_for([&] { return rdone.load() && sdone.load(); }));
     EXPECT_TRUE(rok.load());
     EXPECT_TRUE(sok.load());
-    EXPECT_TRUE(file_exists(dst.c_str()));
+    EXPECT_TRUE(test::exists(dst));
     EXPECT_EQ(read_all(dst).size(), 0u);
 
-    delete_file(src.c_str());
-    delete_file(dst.c_str());
+    test::remove(src);
+    test::remove(dst);
 }
 
 // A whole directory tree (with a subdirectory) is streamed and recreated under
 // the chosen destination, every file intact.
 TEST(FilexferTest, SendsDirectoryTree) {
-    delete_directory("ft_srcdir");
-    delete_directory("ft_dstdir");
-    ASSERT_TRUE(create_directories("ft_srcdir/sub"));
+    test::remove("ft_srcdir");
+    test::remove("ft_dstdir");
+    ASSERT_OK(degitx::sys::create_directories("ft_srcdir/sub"));
     const auto a = make_pattern(100 * 1024 + 7);
     const auto b = make_pattern(64 * 1024);            // exactly one chunk
     const auto c = make_pattern(5);
-    ASSERT_TRUE(create_file_binary("ft_srcdir/a.bin", a.data(), a.size()));
-    ASSERT_TRUE(create_file_binary("ft_srcdir/sub/b.bin", b.data(), b.size()));
-    ASSERT_TRUE(create_file_binary("ft_srcdir/sub/c.bin", c.data(), c.size()));
+    ASSERT_OK(test::write_file("ft_srcdir/a.bin", a));
+    ASSERT_OK(test::write_file("ft_srcdir/sub/b.bin", b));
+    ASSERT_OK(test::write_file("ft_srcdir/sub/c.bin", c));
 
     Pair p = make_pair();
     std::atomic<bool> rdone{false}, rok{false};
@@ -194,8 +196,8 @@ TEST(FilexferTest, SendsDirectoryTree) {
     EXPECT_EQ(read_all("ft_dstdir/sub/b.bin"), b);
     EXPECT_EQ(read_all("ft_dstdir/sub/c.bin"), c);
 
-    delete_directory("ft_srcdir");
-    delete_directory("ft_dstdir");
+    test::remove("ft_srcdir");
+    test::remove("ft_dstdir");
 }
 
 // Cancelling mid-transfer (from the receiver, on first progress) fails both
@@ -203,8 +205,8 @@ TEST(FilexferTest, SendsDirectoryTree) {
 TEST(FilexferTest, ReceiverCancelMidTransfer) {
     const std::string src = "ft_cancel_src.bin", dst = "ft_cancel_dst.bin";
     const auto content = make_pattern(4 * 1024 * 1024);
-    ASSERT_TRUE(create_file_binary(src.c_str(), content.data(), content.size()));
-    delete_file(dst.c_str());
+    ASSERT_OK(test::write_file(src, content));
+    test::remove(dst);
 
     Pair p = make_pair();
     std::atomic<bool> rdone{false}, rok{true}, sdone{false}, sok{true}, cancelled{false};
@@ -225,16 +227,16 @@ TEST(FilexferTest, ReceiverCancelMidTransfer) {
     EXPECT_FALSE(sok.load());
     EXPECT_NE(read_all(dst), content);  // destination never completed
 
-    delete_file(src.c_str());
-    delete_file(dst.c_str());
+    test::remove(src);
+    test::remove(dst);
 }
 
 // Pausing an in-flight transfer halts streaming; resuming finishes it intact.
 TEST(FilexferTest, PauseAndResume) {
     const std::string src = "ft_pause_src.bin", dst = "ft_pause_dst.bin";
     const auto content = make_pattern(4 * 1024 * 1024);
-    ASSERT_TRUE(create_file_binary(src.c_str(), content.data(), content.size()));
-    delete_file(dst.c_str());
+    ASSERT_OK(test::write_file(src, content));
+    test::remove(dst);
 
     Pair p = make_pair();
     const PeerId server_id = p.server->local_id();
@@ -266,8 +268,8 @@ TEST(FilexferTest, PauseAndResume) {
     EXPECT_TRUE(sok.load());
     EXPECT_EQ(read_all(dst), content);
 
-    delete_file(src.c_str());
-    delete_file(dst.c_str());
+    test::remove(src);
+    test::remove(dst);
 }
 
 // Progress snapshots carry timing/throughput: elapsed only advances, percent()
@@ -278,8 +280,8 @@ TEST(FilexferTest, PauseAndResume) {
 TEST(FilexferTest, ProgressReportsRateAndEta) {
     const std::string src = "ft_rate_src.bin", dst = "ft_rate_dst.bin";
     const auto content = make_pattern(4 * 1024 * 1024);
-    ASSERT_TRUE(create_file_binary(src.c_str(), content.data(), content.size()));
-    delete_file(dst.c_str());
+    ASSERT_OK(test::write_file(src, content));
+    test::remove(dst);
 
     Pair p = make_pair();
     const PeerId server_id = p.server->local_id();
@@ -334,8 +336,8 @@ TEST(FilexferTest, ProgressReportsRateAndEta) {
     EXPECT_GT(max_rate, 0.0)        << "recent rate never sampled";
     EXPECT_TRUE(saw_eta)            << "ETA never populated";
 
-    delete_file(src.c_str());
-    delete_file(dst.c_str());
+    test::remove(src);
+    test::remove(dst);
 }
 
 // Several transfers between the same pair run concurrently and all succeed.
@@ -345,7 +347,7 @@ TEST(FilexferTest, ConcurrentTransfers) {
     std::vector<std::vector<uint8_t>> contents;
     for (auto& s : specs) {
         contents.push_back(make_pattern(s.second));
-        ASSERT_TRUE(create_file_binary(s.first.c_str(), contents.back().data(), contents.back().size()));
+        ASSERT_OK(test::write_file(s.first, contents.back()));
     }
 
     Pair p = make_pair();
@@ -364,7 +366,7 @@ TEST(FilexferTest, ConcurrentTransfers) {
     for (size_t i = 0; i < specs.size(); ++i)
         EXPECT_EQ(read_all("ftd_" + specs[i].first), contents[i]);
 
-    for (auto& s : specs) { delete_file(s.first.c_str()); delete_file(("ftd_" + s.first).c_str()); }
+    for (auto& s : specs) { test::remove(s.first); test::remove("ftd_" + s.first); }
 }
 
 // Push a multi-MB file end to end (exercising the sliding window + progress
@@ -373,8 +375,8 @@ TEST(FilexferTest, SendsFileWithIntegrity) {
     const std::string src = "ft_src.bin";
     const std::string dst = "ft_dst.bin";
     const auto content = make_pattern(2 * 1024 * 1024 + 123);  // ~2MB, not chunk-aligned
-    ASSERT_TRUE(create_file_binary(src.c_str(), content.data(), content.size()));
-    delete_file(dst.c_str());
+    ASSERT_OK(test::write_file(src, content));
+    test::remove(dst);
 
     Node server(listening_config());
     Node client(dialing_config());
@@ -409,15 +411,15 @@ TEST(FilexferTest, SendsFileWithIntegrity) {
 
     client.stop();
     server.stop();
-    delete_file(src.c_str());
-    delete_file(dst.c_str());
+    test::remove(src);
+    test::remove(dst);
 }
 
 // A rejected offer completes (unsuccessfully) on the sender without writing.
 TEST(FilexferTest, RejectedOfferFailsCleanly) {
     const std::string src = "ft_reject_src.bin";
     const auto content = make_pattern(4096);
-    ASSERT_TRUE(create_file_binary(src.c_str(), content.data(), content.size()));
+    ASSERT_OK(test::write_file(src, content));
 
     Node server(listening_config());
     Node client(dialing_config());
@@ -444,7 +446,7 @@ TEST(FilexferTest, RejectedOfferFailsCleanly) {
 
     client.stop();
     server.stop();
-    delete_file(src.c_str());
+    test::remove(src);
 }
 
 // A manifest file count is the peer's word. Reserving on it directly let a
@@ -454,8 +456,8 @@ TEST(FilexferTest, RejectedOfferFailsCleanly) {
 TEST(FilexferTest, HostileManifestCountIsRejected) {
     const std::string src = "ft_hostile_src.bin", dst = "ft_hostile_dst.bin";
     const auto content = make_pattern(128 * 1024);
-    ASSERT_TRUE(create_file_binary(src.c_str(), content.data(), content.size()));
-    delete_file(dst.c_str());
+    ASSERT_OK(test::write_file(src, content));
+    test::remove(dst);
 
     Pair p = make_pair();
     std::atomic<int> offers{0};
@@ -485,8 +487,8 @@ TEST(FilexferTest, HostileManifestCountIsRejected) {
     EXPECT_EQ(read_all(dst), content);
     EXPECT_EQ(offers.load(), 1) << "hostile offer must not reach the offer handler";
 
-    delete_file(src.c_str());
-    delete_file(dst.c_str());
+    test::remove(src);
+    test::remove(dst);
 }
 
 // Transfer ids are per-sender — every node numbers its first offer 1 — so a temp
@@ -500,10 +502,10 @@ TEST(FilexferTest, TempFilesDoNotCollideAcrossSenders) {
     const auto content_a = make_pattern(2 * 1024 * 1024);
     auto content_b = make_pattern(2 * 1024 * 1024 + 17);
     for (auto& b : content_b) b = static_cast<uint8_t>(~b);  // distinct from content_a
-    ASSERT_TRUE(create_file_binary(src_a.c_str(), content_a.data(), content_a.size()));
-    ASSERT_TRUE(create_file_binary(src_b.c_str(), content_b.data(), content_b.size()));
-    delete_file(dst_a.c_str());
-    delete_file(dst_b.c_str());
+    ASSERT_OK(test::write_file(src_a, content_a));
+    ASSERT_OK(test::write_file(src_b, content_b));
+    test::remove(dst_a);
+    test::remove(dst_b);
 
     // One receiver, two independent senders.
     auto server = std::make_unique<Node>(listening_config());
@@ -550,10 +552,10 @@ TEST(FilexferTest, TempFilesDoNotCollideAcrossSenders) {
     EXPECT_EQ(read_all(dst_a), content_a);
     EXPECT_EQ(read_all(dst_b), content_b);
 
-    delete_file(src_a.c_str());
-    delete_file(src_b.c_str());
-    delete_file(dst_a.c_str());
-    delete_file(dst_b.c_str());
+    test::remove(src_a);
+    test::remove(src_b);
+    test::remove(dst_a);
+    test::remove(dst_b);
 }
 
 // #2 — Integrity is now enforced solely by the whole-file SHA-256, verified on the
@@ -563,7 +565,7 @@ TEST(FilexferTest, TempFilesDoNotCollideAcrossSenders) {
 // produce this), the same technique as the hostile-manifest test.
 TEST(FilexferTest, ShaMismatchRejectsAndReclaimsTemp) {
     const std::string dst = "ft_shamis_dst.bin";
-    delete_file(dst.c_str());
+    test::remove(dst);
 
     Pair p = make_pair();
     std::atomic<bool> offered{false}, rdone{false}, rok{true};
@@ -607,16 +609,16 @@ TEST(FilexferTest, ShaMismatchRejectsAndReclaimsTemp) {
 
     ASSERT_TRUE(wait_for([&] { return rdone.load(); }));
     EXPECT_FALSE(rok.load()) << "a bad SHA-256 must fail the transfer";
-    EXPECT_FALSE(file_exists(dst.c_str())) << "corrupt data must never be placed at the destination";
+    EXPECT_FALSE(test::exists(dst)) << "corrupt data must never be placed at the destination";
 
     // The temp file is reclaimed by ~Incoming once the writer releases it.
-    const std::string temp = combine_paths(".",
+    const std::string temp = degitx::sys::join_path(".",
         p.client->local_id().to_hex() + "." + std::to_string(id) + ".0.part");
-    EXPECT_TRUE(wait_for([&] { return !file_exists(temp.c_str()); }))
+    EXPECT_TRUE(wait_for([&] { return !test::exists(temp); }))
         << "partial temp file must be reclaimed on failure";
 
-    delete_file(dst.c_str());
-    delete_file(temp.c_str());
+    test::remove(dst);
+    test::remove(temp);
 }
 
 // #3 — A directory whose manifest interleaves an empty file between two non-empty
@@ -624,14 +626,14 @@ TEST(FilexferTest, ShaMismatchRejectsAndReclaimsTemp) {
 // reset between files, and the zero-byte FILE_END path landing while a handle
 // from the previous file may still be around.
 TEST(FilexferTest, SendsDirectoryWithEmptyFileBetween) {
-    delete_directory("ft_mixsrc");
-    delete_directory("ft_mixdst");
-    ASSERT_TRUE(create_directories("ft_mixsrc"));
+    test::remove("ft_mixsrc");
+    test::remove("ft_mixdst");
+    ASSERT_OK(degitx::sys::create_directories("ft_mixsrc"));
     const auto a = make_pattern(70 * 1024 + 3);   // spans multiple chunks
     const auto z = make_pattern(9);
-    ASSERT_TRUE(create_file_binary("ft_mixsrc/a.bin", a.data(), a.size()));
-    ASSERT_TRUE(create_file_binary("ft_mixsrc/m_empty.bin", "", 0));  // sorts between a and z
-    ASSERT_TRUE(create_file_binary("ft_mixsrc/z.bin", z.data(), z.size()));
+    ASSERT_OK(test::write_file("ft_mixsrc/a.bin", a));
+    ASSERT_OK(test::write_file("ft_mixsrc/m_empty.bin", {}));  // sorts between a and z
+    ASSERT_OK(test::write_file("ft_mixsrc/z.bin", z));
 
     Pair p = make_pair();
     std::atomic<bool> rdone{false}, rok{false};
@@ -647,12 +649,12 @@ TEST(FilexferTest, SendsDirectoryWithEmptyFileBetween) {
     ASSERT_TRUE(wait_for([&] { return rdone.load(); }));
     EXPECT_TRUE(rok.load());
     EXPECT_EQ(read_all("ft_mixdst/a.bin"), a);
-    EXPECT_TRUE(file_exists("ft_mixdst/m_empty.bin"));
+    EXPECT_TRUE(test::exists("ft_mixdst/m_empty.bin"));
     EXPECT_EQ(read_all("ft_mixdst/m_empty.bin").size(), 0u);
     EXPECT_EQ(read_all("ft_mixdst/z.bin"), z);
 
-    delete_directory("ft_mixsrc");
-    delete_directory("ft_mixdst");
+    test::remove("ft_mixsrc");
+    test::remove("ft_mixdst");
 }
 
 // #4 — Cancelling mid-transfer must reclaim the in-progress temp (.part) file.
@@ -662,8 +664,8 @@ TEST(FilexferTest, SendsDirectoryWithEmptyFileBetween) {
 TEST(FilexferTest, CancelReclaimsTempFile) {
     const std::string src = "ft_reclaim_src.bin", dst = "ft_reclaim_dst.bin";
     const auto content = make_pattern(8 * 1024 * 1024);  // large enough to still be in flight
-    ASSERT_TRUE(create_file_binary(src.c_str(), content.data(), content.size()));
-    delete_file(dst.c_str());
+    ASSERT_OK(test::write_file(src, content));
+    test::remove(dst);
 
     Pair p = make_pair();
     std::atomic<bool> rdone{false}, cancelled{false};
@@ -682,15 +684,15 @@ TEST(FilexferTest, CancelReclaimsTempFile) {
     ASSERT_TRUE(wait_for([&] { return rdone.load(); }));
     ASSERT_TRUE(cancelled.load());
 
-    const std::string temp = combine_paths(".",
+    const std::string temp = degitx::sys::join_path(".",
         p.client->local_id().to_hex() + "." + std::to_string(tid.load()) + ".0.part");
-    EXPECT_TRUE(wait_for([&] { return !file_exists(temp.c_str()); }))
+    EXPECT_TRUE(wait_for([&] { return !test::exists(temp); }))
         << "cancelled transfer must not leave a .part temp behind";
     EXPECT_NE(read_all(dst), content);  // never completed
 
-    delete_file(src.c_str());
-    delete_file(dst.c_str());
-    delete_file(temp.c_str());
+    test::remove(src);
+    test::remove(dst);
+    test::remove(temp);
 }
 
 // A transfer is named by (peer, id), not by id alone. Outgoing ids come from one
@@ -701,8 +703,8 @@ TEST(FilexferTest, CancelReclaimsTempFile) {
 TEST(FilexferTest, ControlOpcodesFromAStrangerDoNotTouchAnotherPeersTransfer) {
     const std::string src = "ft_xpeer_src.bin", dst = "ft_xpeer_dst.bin";
     const auto content = make_pattern(4 * 1024 * 1024);
-    ASSERT_TRUE(create_file_binary(src.c_str(), content.data(), content.size()));
-    delete_file(dst.c_str());
+    ASSERT_OK(test::write_file(src, content));
+    test::remove(dst);
 
     // Two listening receivers and one dialing sender connected to both. Only the
     // first receiver is ever offered anything.
@@ -761,8 +763,8 @@ TEST(FilexferTest, ControlOpcodesFromAStrangerDoNotTouchAnotherPeersTransfer) {
     EXPECT_TRUE(sok.load()) << "sender's transfer was torn down by an unrelated peer";
     EXPECT_EQ(read_all(dst), content);
 
-    delete_file(src.c_str());
-    delete_file(dst.c_str());
+    test::remove(src);
+    test::remove(dst);
 }
 
 // -- Resume -------------------------------------------------------------------
@@ -780,9 +782,9 @@ TEST(FilexferTest, ResumesFromAPartialFile) {
     const std::string src = "ft_resume_src.bin", dst = "ft_resume_dst.bin", part = "ft_resume_dst.part";
     const auto content = make_pattern(3 * 1024 * 1024);
     const size_t have = 1024 * 1024;
-    ASSERT_TRUE(create_file_binary(src.c_str(), content.data(), content.size()));
-    ASSERT_TRUE(create_file_binary(part.c_str(), content.data(), have));
-    delete_file(dst.c_str());
+    ASSERT_OK(test::write_file(src, content));
+    ASSERT_OK(test::write_file(part, {content.data(), have}));
+    test::remove(dst);
 
     Pair p = make_pair();
     std::atomic<bool> rdone{false}, rok{false}, accepted{false};
@@ -797,12 +799,12 @@ TEST(FilexferTest, ResumesFromAPartialFile) {
     EXPECT_TRUE(accepted.load());
     EXPECT_TRUE(rok.load());
     EXPECT_EQ(read_all(dst), content) << "a resumed download must still be the whole file";
-    EXPECT_FALSE(file_exists(part.c_str())) << "the partial is what becomes the destination";
+    EXPECT_FALSE(test::exists(part)) << "the partial is what becomes the destination";
     EXPECT_EQ(p.send->stats().bytes_sent, content.size() - have) << "the prefix must not cross the wire twice";
 
-    delete_file(src.c_str());
-    delete_file(dst.c_str());
-    delete_file(part.c_str());
+    test::remove(src);
+    test::remove(dst);
+    test::remove(part);
 }
 
 // The whole point, end to end: a transfer that dies half way leaves its bytes
@@ -810,9 +812,9 @@ TEST(FilexferTest, ResumesFromAPartialFile) {
 TEST(FilexferTest, PartialSurvivesAFailedTransferAndIsContinued) {
     const std::string src = "ft_cont_src.bin", dst = "ft_cont_dst.bin", part = "ft_cont_dst.part";
     const auto content = make_pattern(8 * 1024 * 1024);  // large enough to still be in flight
-    ASSERT_TRUE(create_file_binary(src.c_str(), content.data(), content.size()));
-    delete_file(dst.c_str());
-    delete_file(part.c_str());
+    ASSERT_OK(test::write_file(src, content));
+    test::remove(dst);
+    test::remove(part);
 
     {
         Pair p = make_pair();
@@ -834,12 +836,12 @@ TEST(FilexferTest, PartialSurvivesAFailedTransferAndIsContinued) {
     }
 
     // An ordinary transfer would have taken these bytes with it.
-    ASSERT_TRUE(wait_for([&] { return file_exists(part.c_str()); }))
+    ASSERT_TRUE(wait_for([&] { return test::exists(part); }))
         << "an app-owned partial must survive a failed transfer";
-    const int64_t kept = get_file_size(part.c_str());
+    const int64_t kept = static_cast<int64_t>(read_all(part).size());
     ASSERT_GT(kept, 0);
     ASSERT_LT(static_cast<size_t>(kept), content.size());
-    EXPECT_FALSE(file_exists(dst.c_str()));
+    EXPECT_FALSE(test::exists(dst));
 
     {
         Pair p = make_pair();
@@ -857,9 +859,9 @@ TEST(FilexferTest, PartialSurvivesAFailedTransferAndIsContinued) {
         EXPECT_LT(p.send->stats().bytes_sent, content.size()) << "the second attempt re-sent everything";
     }
 
-    delete_file(src.c_str());
-    delete_file(dst.c_str());
-    delete_file(part.c_str());
+    test::remove(src);
+    test::remove(dst);
+    test::remove(part);
 }
 
 // The resume request rides on the RESPONSE, where a sender from before the
@@ -871,8 +873,8 @@ TEST(FilexferTest, ResumeFallsBackWhenTheSenderStreamsFromZero) {
     const std::string dst = "ft_fallback_dst.bin", part = "ft_fallback_dst.part";
     const auto content = make_pattern(256 * 1024);
     const size_t have = 64 * 1024;
-    ASSERT_TRUE(create_file_binary(part.c_str(), content.data(), have));
-    delete_file(dst.c_str());
+    ASSERT_OK(test::write_file(part, {content.data(), have}));
+    test::remove(dst);
 
     Pair p = make_pair();
     std::atomic<bool> offered{false}, rdone{false}, rok{false};
@@ -926,8 +928,8 @@ TEST(FilexferTest, ResumeFallsBackWhenTheSenderStreamsFromZero) {
     EXPECT_TRUE(rok.load()) << "a sender that ignores the offset must still be able to deliver the file";
     EXPECT_EQ(read_all(dst), content) << "the stale prefix must not survive under the restarted stream";
 
-    delete_file(dst.c_str());
-    delete_file(part.c_str());
+    test::remove(dst);
+    test::remove(part);
 }
 
 // A directory has no single position to resume from, so accept_resume() declines
@@ -935,9 +937,9 @@ TEST(FilexferTest, ResumeFallsBackWhenTheSenderStreamsFromZero) {
 // accept() can still take.
 TEST(FilexferTest, AcceptResumeDeclinesDirectoryOffers) {
     const std::string dir = "ft_rdir_src", out = "ft_rdir_dst";
-    create_directories(dir.c_str());
+    ASSERT_OK(degitx::sys::create_directories(dir));
     const auto a = make_pattern(4096);
-    ASSERT_TRUE(create_file_binary(combine_paths(dir, "a.bin").c_str(), a.data(), a.size()));
+    ASSERT_OK(test::write_file(degitx::sys::join_path(dir, "a.bin"), a));
 
     Pair p = make_pair();
     std::atomic<bool> rdone{false}, rok{false}, declined{false};
@@ -952,11 +954,11 @@ TEST(FilexferTest, AcceptResumeDeclinesDirectoryOffers) {
     ASSERT_TRUE(wait_for([&] { return rdone.load(); }));
     EXPECT_TRUE(declined.load());
     EXPECT_TRUE(rok.load());
-    EXPECT_EQ(read_all(combine_paths(out, "a.bin")), a);
+    EXPECT_EQ(read_all(degitx::sys::join_path(out, "a.bin")), a);
 
-    delete_file(combine_paths(dir, "a.bin").c_str());
-    delete_file(combine_paths(out, "a.bin").c_str());
-    EXPECT_FALSE(file_exists("ft_rdir_dst.part"));
+    test::remove(degitx::sys::join_path(dir, "a.bin"));
+    test::remove(degitx::sys::join_path(out, "a.bin"));
+    EXPECT_FALSE(test::exists("ft_rdir_dst.part"));
 }
 
 // Nothing checks up front that a partial belongs to the file being offered --
@@ -968,9 +970,9 @@ TEST(FilexferTest, APartialThatFailsTheHashIsNotKept) {
     const auto content = make_pattern(1024 * 1024);
     auto wrong = make_pattern(256 * 1024);
     for (auto& b : wrong) b = static_cast<uint8_t>(~b);  // same length, different bytes
-    ASSERT_TRUE(create_file_binary(src.c_str(), content.data(), content.size()));
-    ASSERT_TRUE(create_file_binary(part.c_str(), wrong.data(), wrong.size()));
-    delete_file(dst.c_str());
+    ASSERT_OK(test::write_file(src, content));
+    ASSERT_OK(test::write_file(part, wrong));
+    test::remove(dst);
 
     Pair p = make_pair();
     std::atomic<bool> rdone{false}, rok{true};
@@ -983,13 +985,13 @@ TEST(FilexferTest, APartialThatFailsTheHashIsNotKept) {
     ASSERT_OK(p.send->send_file(p.server->local_id(), src));
     ASSERT_TRUE(wait_for([&] { return rdone.load(); }));
     EXPECT_FALSE(rok.load()) << "a partial of another file must fail the transfer";
-    EXPECT_FALSE(file_exists(dst.c_str()));
-    EXPECT_TRUE(wait_for([&] { return !file_exists(part.c_str()); }))
+    EXPECT_FALSE(test::exists(dst));
+    EXPECT_TRUE(wait_for([&] { return !test::exists(part); }))
         << "a partial that failed the hash must not be left to fail again";
 
-    delete_file(src.c_str());
-    delete_file(dst.c_str());
-    delete_file(part.c_str());
+    test::remove(src);
+    test::remove(dst);
+    test::remove(part);
 }
 
 // The partial is a scratch file the verified bytes are moved *out* of, so it
@@ -999,8 +1001,8 @@ TEST(FilexferTest, APartialThatFailsTheHashIsNotKept) {
 TEST(FilexferTest, AcceptResumeDeclinesThePartialAsDestination) {
     const std::string src = "ft_alias_src.bin", dst = "ft_alias_dst.bin";
     const auto content = make_pattern(256 * 1024);
-    ASSERT_TRUE(create_file_binary(src.c_str(), content.data(), content.size()));
-    delete_file(dst.c_str());
+    ASSERT_OK(test::write_file(src, content));
+    test::remove(dst);
 
     Pair p = make_pair();
     std::atomic<bool> rdone{false}, rok{false}, declined{false};
@@ -1017,8 +1019,8 @@ TEST(FilexferTest, AcceptResumeDeclinesThePartialAsDestination) {
     EXPECT_TRUE(rok.load());
     EXPECT_EQ(read_all(dst), content);
 
-    delete_file(src.c_str());
-    delete_file(dst.c_str());
+    test::remove(src);
+    test::remove(dst);
 }
 
 // A resumed send has to hash the prefix it is about to skip before it streams the
@@ -1034,9 +1036,9 @@ TEST(FilexferTest, PauseDuringThePrefixHashStillVerifies) {
                       part = "ft_pauseseed_dst.part";
     const auto content = make_pattern(28 * 1024 * 1024);
     const size_t have = 24 * 1024 * 1024;
-    ASSERT_TRUE(create_file_binary(src.c_str(), content.data(), content.size()));
-    ASSERT_TRUE(create_file_binary(part.c_str(), content.data(), have));
-    delete_file(dst.c_str());
+    ASSERT_OK(test::write_file(src, content));
+    ASSERT_OK(test::write_file(part, {content.data(), have}));
+    test::remove(dst);
 
     Pair p = make_pair();
     std::atomic<bool> rdone{false}, rok{false}, accepted{false};
@@ -1065,16 +1067,16 @@ TEST(FilexferTest, PauseDuringThePrefixHashStillVerifies) {
     EXPECT_TRUE(rok.load()) << "the resumed send must re-hash the prefix it skipped";
     EXPECT_EQ(read_all(dst), content);
 
-    delete_file(src.c_str());
-    delete_file(dst.c_str());
-    delete_file(part.c_str());
+    test::remove(src);
+    test::remove(dst);
+    test::remove(part);
 }
 
 // The wire format of file_transfer.h, byte for byte, against a peer with no FileTransfer.
 TEST(FilexferTest, TheSendersWireFormatIsTheOneDocumented) {
     using namespace librats::test;
     const std::string src = librats_test::scratch_name("ft_wire") + ".bin";
-    ASSERT_TRUE(create_file_binary(src.c_str(), "hello", 5));
+    ASSERT_OK(write_file(src, ascii("hello")));
     const Bytes name = hex("00") + Bytes{static_cast<uint8_t>(src.size())} + ascii(src);
     const Bytes sha = hex("2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824");
 
@@ -1105,13 +1107,13 @@ TEST(FilexferTest, TheSendersWireFormatIsTheOneDocumented) {
     EXPECT_EQ(raw.next(), hex("03") + next_id + hex("00000000 0000000000000002") + ascii("llo"));
     EXPECT_EQ(raw.next(), hex("04") + next_id + hex("00000000") + sha);
     node.stop();
-    delete_file(src.c_str());
+    test::remove(src);
 }
 
 TEST(FilexferTest, TheReceiversWireFormatIsTheOneDocumented) {
     using namespace librats::test;
     const std::string dst = librats_test::scratch_name("ft_wire") + ".bin";
-    delete_file(dst.c_str());
+    test::remove(dst);
     Node node(RawPeer::config());
     auto* files = node.add_subsystem(std::make_unique<FileTransfer>("."));
     files->on_offer([&](const FileTransfer::Offer& offer) {
@@ -1140,5 +1142,88 @@ TEST(FilexferTest, TheReceiversWireFormatIsTheOneDocumented) {
     EXPECT_EQ(raw.next(), hex("06") + id + hex("01")) << "COMPLETE";
     EXPECT_EQ(read_all(dst), ascii("hello"));
     node.stop();
-    delete_file(dst.c_str());
+    test::remove(dst);
+}
+
+// An application appends the offered name to its download directory, so a name that is a path
+// never reaches it.
+TEST(FilexferTest, RefusesANameThatIsAPath) {
+    Node node(listening_config());
+    auto* files = node.add_subsystem(std::make_unique<FileTransfer>("."));
+    std::atomic<int> offers{0};
+    files->on_offer([&](const FileTransfer::Offer&) { ++offers; });
+    ASSERT_OK(node.start());
+    test::RawPeer raw(MessageType::FileChunk);
+    raw.connect(node);
+
+    uint8_t id = 0;
+    for (const std::string& name : {std::string("../evil"), std::string("/etc/evil"), std::string(".."),
+                                    std::string("a/b"), std::string("a\\b"), std::string("C:evil"),
+                                    std::string("a\0b", 3)}) {
+        ++id;
+        Bytes offer = test::hex("01 00000000000000");
+        offer.push_back(id);
+        offer.push_back(0);  // a file
+        put_u64(offer, 1);   // its size
+        put_name(offer, name);
+        put_u32(offer, 1);
+        put_name(offer, "f");
+        put_u64(offer, 1);
+        raw.send(node, offer);
+        Bytes refusal = test::hex("02 00000000000000");
+        refusal.push_back(id);
+        refusal.push_back(0);
+        EXPECT_EQ(raw.next(), refusal) << name;
+    }
+    EXPECT_EQ(offers.load(), 0);
+    node.stop();
+}
+
+// Sizes were 32-bit on Windows, and a file past 2 GiB "not a file".
+TEST(FilexferTest, OffersAFilePastTwoGiB) {
+    const std::string src = librats_test::scratch_name("ft_big");
+    constexpr uint64_t kSize = (uint64_t{3} << 30) + 5;
+    {
+        auto file = degitx::sys::File::open(src, degitx::sys::OpenMode::write);
+        ASSERT_OK(file);
+        if (const Status resized = file->resize(kSize); !resized)
+            GTEST_SKIP() << "cannot create a 3 GiB file here: " << resized.error().message();
+    }
+    Pair p = make_pair();
+    std::atomic<uint64_t> offered{0};
+    p.recv->on_offer([&](const FileTransfer::Offer& o) { offered = o.size; });
+    ASSERT_TRUE(bring_up(p));
+    EXPECT_OK(p.send->send_file(p.server->local_id(), src));
+    EXPECT_TRUE(wait_for([&] { return offered.load() == kSize; })) << offered.load();
+    p.client.reset();
+    test::remove(src);
+}
+
+// Names are UTF-8 on every system: on Windows they went through the ANSI code page.
+TEST(FilexferTest, SendsNamesBeyondAscii) {
+    const std::string name = "\xD1\x84\xD0\xB8\xD0\xBB\xD1\x8C\xD0\xBC \xE6\x98\xA0.mkv";
+    const std::string src = librats_test::scratch_name("ft_names_src"), dst = librats_test::scratch_name("ft_names_dst");
+    test::remove(src);
+    test::remove(dst);
+    const auto content = make_pattern(1000);
+    std::filesystem::create_directories(test::fs_path(src));
+    std::ofstream(test::fs_path(src + "/" + name), std::ios::binary)
+        .write(reinterpret_cast<const char*>(content.data()), std::streamsize(content.size()));
+
+    Pair p = make_pair();
+    std::atomic<bool> done{false}, ok{false};
+    p.recv->on_offer([&](const FileTransfer::Offer& o) {
+        ASSERT_EQ(o.files.size(), 1u);
+        EXPECT_EQ(o.files[0].relative_path, name);
+        EXPECT_OK(p.recv->accept(o.from, o.id, dst));
+    });
+    p.recv->on_complete([&](const PeerId&, uint64_t, bool success, const std::string&) { ok = success; done = true; });
+    ASSERT_TRUE(bring_up(p));
+    ASSERT_OK(p.send->send_directory(p.server->local_id(), src + "/"));
+    ASSERT_TRUE(wait_for([&] { return done.load(); }));
+    EXPECT_TRUE(ok.load());
+    EXPECT_TRUE(std::filesystem::exists(test::fs_path(dst + "/" + name)));
+    EXPECT_EQ(read_all(dst + "/" + name), content);
+    test::remove(src);
+    test::remove(dst);
 }

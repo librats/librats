@@ -2,7 +2,6 @@
 
 #include "librats/core/socket.h"  // init_socket_library (winsock needs WSAStartup before resolving)
 #include "librats/dht/dht.h"
-#include "librats/util/network_utils.h"
 #include "test_address.h"
 
 using namespace librats;

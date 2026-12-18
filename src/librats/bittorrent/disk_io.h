@@ -24,6 +24,7 @@
 #include "librats/bittorrent/store_buffer.h"
 #include "librats/bittorrent/torrent_info.h"
 #include "librats/core/bytes.h"
+#include "librats/core/result.h"
 
 #include <array>
 #include <atomic>
@@ -116,13 +117,12 @@ private:
     void worker_loop();
     void complete(std::function<void()> handler);
 
-    bool ensure_file(std::size_t file_index);
-    bool write_range(std::uint32_t piece, std::uint32_t offset, const Bytes& data);
+    Status ensure_file(std::size_t file_index);
+    Status write_range(std::uint32_t piece, std::uint32_t offset, const Bytes& data);
     /// Read [offset, offset+length) of @p piece into @p out. With @p use_store the
-    /// store-buffer is overlaid. With @p allow_short a missing/short file yields
-    /// false (used by check_files) instead of being treated as an error.
-    bool read_range(std::uint32_t piece, std::uint32_t offset, std::uint32_t length,
-                    Bytes& out, bool use_store, bool allow_short);
+    /// store-buffer is overlaid. Errc::not_found if the file is missing or too short.
+    Status read_range(std::uint32_t piece, std::uint32_t offset, std::uint32_t length,
+                      Bytes& out, bool use_store);
 
     std::string file_path(std::size_t file_index) const;
 

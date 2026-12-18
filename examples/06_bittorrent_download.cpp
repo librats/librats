@@ -15,9 +15,9 @@
 #include <librats/node/node.h>
 #include <librats/subsystems/dht_discovery.h>
 #include <librats/subsystems/bittorrent.h>
-#include <librats/util/fs.h>
 
 #include <chrono>
+#include <filesystem>
 #include <iostream>
 #include <string>
 #include <thread>
@@ -31,7 +31,7 @@ int main(int argc, char** argv) {
     }
     const std::string magnet       = argv[1];
     const std::string download_dir = (argc >= 3) ? argv[2] : "./downloads";
-    create_directories(download_dir.c_str());
+    std::filesystem::create_directories(download_dir);
 
     NodeConfig config;
     config.listen_port  = 0;      // ephemeral — we only dial out here

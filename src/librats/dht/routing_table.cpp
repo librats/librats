@@ -488,11 +488,11 @@ void RoutingTable::prune_empty_back() {
 // -- IP-diversity admission ---------------------------------------------------
 
 void RoutingTable::ip_track(const IpAddress& ip) {
-    if (is_public_address(ip)) ++ip_count_[ip];
+    if (ip.is_public()) ++ip_count_[ip];
 }
 
 void RoutingTable::ip_untrack(const IpAddress& ip) {
-    if (!is_public_address(ip)) return;
+    if (!ip.is_public()) return;
     auto it = ip_count_.find(ip);
     if (it == ip_count_.end()) return;         // defensive: never underflow past zero
     if (--it->second <= 0) ip_count_.erase(it);
@@ -517,7 +517,7 @@ std::optional<RoutingTable::Located> RoutingTable::find_by_endpoint(const Addres
 
 bool RoutingTable::passes_ip_diversity(Bucket& b, const NodeEntry& e) {
     const IpAddress& ip = e.endpoint.ip;
-    if (!is_public_address(ip)) return true;   // private/loopback/CGNAT: unconstrained
+    if (!ip.is_public()) return true;   // private/loopback/CGNAT: unconstrained
 
     // Rule 1 — one contact per IP across the whole table. The same-id sighting was
     // already handled in add_node, so a hit here means this IP is held under a
@@ -552,9 +552,9 @@ bool RoutingTable::ip_index_consistent() const {
     std::unordered_map<IpAddress, int> expected;
     for (const auto& b : buckets_) {
         for (const auto& n : b.live)
-            if (is_public_address(n.endpoint.ip)) ++expected[n.endpoint.ip];
+            if (n.endpoint.ip.is_public()) ++expected[n.endpoint.ip];
         for (const auto& n : b.replacements)
-            if (is_public_address(n.endpoint.ip)) ++expected[n.endpoint.ip];
+            if (n.endpoint.ip.is_public()) ++expected[n.endpoint.ip];
     }
     return expected == ip_count_;
 }

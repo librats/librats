@@ -4,11 +4,13 @@
  */
 
 #include "librats/nat/natpmp.h"
-#include "librats/util/network_utils.h"
+#include "librats/core/address.h"
 #include "librats/core/log.h"
 
 #include <degitx/core/byte_io.hpp>
+#include <degitx/net/interfaces.hpp>
 
+#include <algorithm>
 #include <optional>
 #include <span>
 
@@ -171,12 +173,52 @@ void NatPmpClient::notify(const Mapping& m, bool success, const std::string& err
     callback_(r);
 }
 
-bool NatPmpClient::ensure_gateway() {
-    std::vector<std::string> candidates;
-    if (!forced_gateway_.empty()) {
-        candidates.push_back(forced_gateway_);
+std::optional<IpAddress> likely_gateway(const degitx::net::InterfaceAddress& address) {
+    const IpAddress ip = address.ip;
+    // A prefix of 31 or 32 bits is a point-to-point link; 0 is an unknown one.
+    if (!ip.is_v4() || ip.is_loopback() || ip.is_link_local() || address.prefix_length == 0 ||
+        address.prefix_length > 30)
+        return std::nullopt;
+    const uint32_t network = ip.v4_value() & (~uint32_t{0} << (32 - address.prefix_length));
+    const IpAddress first = IpAddress::v4(network + 1);
+    if (first == ip) return std::nullopt;  // that is this host
+    return first;
+}
+
+// The routers of the default routes, then a guess for each interface: the routing table
+// cannot be read everywhere (iOS), and behind a VPN its default route is not the way to
+// the router that does the port mapping.
+static std::vector<IpAddress> gateway_candidates() {
+    std::vector<IpAddress> candidates;
+    const auto add = [&candidates](const IpAddress& ip) {
+        if (ip.is_v4() && std::find(candidates.begin(), candidates.end(), ip) == candidates.end())
+            candidates.push_back(ip);
+    };
+    if (const auto gateways = degitx::net::default_gateways()) {
+        for (const IpAddress& ip : *gateways) add(ip);
     } else {
-        candidates = network_utils::get_default_gateways();
+        DEGITX_LOG_DEBUG(kLogNatpmp, "{}", gateways.error().message());
+    }
+    if (const auto interfaces = degitx::net::network_interfaces()) {
+        for (const auto& nic : *interfaces) {
+            if (!nic.up) continue;
+            for (const auto& address : nic.addresses)
+                if (const auto ip = likely_gateway(address)) add(*ip);
+        }
+    }
+    return candidates;
+}
+
+bool NatPmpClient::ensure_gateway() {
+    std::vector<IpAddress> candidates;
+    if (forced_gateway_.empty()) {
+        candidates = gateway_candidates();
+    } else if (const auto forced = IpAddress::parse(forced_gateway_)) {
+        candidates.push_back(*forced);
+    } else {
+        DEGITX_LOG_ERROR(kLogNatpmp, "The configured gateway is not an address: '{}'",
+                         forced_gateway_);
+        return false;
     }
 
     if (candidates.empty()) {
@@ -191,16 +233,15 @@ bool NatPmpClient::ensure_gateway() {
         socket_t sock = create_udp_socket(0, "", AddressFamily::IPv4);
         if (!is_valid_socket(sock)) continue;
 
-        const auto gw_ip = IpAddress::parse(gw);  // gateway is a numeric literal; parse once, compare by bytes
         std::vector<uint8_t> req = { NATPMP_VERSION, OP_EXTERNAL_IP };
         bool answered = false;
         for (int timeout : kRetryTimeouts) {
             if (stop_requested_.load()) { close_socket(sock); return false; }
-            if (send_udp_data(sock, req, gw, NATPMP_PORT, AddressFamily::IPv4) < 0) break;
+            if (send_udp_data(sock, req, Address{gw, NATPMP_PORT}, AddressFamily::IPv4) < 0) break;
             Address from;
             auto resp = receive_udp_data(sock, 64, from, timeout, wakeup_.fd());
             const auto reply = parse_external_address(resp);
-            if (!reply || !gw_ip || from.ip != *gw_ip) continue;
+            if (!reply || from.ip != gw) continue;
             if (reply->result == 0) {
                 std::lock_guard<std::mutex> lock(mutex_);
                 external_ip_ = reply->ip.to_string();
@@ -213,7 +254,7 @@ bool NatPmpClient::ensure_gateway() {
         if (answered) {
             std::lock_guard<std::mutex> lock(mutex_);
             gateway_ = gw;
-            DEGITX_LOG_INFO(kLogNatpmp, "NAT-PMP gateway responding at {}{}", gw,
+            DEGITX_LOG_INFO(kLogNatpmp, "NAT-PMP gateway responding at {}{}", gw.to_string(),
                             (external_ip_.empty() ? "" : " (external IP " + external_ip_ + ")"));
             return true;
         }
@@ -225,27 +266,27 @@ bool NatPmpClient::ensure_gateway() {
         gateway_ = candidates.front();
     }
     DEGITX_LOG_DEBUG(kLogNatpmp, "No NAT-PMP external-IP reply; will still try MAP against {}",
-                     candidates.front());
+                     candidates.front().to_string());
     return true;
 }
 
 bool NatPmpClient::request_external_ip(socket_t sock) {
-    std::string gw;
+    std::optional<IpAddress> gw;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         gw = gateway_;
     }
-    if (gw.empty()) return false;
-    const auto gw_ip = IpAddress::parse(gw);  // numeric literal; parse once, compare by bytes
+    if (!gw) return false;
+    const Address to{*gw, NATPMP_PORT};
 
     std::vector<uint8_t> req = { NATPMP_VERSION, OP_EXTERNAL_IP };
     for (int timeout : kRetryTimeouts) {
         if (stop_requested_.load()) return false;
-        if (send_udp_data(sock, req, gw, NATPMP_PORT, AddressFamily::IPv4) < 0) return false;
+        if (send_udp_data(sock, req, to, AddressFamily::IPv4) < 0) return false;
         Address from;
         auto resp = receive_udp_data(sock, 64, from, timeout, wakeup_.fd());
         const auto reply = parse_external_address(resp);
-        if (!reply || reply->result != 0 || !gw_ip || from.ip != *gw_ip) continue;
+        if (!reply || reply->result != 0 || from.ip != *gw) continue;
         std::lock_guard<std::mutex> lock(mutex_);
         external_ip_ = reply->ip.to_string();
         return true;
@@ -254,13 +295,13 @@ bool NatPmpClient::request_external_ip(socket_t sock) {
 }
 
 bool NatPmpClient::send_map_request(socket_t sock, Mapping& m, bool remove) {
-    std::string gw;
+    std::optional<IpAddress> gw;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         gw = gateway_;
     }
-    if (gw.empty()) return false;
-    const auto gw_ip = IpAddress::parse(gw);  // numeric literal; parse once, compare by bytes
+    if (!gw) return false;
+    const Address to{*gw, NATPMP_PORT};
 
     const uint32_t lifetime = remove ? 0 : lease_duration_;
     const uint16_t requested_external = remove ? 0 : m.external_port;
@@ -284,7 +325,7 @@ bool NatPmpClient::send_map_request(socket_t sock, Mapping& m, bool remove) {
         // backstop if both packets are lost.
         bool sent = false;
         for (int i = 0; i < 2; ++i) {
-            if (send_udp_data(sock, req, gw, NATPMP_PORT, AddressFamily::IPv4) >= 0) sent = true;
+            if (send_udp_data(sock, req, to, AddressFamily::IPv4) >= 0) sent = true;
         }
         if (sent) {
             DEGITX_LOG_INFO(kLogNatpmp, "NAT-PMP delete request sent (best-effort) for {} port {}",
@@ -295,12 +336,12 @@ bool NatPmpClient::send_map_request(socket_t sock, Mapping& m, bool remove) {
 
     for (int timeout : kRetryTimeouts) {
         if (stop_requested_.load()) return false;
-        if (send_udp_data(sock, req, gw, NATPMP_PORT, AddressFamily::IPv4) < 0) return false;
+        if (send_udp_data(sock, req, to, AddressFamily::IPv4) < 0) return false;
 
         Address from;
         auto resp = receive_udp_data(sock, 64, from, timeout, wakeup_.fd());
         const auto reply = parse_map_reply(resp, map_opcode(m.protocol));
-        if (!reply || !gw_ip || from.ip != *gw_ip) continue;
+        if (!reply || from.ip != *gw) continue;
         if (reply->internal_port != m.internal_port) continue; // not our mapping
 
         if (reply->result != 0) {

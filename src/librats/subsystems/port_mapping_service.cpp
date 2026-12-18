@@ -3,7 +3,7 @@
 #include "librats/node/host_events.h"
 #include "librats/nat/upnp.h"
 #include "librats/nat/natpmp.h"
-#include "librats/util/network_utils.h"
+#include "librats/core/address.h"
 #include "librats/core/log.h"
 
 #include <vector>
@@ -140,8 +140,9 @@ void PortMappingService::handle_result(const PortMapResult& result) {
     // a second NAT (double-NAT): the mapping forwards a port on the inner router,
     // but that doesn't make us reachable from the internet. Such a mapping must
     // NOT be recorded as a usable public endpoint.
+    const auto external_ip = IpAddress::parse(result.external_ip);
     const bool ip_is_private =
-        !result.external_ip.empty() && !network_utils::is_public_ip(result.external_ip);
+        !result.external_ip.empty() && !(external_ip && external_ip->is_public());
 
     PortMapCallback user_cb;
     bool warn_double_nat = false;

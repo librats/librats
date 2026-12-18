@@ -8,7 +8,7 @@
 #include "librats/subsystems/dht_discovery.h"
 #include "librats/nat/stun.h"
 #include "librats/core/socket.h"
-#include "librats/util/fs.h"
+#include "test_files.h"
 #include "test_address.h"
 
 #include <atomic>
@@ -712,7 +712,7 @@ TEST(DhtDiscoveryTest, BringsUpBothAddressFamilies) {
 TEST(DhtDiscoveryTest, PersistsRoutingTableUnderDataDir) {
     const std::string dir  = "rats_test_dht_data";
     const std::string path = dir + "/dht_routing.json";  // port-independent name
-    delete_file(path.c_str());
+    test::remove(path);
 
     Node node(listening_config());
     auto cfg = disc_config({});  // offline, no bootstrap
@@ -727,9 +727,9 @@ TEST(DhtDiscoveryTest, PersistsRoutingTableUnderDataDir) {
     ASSERT_TRUE(wait_for([&] { return d->is_running() && d->dht_port() != 0; }, 5s));
     node.stop();  // DhtDiscovery::stop() → DhtClient::stop() saves the routing table
 
-    EXPECT_FALSE(read_file_text_cpp(path).empty())
+    EXPECT_FALSE(degitx::sys::read_file(path).value_or("").empty())
         << "routing table was not written under data_dir: " << path;
-    delete_file(path.c_str());
+    test::remove(path);
 }
 
 // A host with only IPv4 can disable the v6 family and still run the IPv4 DHT.

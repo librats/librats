@@ -5,6 +5,11 @@
 #include "bt_test_torrent.h"
 #include "librats/crypto/digest.h"
 
+#include "test_files.h"
+#include "test_status.h"
+
+#include <degitx/sys/file.hpp>
+
 #include <atomic>
 #include <filesystem>
 #include <fstream>
@@ -211,4 +216,54 @@ TEST_F(BtDiskIo, ProgressReportsEveryPiece) {
                            [&](Bitfield have) { pr.set_value(std::move(have)); });
     pr.get_future().get();
     EXPECT_EQ(last.load(), info.num_pieces());
+}
+
+// Sizes were 32-bit on Windows: a file past 2 GiB looked missing there, so the first block
+// written after a restart created it anew and lost all that had been downloaded.
+TEST_F(BtDiskIo, KeepsWhatIsThereOfAFilePastTwoGiB) {
+    constexpr std::uint32_t kPiece = 1u << 20;
+    constexpr std::int64_t  kSize  = (std::int64_t{3} << 30) + 5;
+    constexpr std::size_t   kPieces = std::size_t((kSize + kPiece - 1) / kPiece);
+    const Bytes first = make_data(kPiece);
+    std::string pieces = piece_hashes_for(first, kPiece);
+    pieces.resize(kPieces * 20);  // the hashes of the others do not matter
+    const TorrentInfo info = *TorrentInfo::from_info_dict(
+        librats::test::single_file_info("film.mkv", kSize, kPiece, pieces), InfoHash{});
+
+    const std::string path = dir_ + "/film.mkv";
+    {
+        auto file = degitx::sys::File::open(path, degitx::sys::OpenMode::write);
+        ASSERT_OK(file);
+        if (const librats::Status resized = file->resize(std::uint64_t(kSize)); !resized)
+            GTEST_SKIP() << "cannot create a 3 GiB file here: " << resized.error().message();
+        ASSERT_OK(file->write_at(0, std::as_bytes(std::span(first))));
+    }
+
+    ThreadedDiskIo disk(info, dir_, /*poster=*/{}, {/*num_threads=*/1});
+    std::promise<bool> written;
+    disk.async_write(1, 0, make_data(kBlockSize), [&](bool ok) { written.set_value(ok); });
+    ASSERT_TRUE(written.get_future().get());
+
+    std::promise<std::array<std::uint8_t, 20>> hashed;
+    disk.async_hash(0, [&](bool, std::array<std::uint8_t, 20> h) { hashed.set_value(h); });
+    EXPECT_EQ(hashed.get_future().get(), info.piece_hash(0));
+    EXPECT_EQ(degitx::sys::file_info(path)->size, std::uint64_t(kSize));
+}
+
+// What is already there longer than the torrent says is left alone, what is shorter is extended.
+TEST_F(BtDiskIo, ExtendsAShortFileAndKeepsItsStart) {
+    const Bytes data = make_data(40000);
+    const TorrentInfo info = single_file_info("payload.bin", data, 16384);
+    const std::string path = dir_ + "/payload.bin";
+    ASSERT_OK(librats::test::write_file(path, {data.data(), 16384}));
+
+    ThreadedDiskIo disk(info, dir_, /*poster=*/{}, {/*num_threads=*/1});
+    std::promise<bool> written;
+    disk.async_write(2, 0, Bytes(data.begin() + 32768, data.end()), [&](bool ok) { written.set_value(ok); });
+    ASSERT_TRUE(written.get_future().get());
+
+    Bytes expected(data.begin(), data.begin() + 16384);
+    expected.resize(32768, 0);
+    expected.insert(expected.end(), data.begin() + 32768, data.end());
+    EXPECT_EQ(librats::test::read_file(path), expected);
 }

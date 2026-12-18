@@ -1,6 +1,5 @@
 #include "librats/dht/bep42.h"
 #include "librats/core/bytes.h"
-#include "librats/util/network_utils.h"
 
 #include <degitx/core/crc.hpp>
 #include <degitx/sys/random.hpp>
@@ -46,10 +45,6 @@ void bep42_prefix(const IpAddress& ip, uint8_t seed, uint8_t prefix[3]) {
 
 } // namespace
 
-bool is_public_address(const IpAddress& ip) {
-    return network_utils::is_public_ip(ip);
-}
-
 NodeId generate_node_id_from_ip(const IpAddress& ip) {
     NodeId id{};
     degitx::sys::secure_random(std::as_writable_bytes(std::span{id}));
@@ -65,7 +60,7 @@ NodeId generate_node_id_from_ip(const IpAddress& ip) {
 }
 
 bool verify_node_id_for_ip(const NodeId& id, const IpAddress& ip) {
-    if (!is_public_address(ip)) return true;             // can't verify non-public IPs
+    if (!ip.is_public()) return true;             // can't verify non-public IPs
     uint8_t prefix[3];
     bep42_prefix(ip, id[19], prefix);
     return id[0] == prefix[0]

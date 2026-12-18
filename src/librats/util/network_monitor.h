@@ -29,6 +29,7 @@
  * long; offload slow recovery work (STUN, port mapping) to another thread.
  */
 
+#include "librats/core/address.h"
 #include "librats/util/rats_export.h"
 #include <atomic>
 #include <chrono>
@@ -36,7 +37,6 @@
 #include <functional>
 #include <memory>
 #include <mutex>
-#include <string>
 #include <thread>
 #include <vector>
 
@@ -46,7 +46,7 @@ class RATS_API NetworkMonitor {
 public:
     /// Invoked (debounced) whenever the set of local interface addresses changes.
     /// @param current_addresses the new, full list of local interface addresses.
-    using ChangeCallback = std::function<void(const std::vector<std::string>& current_addresses)>;
+    using ChangeCallback = std::function<void(const std::vector<IpAddress>& current_addresses)>;
 
     NetworkMonitor();
     ~NetworkMonitor();
@@ -95,7 +95,7 @@ private:
     std::mutex mutex_;
     std::condition_variable cv_;
     std::chrono::milliseconds debounce_{2000};
-    std::vector<std::string> last_addresses_;
+    std::vector<IpAddress> last_addresses_;
 
     // Platform-specific backend state (fds, OS handles, reader thread).
     struct Impl;

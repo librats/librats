@@ -4,14 +4,15 @@
 #include "librats/subsystems/message_json.h"
 #include "librats/security/noise_security.h"
 #include "librats/security/plaintext_security.h"
-#include "librats/util/fs.h"
 #include "librats/core/log.h"
 #include "librats/util/network_monitor.h"
-#include "librats/util/network_utils.h"
+#include "librats/core/network.h"
 
 #include <degitx/core/assert.hpp>
 #include <degitx/core/version.hpp>
 #include <degitx/crypto/blake2.hpp>
+#include <degitx/sys/file.hpp>
+#include <degitx/sys/paths.hpp>
 
 #include <algorithm>
 #include <cstring>
@@ -30,6 +31,9 @@ namespace {
 // takes the place of. That link is looked at this often meanwhile.
 constexpr auto kStandbyFor   = std::chrono::seconds(5);
 constexpr auto kStandbyCheck = std::chrono::milliseconds(250);
+
+// Nothing near this size is an identity key (32 bytes).
+constexpr std::size_t kMaxKeyFileSize = 4096;
 
 // Pick the listen socket's address family from the bind address:
 //   - empty or "::"  → DualStack wildcard: one IPv6 socket that also accepts IPv4
@@ -50,31 +54,34 @@ std::unique_ptr<SecurityProvider> make_security(const NodeConfig& cfg, const Ide
     return std::make_unique<PlaintextSecurity>(id, cfg.protocol);
 }
 
-// Load a persisted identity from <data_dir>/identity.key, or generate one and
-// save it. An empty data_dir means ephemeral (fresh identity each run).
+// Load the identity kept in <data_dir>/identity.key, or generate one and keep it
+// there. An empty data_dir means ephemeral (fresh identity each run).
 Identity load_or_create_identity(const std::string& data_dir) {
     if (data_dir.empty()) return Identity::generate();
 
-    const std::string key_path = combine_paths(data_dir, "identity.key");
-
-    // None yet is a first run, not a failure to read one: no error logged.
-    size_t size = 0;
-    void* data = file_exists(key_path) ? read_file_binary(key_path.c_str(), &size) : nullptr;
-    if (data) {
-        if (size == librats::NOISE_DH_SIZE) {
-            uint8_t priv[librats::NOISE_DH_SIZE];
-            std::memcpy(priv, data, librats::NOISE_DH_SIZE);
-            free_file_buffer(data);
-            return Identity::from_private_key(priv);
-        }
-        free_file_buffer(data);  // malformed key file → regenerate
-        DEGITX_LOG_WARN(kLogNode, "Ignoring malformed identity key at {}", key_path);
+    const std::string key_path = degitx::sys::join_path(data_dir, "identity.key");
+    if (const auto key = degitx::sys::read_file(key_path, kMaxKeyFileSize)) {
+        if (key->size() == NOISE_DH_SIZE)
+            return Identity::from_private_key(ByteView(*key).data());
+        DEGITX_LOG_WARN(kLogNode, "'{}' is not an identity key; replacing it", key_path);
+    } else if (key == Errc::limit_exceeded) {
+        DEGITX_LOG_WARN(kLogNode, "'{}' is not an identity key; replacing it", key_path);
+    } else if (key != Errc::not_found) {
+        // There is a key, only not for us right now (its permissions, the disk). A new one in
+        // its place would change who this node is for good: run as somebody else this once.
+        DEGITX_LOG_ERROR(kLogNode, "Running under a temporary identity: {}",
+                         key.error().message());
+        return Identity::generate();
     }
 
     Identity identity = Identity::generate();
-    create_directories(data_dir.c_str());
-    if (!create_file_binary(key_path.c_str(), identity.static_keypair.private_key, librats::NOISE_DH_SIZE))
-        DEGITX_LOG_WARN(kLogNode, "Failed to persist identity key to {}", key_path);
+    const std::string_view key(reinterpret_cast<const char*>(identity.static_keypair.private_key),
+                               NOISE_DH_SIZE);
+    Status saved = degitx::sys::create_directories(data_dir);
+    if (saved) saved = degitx::sys::write_file_atomic(key_path, key, degitx::sys::FileAccess::owner_only);
+    if (!saved)
+        DEGITX_LOG_WARN(kLogNode, "The identity will not survive a restart: {}",
+                        saved.error().message());
     return identity;
 }
 
@@ -339,7 +346,7 @@ Status Node::start() {
 
     // Compute our advertised addresses once; the network monitor refreshes them
     // on change. Done here (not per-connection) so the send path stays syscall-free.
-    rebuild_advertised_addresses(network_utils::get_local_interface_addresses());
+    rebuild_advertised_addresses(local_addresses());
 
     // Attach subsystems (registers their message handlers, event subscriptions
     // and service providers) BEFORE any reactor thread runs, so the router and the
@@ -431,7 +438,7 @@ void Node::start_network_monitor() {
     maintenance_thread_ = std::thread([this] { maintenance_loop(); });
 
     monitor_ = std::make_unique<NetworkMonitor>();
-    monitor_->start([this](const std::vector<std::string>& addresses) {
+    monitor_->start([this](const std::vector<IpAddress>& addresses) {
         // Runs on the monitor thread; just hand off and return promptly. Coalesces:
         // a burst collapses to one emit carrying the latest address set.
         {
@@ -456,7 +463,7 @@ void Node::stop_network_monitor() {
 
 void Node::maintenance_loop() {
     for (;;) {
-        std::vector<std::string> addresses;
+        std::vector<IpAddress> addresses;
         {
             std::unique_lock<std::mutex> lock(maintenance_mutex_);
             maintenance_cv_.wait(lock, [this] { return maintenance_pending_ || maintenance_stop_; });
@@ -1231,16 +1238,15 @@ std::vector<Address> Node::advertised_addresses() const {
     return advertised_addresses_;  // hot path: just hand back the stored snapshot
 }
 
-void Node::rebuild_advertised_addresses(const std::vector<std::string>& local_ips) {
+void Node::rebuild_advertised_addresses(const std::vector<IpAddress>& local_ips) {
     // Pair each local interface IP with our listen port. A non-listening node has
     // nothing dialable to advertise. Called off the hot path: once at start() and
     // again whenever the NetworkMonitor reports the interface set changed.
     std::vector<Address> fresh;
     if (listen_port_ != 0) {
-        for (const std::string& ip : local_ips) {
-            const auto address = IpAddress::parse(ip);
-            if (!address || address->is_unspecified()) continue;
-            fresh.push_back(Address{*address, listen_port_});
+        for (const IpAddress& ip : local_ips) {
+            if (ip.is_unspecified()) continue;
+            fresh.push_back(Address{ip, listen_port_});
             if (fresh.size() >= IdentifyMessage::kMaxAddresses) break;
         }
     }

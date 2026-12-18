@@ -4,7 +4,7 @@
 #include "librats/core/log.h"
 #include "librats/core/socket.h"
 #include "librats/util/http.h"
-#include "librats/util/network_utils.h"
+#include "librats/core/network.h"
 
 #include <degitx/bencode/bencode.hpp>
 #include <degitx/core/endian.hpp>
@@ -75,13 +75,7 @@ std::vector<Address> parse_dict_peers(degitx::bencode::Node list) {
         if (!host || !port || *port <= 0 || *port > 65535) continue;
         // BEP 3 dictionary model: "ip" may be a dotted-quad, an IPv6 literal, OR a
         // DNS name, resolved here: we already run on a blocking announce worker.
-        auto ip = IpAddress::parse(*host);
-        if (!ip) {
-            const std::string name(*host);
-            std::string resolved = network_utils::resolve_hostname(name);
-            if (resolved.empty()) resolved = network_utils::resolve_hostname_v6(name);
-            ip = IpAddress::parse(resolved);
-        }
+        const auto ip = resolve_host(*host, {IpFamily::v4, IpFamily::v6});
         if (ip) peers.push_back({*ip, std::uint16_t(*port)});
     }
     return peers;

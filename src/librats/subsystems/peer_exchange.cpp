@@ -3,7 +3,6 @@
 #include "librats/subsystems/hole_punch_service.h"
 #include "librats/wire/address_codec.h"
 #include "librats/core/log.h"
-#include "librats/util/network_utils.h"
 
 #include <degitx/core/byte_io.hpp>
 
@@ -231,7 +230,7 @@ void PeerExchange::remember_dial(const Address& addr, const PeerId& id) {
 const Address* PeerExchange::pick_shareable(const std::vector<Address>& addrs) const {
     for (const Address& a : addrs) {
         if (!is_dialable(a)) continue;
-        if (config_.public_only && !network_utils::is_public_ip(a.ip)) continue;
+        if (config_.public_only && !a.ip.is_public()) continue;
         return &a;
     }
     return nullptr;

@@ -1,11 +1,12 @@
 #include "librats/bittorrent/torrent.h"
 
 #include "librats/core/log.h"
-#include "librats/util/fs.h"
+
+#include <degitx/sys/file.hpp>
+#include <degitx/sys/paths.hpp>
 
 #include <algorithm>
 #include <chrono>
-#include <cstdlib>
 #include <unordered_map>
 
 namespace librats::bittorrent {
@@ -871,12 +872,12 @@ void Torrent::load_resume_data(const ResumeData& rd) {
 
 bool Torrent::try_load_resume_data() {
     if (running_) return false;  // must be applied before start()
-    std::size_t size = 0;
-    void* raw = read_file_binary(default_resume_path().c_str(), &size);
-    if (!raw) return false;
-    Bytes data(static_cast<std::uint8_t*>(raw), static_cast<std::uint8_t*>(raw) + size);
-    std::free(raw);
-    auto rd = ResumeData::decode(data);
+    const auto data = degitx::sys::read_file(default_resume_path());
+    if (!data) {
+        if (data != Errc::not_found) DEGITX_LOG_WARN(kLogBtTorrent, "{}", data.error().message());
+        return false;
+    }
+    auto rd = ResumeData::decode(ByteView(*data).to_bytes());
     if (!rd) return false;
     load_resume_data(*rd);
     return true;
@@ -895,7 +896,7 @@ ResumeData Torrent::generate_resume_data() const {
 }
 
 std::string Torrent::default_resume_path() const {
-    return combine_paths(combine_paths(save_path_, ".resume"), info_.info_hash_hex() + ".resume");
+    return degitx::sys::join_path(save_path_, ".resume/" + info_.info_hash_hex() + ".resume");
 }
 
 bool Torrent::save_resume_data() const {
@@ -903,10 +904,14 @@ bool Torrent::save_resume_data() const {
 }
 
 bool Torrent::save_resume_data(const std::string& path) const {
-    const std::string parent = get_parent_directory(path.c_str());
-    if (!parent.empty() && !directory_exists(parent.c_str())) create_directories(parent.c_str());
     const Bytes data = generate_resume_data().encode();
-    return create_file_binary(path.c_str(), data.data(), data.size());
+    const std::string_view parent = degitx::sys::parent_path(path);
+    Status saved = parent.empty() ? Status() : degitx::sys::create_directories(parent);
+    if (saved)
+        saved = degitx::sys::write_file_atomic(
+            path, {reinterpret_cast<const char*>(data.data()), data.size()});
+    if (!saved) DEGITX_LOG_ERROR(kLogBtTorrent, "No resume data: {}", saved.error().message());
+    return saved.has_value();
 }
 
 } // namespace librats::bittorrent

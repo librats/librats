@@ -1156,9 +1156,11 @@ See [`examples/README.md`](examples/README.md) for the full list and per-example
 
 When a node is given a `data_dir`, it co-locates its persistent state there:
 
-- **`identity.key`** — the node's Noise/Curve25519 private key. Loaded on startup (or generated and saved on first run), giving a **stable `PeerId` across restarts**. An empty `data_dir` means a fresh random identity each run.
+- **`identity.key`** — the node's Noise/Curve25519 private key. Loaded on startup (or generated and saved on first run), giving a **stable `PeerId` across restarts**. An empty `data_dir` means a fresh random identity each run. New key files are readable only by their owner (Linux, macOS, Android); on Windows the directory's permissions apply.
 - **`peers.txt`** — reconnection targets, written by `ReconnectionService` when configured with a `store_path` (typically `<data_dir>/peers.txt`).
 - **DHT routing tables** — persisted by `DhtDiscovery` when its `Config::data_dir` is set, so the DHT warm-starts on the next run.
+
+Paths are UTF-8 on every platform, Windows included, here and in the rest of the API.
 
 There is no central `config.json`: configuration is supplied programmatically via `NodeConfig` and each subsystem's `Config`.
 

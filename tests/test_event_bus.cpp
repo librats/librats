@@ -89,9 +89,10 @@ TEST(NodeCoordinationTest, EventsAccessorDeliversNetworkChanged) {
     cfg.enable_network_monitor = false;  // we emit by hand; no real monitor needed
     Node node(std::move(cfg));
 
-    std::vector<std::string> got;
+    std::vector<IpAddress> got;
     node.events().on<NetworkChanged>([&](const NetworkChanged& e) { got = e.local_addresses; });
 
-    node.events().emit(NetworkChanged{{"10.0.0.5", "192.168.1.20"}});
-    EXPECT_EQ(got, (std::vector<std::string>{"10.0.0.5", "192.168.1.20"}));
+    const std::vector<IpAddress> addresses{IpAddress::v4(10, 0, 0, 5), IpAddress::v4(192, 168, 1, 20)};
+    node.events().emit(NetworkChanged{addresses});
+    EXPECT_EQ(got, addresses);
 }

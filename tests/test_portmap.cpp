@@ -12,7 +12,6 @@
 #include "librats/nat/port_mapping.h"
 #include "librats/nat/upnp.h"
 #include "librats/nat/natpmp.h"
-#include "librats/util/network_utils.h"
 #include "librats/core/socket.h"
 
 #include <algorithm>
@@ -54,13 +53,24 @@ TEST_F(PortMapTest, DefaultConfig) {
 // Gateway detection
 // ----------------------------------------------------------------------------
 
-TEST_F(PortMapTest, GatewayDetectionDoesNotCrash) {
-    // We cannot assert a specific gateway exists in CI, but the call must return
-    // and any returned entries must be syntactically valid IPv4 addresses.
-    auto gateways = network_utils::get_default_gateways();
-    for (const auto& gw : gateways) {
-        EXPECT_TRUE(network_utils::is_valid_ipv4(gw)) << "invalid gateway: " << gw;
-    }
+TEST_F(PortMapTest, LikelyGatewayIsTheFirstHostOfTheNetwork) {
+    const auto guess = [](const char* ip, uint8_t prefix) {
+        const auto gateway = likely_gateway({.ip = IpAddress::parse(ip).value(), .prefix_length = prefix});
+        return gateway ? gateway->to_string() : "none";
+    };
+    EXPECT_EQ(guess("192.168.1.57", 24), "192.168.1.1");
+    EXPECT_EQ(guess("192.168.5.57", 16), "192.168.0.1");
+    EXPECT_EQ(guess("10.20.30.200", 26), "10.20.30.193");
+    EXPECT_EQ(guess("172.20.10.4", 28), "172.20.10.1");
+    EXPECT_EQ(guess("10.0.0.2", 30), "10.0.0.1");
+
+    EXPECT_EQ(guess("192.168.1.1", 24), "none");  // this host is it
+    EXPECT_EQ(guess("10.0.0.2", 31), "none");     // point-to-point
+    EXPECT_EQ(guess("100.64.0.7", 32), "none");
+    EXPECT_EQ(guess("10.0.0.2", 0), "none");      // unknown
+    EXPECT_EQ(guess("127.0.0.1", 8), "none");
+    EXPECT_EQ(guess("169.254.3.4", 16), "none");
+    EXPECT_EQ(guess("fd00::2", 64), "none");
 }
 
 // ----------------------------------------------------------------------------

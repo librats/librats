@@ -27,7 +27,7 @@ TEST(DhtBep42, OfficialTestVectors) {
 
 // A freshly generated id must always verify for the IP it came from (v4 and v6).
 TEST(DhtBep42, GenerateVerifyRoundTrip) {
-    for (const char* ip : {"1.2.3.4", "198.51.100.7", "2606:4700:4700::1111"}) {
+    for (const char* ip : {"1.2.3.4", "8.8.4.4", "2606:4700:4700::1111"}) {
         for (int round = 0; round < 64; ++round) {  // every seed value is likely among them
             const NodeId id = generate_node_id_from_ip(*IpAddress::parse(ip));
             EXPECT_TRUE(verify_node_id_for_ip(id, ip)) << ip << " seed " << int(id[19]);
@@ -48,11 +48,4 @@ TEST(DhtBep42, PrivateAddressesAlwaysVerify) {
     any.fill(0x42);
     for (const char* ip : {"192.168.1.10", "10.0.0.1", "127.0.0.1", "::1"})
         EXPECT_TRUE(verify_node_id_for_ip(any, ip)) << ip;
-}
-
-TEST(DhtBep42, IsPublicAddress) {
-    EXPECT_TRUE(is_public_address(*IpAddress::parse("8.8.8.8")));
-    EXPECT_FALSE(is_public_address(*IpAddress::parse("192.168.0.1")));
-    EXPECT_FALSE(is_public_address(*IpAddress::parse("127.0.0.1")));
-    EXPECT_FALSE(is_public_address(*IpAddress::parse("10.0.0.1")));
 }

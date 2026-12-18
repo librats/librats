@@ -166,7 +166,8 @@ typedef enum RATS_ENUM_BASE {
 #define RATS_FALLBACK_NEVER 0xFFFFFFFFu
 
 /* Node configuration. Zero in any field is the default named beside it. Strings
- * are copied by rats_create(); they need not outlive the call. */
+ * are copied by rats_create(); they need not outlive the call. Paths, here and in
+ * every other call, are UTF-8 on every system, Windows included. */
 typedef struct {
     /* — identity — */
     const char*     protocol;   /* app id bound into the handshake, e.g. "myapp/1.0";

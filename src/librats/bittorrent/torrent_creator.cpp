@@ -2,55 +2,42 @@
 
 #include "librats/bittorrent/file_storage.h"
 #include "librats/crypto/digest.h"
-#include "librats/util/fs.h"
+#include "librats/util/file_tree.h"
 
 #include <degitx/bencode/bencode.hpp>
+#include <degitx/sys/file.hpp>
+#include <degitx/sys/paths.hpp>
 
+#include <algorithm>
 #include <ctime>
+#include <limits>
+#include <span>
+#include <string_view>
+#include <utility>
 
 namespace librats::bittorrent {
 
-namespace {
-
-struct SourceFile {
-    std::vector<std::string> components;  ///< path relative to the torrent root
-    std::int64_t             size = 0;
-    std::string              disk_path;   ///< where to read the bytes from
-};
-
-/// Recursively collect the regular files under @p dir, accumulating the path
-/// components relative to the torrent root.
-void scan_directory(const std::string& dir, std::vector<std::string> prefix,
-                    std::vector<SourceFile>& out) {
-    std::vector<DirectoryEntry> entries;
-    if (!list_directory(dir.c_str(), entries)) return;
-    for (const auto& e : entries) {
-        if (e.name == "." || e.name == "..") continue;
-        std::vector<std::string> comps = prefix;
-        comps.push_back(e.name);
-        const std::string child = combine_paths(dir, e.name);
-        if (e.is_directory) scan_directory(child, std::move(comps), out);
-        else out.push_back(SourceFile{std::move(comps), std::int64_t(get_file_size(child.c_str())), child});
-    }
-}
-
-} // namespace
+using degitx::sys::File;
+using degitx::sys::FileType;
 
 std::optional<TorrentInfo> TorrentCreator::create_from_path(const std::string& path, std::string* error,
                                                             const PieceHashProgress& on_progress) {
-    auto fail = [&](const char* m) -> std::optional<TorrentInfo> { if (error) *error = m; return std::nullopt; };
+    auto fail = [&](std::string m) -> std::optional<TorrentInfo> { if (error) *error = std::move(m); return std::nullopt; };
 
-    const std::string root_name = name_.empty() ? get_filename_from_path(path) : name_;
+    const std::string root_name = name_.empty() ? std::string(degitx::sys::file_name(path)) : name_;
     if (root_name.empty()) return fail("empty torrent name");
 
     // Gather the source files and lay them out (the layout also drives reading).
-    std::vector<SourceFile> sources;
-    bool single_file = false;
-    if (is_directory(path.c_str())) {
-        scan_directory(path, {}, sources);
-    } else if (is_file(path.c_str())) {
-        single_file = true;
-        sources.push_back(SourceFile{{root_name}, std::int64_t(get_file_size(path.c_str())), path});
+    const auto info = degitx::sys::file_info(path);
+    if (!info) return fail(info.error().message());
+    std::vector<TreeFile> sources;
+    const bool single_file = info->type == FileType::file;
+    if (single_file) {
+        sources.push_back(TreeFile{root_name, path, info->size});
+    } else if (info->type == FileType::directory) {
+        auto files = list_files(path);
+        if (!files) return fail(files.error().message());
+        sources = *std::move(files);
     } else {
         return fail("path is neither a file nor a directory");
     }
@@ -59,28 +46,35 @@ std::optional<TorrentInfo> TorrentCreator::create_from_path(const std::string& p
     FileStorage layout;
     layout.set_piece_length(piece_length_);
     layout.set_name(root_name);
-    std::vector<std::string> disk_paths;
     for (const auto& s : sources) {
-        std::string rel = root_name;
-        if (!single_file)
-            for (const auto& c : s.components) { rel += '/'; rel += c; }
-        if (!layout.add_file(rel, s.size)) return fail("file size overflow");
-        disk_paths.push_back(s.disk_path);
+        const std::string rel = single_file ? root_name : root_name + '/' + s.relative_path;
+        if (!std::in_range<std::int64_t>(s.size) || !layout.add_file(rel, std::int64_t(s.size)))
+            return fail("file size overflow");
     }
 
     // Hash every piece by reading the bytes it spans across the source files.
     const std::uint32_t total_pieces = layout.num_pieces();
     std::string pieces;
     pieces.reserve(std::size_t(total_pieces) * 20);
+    File        file;  // the source being read, open across the pieces it spans
+    std::size_t open_index = std::numeric_limits<std::size_t>::max();
+    Bytes       buf;
     for (std::uint32_t p = 0; p < total_pieces; ++p) {
-        Bytes buf;
-        buf.reserve(layout.piece_size(p));
+        buf.resize(layout.piece_size(p));
+        auto left = std::as_writable_bytes(std::span(buf));
         for (const auto& slice : layout.map_block(p, 0, layout.piece_size(p))) {
-            Bytes chunk(std::size_t(slice.size));
-            if (!read_file_chunk(disk_paths[slice.file_index], std::uint64_t(slice.offset),
-                                 chunk.data(), chunk.size()))
-                return fail("failed to read source file");
-            buf.insert(buf.end(), chunk.begin(), chunk.end());
+            const std::string& source = sources[slice.file_index].path;
+            if (open_index != slice.file_index) {
+                auto opened = File::open(source, degitx::sys::OpenMode::read);
+                if (!opened) return fail(opened.error().message());
+                file = *std::move(opened);
+                open_index = slice.file_index;
+            }
+            const auto chunk = left.first(std::size_t(slice.size));
+            const auto count = file.read_at(std::uint64_t(slice.offset), chunk);
+            if (!count) return fail("reading '" + source + "': " + count.error().message());
+            if (*count != chunk.size()) return fail("'" + source + "' became shorter while it was read");
+            left = left.subspan(chunk.size());
         }
         const Sha1Digest h = sha1(buf);
         pieces.append(reinterpret_cast<const char*>(h.data()), 20);
@@ -107,16 +101,20 @@ std::optional<TorrentInfo> TorrentCreator::create_from_path(const std::string& p
     w.key("info");
     w.begin_dict();
     if (single_file) {
-        w.key("length"); w.value(sources[0].size);
+        w.key("length"); w.value(std::int64_t(sources[0].size));
     } else {
         w.key("files");
         w.begin_list();
         for (const auto& s : sources) {
             w.begin_dict();
-            w.key("length"); w.value(s.size);
+            w.key("length"); w.value(std::int64_t(s.size));
             w.key("path");
             w.begin_list();
-            for (const auto& c : s.components) w.value(c);
+            for (std::string_view rest = s.relative_path; !rest.empty();) {
+                const std::size_t end = (std::min)(rest.find('/'), rest.size());
+                w.value(rest.substr(0, end));
+                rest.remove_prefix((std::min)(end + 1, rest.size()));
+            }
             w.end_list();
             w.end_dict();
         }

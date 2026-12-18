@@ -5,7 +5,7 @@
 #include "librats/node/node.h"
 #include "librats/subsystems/reconnection.h"
 #include "librats/peer/peer_book.h"
-#include "librats/util/fs.h"
+#include "test_files.h"
 
 #include <algorithm>
 #include <chrono>
@@ -65,7 +65,7 @@ const PeerRecord* find_record(const std::vector<PeerRecord>& recs, const std::st
 // The book round-trips addresses AND their metadata (incl. IPv6) through a file.
 TEST(PeerBookTest, RoundTripWithMetadata) {
     const std::string path = "rats_test_book.txt";
-    delete_file(path.c_str());
+    test::remove(path);
     {
         PeerBook book(path);
         book.note_connected(*Address::parse("127.0.0.1:4001"), PeerId{}, /*now=*/1000);
@@ -86,7 +86,7 @@ TEST(PeerBookTest, RoundTripWithMetadata) {
     const PeerRecord* v6 = find_record(recs, "[::1]:5002");
     ASSERT_NE(v6, nullptr);              // IPv6 address survived the round-trip
     EXPECT_EQ(v6->last_connected, 0u);  // seen but never connected
-    delete_file(path.c_str());
+    test::remove(path);
 }
 
 namespace {
@@ -120,7 +120,7 @@ TEST(PeerBookTest, LoadsEarlierFiles) {
     ASSERT_NE(b, nullptr);
     EXPECT_TRUE(b->id.is_zero());
     EXPECT_EQ(b->connect_count, 0u);
-    delete_file(path.c_str());
+    test::remove(path);
 }
 
 // Regression: a field of the wrong type threw out of load() (and out of the
@@ -141,14 +141,14 @@ TEST(PeerBookTest, UnusableRecordsAreSkipped) {
     ASSERT_EQ(recs.size(), 1u);
     EXPECT_EQ(recs[0].address, *Address::parse("10.0.0.4:4004"));
     EXPECT_TRUE(recs[0].id.is_zero()); // an id that is not hex is dropped, not the record
-    delete_file(path.c_str());
+    test::remove(path);
 }
 
 // A file that is not a JSON array is reported (saying where) and adds nothing; no file is fine.
 TEST(PeerBookTest, MalformedFileIsReported) {
     const std::string path = "rats_test_book_bad.json";
     PeerBook book(path);
-    delete_file(path.c_str());
+    test::remove(path);
     EXPECT_OK(book.load());
 
     write_text(path, "[{\"ip\": \"127.0.0.1\", \"port\": 4001}");  // truncated
@@ -160,20 +160,20 @@ TEST(PeerBookTest, MalformedFileIsReported) {
     write_text(path, "{\"peers\": []}");
     EXPECT_EQ(book.load(), Errc::parse_error);
     EXPECT_EQ(book.size(), 0u);
-    delete_file(path.c_str());
+    test::remove(path);
 }
 
 // remove() takes an address back out of the book.
 TEST(PeerBookTest, Remove) {
     const std::string path = "rats_test_book_remove.txt";
-    delete_file(path.c_str());
+    test::remove(path);
     PeerBook book(path);
     book.note_seen(*Address::parse("127.0.0.1:4001"), 1);
     book.note_seen(*Address::parse("10.0.0.5:5002"), 1);
     EXPECT_TRUE(book.remove(*Address::parse("127.0.0.1:4001")));
     EXPECT_FALSE(book.remove(*Address::parse("127.0.0.1:4001")));  // already gone
     EXPECT_EQ(book.size(), 1u);
-    delete_file(path.c_str());
+    test::remove(path);
 }
 
 // best() ranks ever-connected peers first, most-recently-connected ahead of older.
@@ -418,7 +418,7 @@ TEST(ReconnectionServiceTest, GivesUpWhenDialsHangPastTheTimeout) {
 // of the dialing node via the on-disk store.
 TEST(ReconnectionServiceTest, PersistsDiscoveredAcrossRestart) {
     const std::string store_path = "rats_test_reconnect_store.txt";
-    delete_file(store_path.c_str());
+    test::remove(store_path);
 
     Node server(listening_config());
     ASSERT_OK(server.start());
@@ -462,14 +462,14 @@ TEST(ReconnectionServiceTest, PersistsDiscoveredAcrossRestart) {
     }
 
     server.stop();
-    delete_file(store_path.c_str());
+    test::remove(store_path);
 }
 
 // known_peers() exposes the book as a passive reserve pool, ranking a peer we
 // actually connected to at the top.
 TEST(ReconnectionServiceTest, KnownPeersExposesBookPool) {
     const std::string store_path = "rats_test_known_pool.txt";
-    delete_file(store_path.c_str());
+    test::remove(store_path);
 
     Node server(listening_config());
     ASSERT_OK(server.start());
@@ -493,7 +493,7 @@ TEST(ReconnectionServiceTest, KnownPeersExposesBookPool) {
 
     client.stop();
     server.stop();
-    delete_file(store_path.c_str());
+    test::remove(store_path);
 }
 
 // ── Lost peers ──────────────────────────────────────────────────────────────

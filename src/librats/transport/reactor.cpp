@@ -5,7 +5,7 @@
 #include "librats/transport/udp_streams.h"
 #include "librats/core/address.h"
 #include "librats/core/log.h"
-#include "librats/util/network_utils.h"
+#include "librats/core/network.h"
 
 #include <cstring>
 #include <utility>
@@ -25,18 +25,15 @@ namespace {
 /// record. Answering with a reachable address is the whole job here.
 std::optional<Address> resolve_dial_target(const std::string& host, int port,
                                            AddressFamily af) {
-    if (auto ip = IpAddress::parse(host))
-        return Address{*ip, static_cast<uint16_t>(port)};
-
-    if (af != AddressFamily::IPv4) {
-        if (auto ip = IpAddress::parse(network_utils::resolve_hostname_v6(host)))
-            return Address{*ip, static_cast<uint16_t>(port)};
+    // A literal of the other family is let through: the socket refuses it, with a reason.
+    auto ip = IpAddress::parse(host);
+    if (!ip) {
+        ip = af == AddressFamily::IPv4   ? resolve_host(host, {IpFamily::v4})
+             : af == AddressFamily::IPv6 ? resolve_host(host, {IpFamily::v6})
+                                         : resolve_host(host, {IpFamily::v6, IpFamily::v4});
     }
-    if (af != AddressFamily::IPv6) {
-        if (auto ip = IpAddress::parse(network_utils::resolve_hostname(host)))
-            return Address{*ip, static_cast<uint16_t>(port)};
-    }
-    return std::nullopt;
+    if (!ip) return std::nullopt;
+    return Address{*ip, static_cast<uint16_t>(port)};
 }
 
 } // namespace

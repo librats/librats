@@ -387,6 +387,8 @@ private:
     // derailed by concurrent writes — an unordered_map would need either a
     // materialised key list per peer or iterators that a rehash invalidates.
     // It also makes keys_with_prefix() a range scan instead of a full walk.
+    /// Held by save() from start to end; taken before storage_mutex_.
+    std::mutex save_mutex_;
     mutable std::mutex storage_mutex_;
     std::map<std::string, StorageEntry> entries_;
 
@@ -506,10 +508,10 @@ private:
 
     // File path helpers
     std::string get_data_file_path() const;
-    std::string get_index_file_path() const;
 
     // Disk I/O
-    Status write_data_file();
+    void create_data_directory() const;
+    Bytes serialize_store() const;  ///< the data file's bytes; storage_mutex_ held
     Status read_data_file();
 
     // Utility

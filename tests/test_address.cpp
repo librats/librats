@@ -2,7 +2,6 @@
 
 #include "librats/core/address.h"
 #include "librats/core/socket.h"
-#include "librats/util/network_utils.h"
 
 #include <gtest/gtest.h>
 
@@ -12,7 +11,7 @@
 #include <string_view>
 
 // What librats adds to libdegitx's IpAddress and Address (whose own parsing, printing, order
-// and hashing are tested there): host addresses, what counts as dialable or public, and the
+// and hashing are tested there): host addresses, what counts as dialable, and the
 // socket addresses on the way to and from the OS.
 
 namespace {
@@ -117,46 +116,6 @@ TEST(SocketAddress, AnotherFamilyIsNoAddress) {
     sockaddr_storage storage{};
     storage.ss_family = AF_UNSPEC;
     EXPECT_FALSE(address_from_sockaddr(storage));
-}
-
-// ---- public addresses ----
-
-TEST(PublicAddress, RangesAreCutAtTheirBounds) {
-    const auto is_public = [](std::string_view text) {
-        return network_utils::is_public_ip(IpAddress::parse(text).value());
-    };
-    for (const std::string_view text :
-         {"1.0.0.1", "9.255.255.255", "11.0.0.0", "100.63.255.255", "100.128.0.0", "126.0.0.1",
-          "128.0.0.1", "169.253.255.255", "169.255.0.0", "172.15.255.255", "172.32.0.0",
-          "192.167.255.255", "192.169.0.0", "223.255.255.255", "2606:4700::1111", "fec0::1",
-          "::ffff:8.8.8.8"}) {
-        EXPECT_TRUE(is_public(text)) << text;
-    }
-    for (const std::string_view text : {"0.0.0.0",
-                                        "0.255.255.255",
-                                        "10.0.0.0",
-                                        "10.255.255.255",
-                                        "100.64.0.0",
-                                        "100.127.255.255",
-                                        "127.0.0.1",
-                                        "169.254.1.1",
-                                        "172.16.0.0",
-                                        "172.31.255.255",
-                                        "192.168.0.0",
-                                        "224.0.0.1",
-                                        "239.255.255.255",
-                                        "240.0.0.1",
-                                        "255.255.255.255",
-                                        "::",
-                                        "::1",
-                                        "fc00::1",
-                                        "fdff::1",
-                                        "fe80::1",
-                                        "febf::1",
-                                        "ff02::1",
-                                        "::ffff:10.0.0.1"}) {
-        EXPECT_FALSE(is_public(text)) << text;
-    }
 }
 
 } // namespace

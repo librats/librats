@@ -56,9 +56,9 @@
 #include "librats/peer/peer.h"
 #include "librats/core/bytes.h"
 #include "librats/peer/peer_id.h"
-#include "librats/util/fs.h"
 
 #include <degitx/crypto/sha256.hpp>
+#include <degitx/sys/file.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -106,7 +106,7 @@ public:
     struct Offer {
         PeerId                 from;
         uint64_t               id = 0;
-        std::string            name;             ///< file or directory name
+        std::string            name;             ///< file or directory name: one path component, or empty
         uint64_t               size = 0;         ///< total size across all files
         bool                   is_directory = false;
         std::vector<FileEntry> files;            ///< full manifest
@@ -159,10 +159,11 @@ public:
     void on_complete(CompleteHandler handler) { complete_handler_ = std::move(handler); }
 
     /// Offer a single file. @return the transfer id; Errc::not_found when `path`
-    /// is not a file, io_error when its size cannot be read.
+    /// is not a file.
     [[nodiscard]] Result<uint64_t> send_file(const PeerId& to, const std::string& path);
     /// Offer a directory tree. @return the transfer id; Errc::not_found when
-    /// `dir_path` is not a directory.
+    /// `dir_path` is not a directory, and whatever made a part of it unreadable.
+    /// Links to files are sent as files; links to directories are left out.
     [[nodiscard]] Result<uint64_t> send_directory(const PeerId& to, const std::string& dir_path);
 
     /// Accept an offered transfer. For a single file, dest_path is the file path;
@@ -332,7 +333,7 @@ private:
         std::queue<WriteJob>       wq;              ///< pending disk jobs (guarded by mtx)
         uint64_t                   queued_bytes = 0;///< bytes sitting in wq (backpressure)
         bool                       scheduled = false;///< queued in / owned by the writer pool
-        FileStream                 out;             ///< currently open temp file
+        degitx::sys::File          out;             ///< currently open temp file
         size_t                     out_idx = SIZE_MAX;
         int                        hashing_file = -1;///< which file `hash` currently covers
         degitx::crypto::Sha256     hash{};

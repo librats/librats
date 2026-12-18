@@ -342,7 +342,7 @@ void Node::reap_finished() {
 }
 
 void Node::maybe_update_external_ip(const IpAddress& reported_ip, const Address& from) {
-    if (!is_public_address(reported_ip)) return;         // IpAddress overload — no re-parse
+    if (!reported_ip.is_public()) return;
     if (reported_ip.is_v6() != ipv6_) return;            // wrong family
     if (reported_ip == external_address_) return;
 
@@ -358,7 +358,7 @@ void Node::maybe_update_external_ip(const IpAddress& reported_ip, const Address&
 }
 
 void Node::set_external_ip(const IpAddress& ip) {
-    if (!is_public_address(ip)) return;
+    if (!ip.is_public()) return;
     if (ip.is_v6() != ipv6_) return;  // separate networks per family
     const bool changed = (ip != external_address_);
     external_address_ = ip;

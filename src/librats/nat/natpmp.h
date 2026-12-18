@@ -28,9 +28,12 @@
 #include "librats/core/socket.h"
 #include "librats/core/wakeup_pipe.h"
 
+#include <degitx/net/interfaces.hpp>
+
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -46,6 +49,11 @@ constexpr uint8_t NATPMP_VERSION = 0;
 
 /// Default requested lease lifetime, in seconds.
 constexpr uint32_t NATPMP_DEFAULT_LIFETIME = 3600;
+
+/// The router an IPv4 network most likely has: its first host address (192.168.1.1 in
+/// 192.168.1.0/24). Nothing for an address that is not on such a network (IPv6, loopback,
+/// link-local, point-to-point), or that is the first host itself.
+std::optional<IpAddress> likely_gateway(const degitx::net::InterfaceAddress& address);
 
 /**
  * NAT-PMP client. Thread-safe public API; all network activity happens on an
@@ -116,7 +124,7 @@ private:
     void notify(const Mapping& m, bool success, const std::string& error);
 
     std::string forced_gateway_;
-    std::string gateway_;
+    std::optional<IpAddress> gateway_;
     std::string external_ip_;
     uint32_t lease_duration_ = NATPMP_DEFAULT_LIFETIME;
 

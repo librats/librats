@@ -17,10 +17,10 @@
 
 #include <librats/node/node.h>
 #include <librats/subsystems/file_transfer.h>
-#include <librats/util/fs.h>
 
 #include <atomic>
 #include <chrono>
+#include <filesystem>
 #include <iostream>
 #include <string>
 #include <thread>
@@ -45,7 +45,7 @@ int main(int argc, char** argv) {
     // The receiver stages in-progress downloads in ./received; the sender only
     // needs a temp dir for its own bookkeeping.
     const std::string dest_dir = "./received";
-    create_directories(dest_dir.c_str());
+    std::filesystem::create_directories(dest_dir);
     auto* files = node.add_subsystem(std::make_unique<FileTransfer>(dest_dir));
 
     std::atomic<bool> done{false};

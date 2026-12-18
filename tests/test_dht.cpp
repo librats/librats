@@ -4,7 +4,7 @@
 #include "librats/dht/dht.h"
 #include "librats/dht/persistence.h"
 #include "librats/core/socket.h"
-#include "librats/util/fs.h"
+#include "test_files.h"
 #include "test_address.h"
 #include <thread>
 #include <chrono>
@@ -440,9 +440,9 @@ TEST_F(DhtTest, SeedDirectoryGivesContactsButNotTheNodeId) {
                                           static_cast<uint16_t>(6900 + i)});
         contacts.back().record_success(10);
     }
-    create_directories(seed_dir.c_str());
+    ASSERT_OK(degitx::sys::create_directories(seed_dir));
     ASSERT_OK(dht::save_routing_table(path, theirs, contacts));
-    const std::string saved = read_file_text_cpp(path);
+    const std::string saved = degitx::sys::read_file(path).value_or("");
 
     DhtClient client(0, "127.0.0.1", "", AddressFamily::IPv4);
     client.set_seed_directory(seed_dir);
@@ -450,8 +450,8 @@ TEST_F(DhtTest, SeedDirectoryGivesContactsButNotTheNodeId) {
     EXPECT_EQ(client.get_routing_table_size(), 3u);
     EXPECT_NE(client.get_node_id(), theirs) << "its id its own";
     client.stop();
-    EXPECT_EQ(read_file_text_cpp(path), saved) << "nothing written in the seed's directory";
-    delete_file(path.c_str());
+    EXPECT_EQ(degitx::sys::read_file(path).value_or(""), saved) << "nothing written in the seed's directory";
+    test::remove(path);
 }
 
 // Test data directory configuration
@@ -627,17 +627,17 @@ TEST_F(DhtTest, Bep42SetExternalIpRegeneratesNodeId) {
     EXPECT_TRUE(client.get_external_address().empty());
 
     // Public IP: node ID is regenerated and now verifies for that IP.
-    client.set_external_ip("203.0.113.50");
+    client.set_external_ip("8.8.4.4");
     NodeId after = client.get_node_id();
-    EXPECT_TRUE(DhtClient::verify_node_id_for_ip(after, "203.0.113.50"));
-    EXPECT_EQ(client.get_external_address(), "203.0.113.50");
+    EXPECT_TRUE(DhtClient::verify_node_id_for_ip(after, "8.8.4.4"));
+    EXPECT_EQ(client.get_external_address(), "8.8.4.4");
 }
 
 // An IPv4 instance must ignore an IPv6 external address (separate Kademlia networks).
 TEST_F(DhtTest, Bep42ExternalIpFamilyMismatchIgnored) {
     DhtClient client(0, "", "", AddressFamily::IPv4);
     NodeId before = client.get_node_id();
-    client.set_external_ip("2001:db8::1234");  // IPv6 address on an IPv4 node
+    client.set_external_ip("2620:fe::1234");  // IPv6 address on an IPv4 node
     EXPECT_EQ(client.get_node_id(), before);
     EXPECT_TRUE(client.get_external_address().empty());
 }

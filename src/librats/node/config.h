@@ -151,7 +151,8 @@ struct RATS_API NodeConfig {
 
     /// Directory for persistent state. Empty = ephemeral (a fresh random
     /// identity each run). When set, the node's Noise keypair is loaded from /
-    /// saved to "<data_dir>/identity.key", giving a stable PeerId across restarts.
+    /// saved to "<data_dir>/identity.key" (readable by its owner alone), giving a
+    /// stable PeerId across restarts. UTF-8 on every system, as all paths here are.
     std::string data_dir = "";
 
     /// Watch the host for network configuration changes (interface up/down, IP

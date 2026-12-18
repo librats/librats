@@ -5,9 +5,10 @@
 #include "librats/node/reflexive_probe.h"
 #include "librats/nat/stun.h"
 #include "librats/crypto/digest.h"
-#include "librats/util/fs.h"
-#include "librats/util/network_utils.h"
+#include "librats/core/network.h"
 #include "librats/core/log.h"
+
+#include <degitx/sys/file.hpp>
 
 #include <algorithm>
 
@@ -175,7 +176,10 @@ Status DhtDiscovery::start() {
     if (running_.exchange(true)) return {};
 
     // Make sure the routing-table directory exists before the clients try to use it.
-    if (!config_.data_dir.empty()) create_directories(config_.data_dir.c_str());
+    if (!config_.data_dir.empty()) {
+        if (const Status made = degitx::sys::create_directories(config_.data_dir); !made)
+            DEGITX_LOG_WARN(kLogDhtDiscovery, "{}", made.error().message());
+    }
 
     if (!config_.enable_ipv4 && !config_.enable_ipv6) {
         running_.store(false);
@@ -285,8 +289,7 @@ void DhtDiscovery::wake() {
 
 void DhtDiscovery::refresh_own_ips() {
     std::vector<IpAddress> ips{IpAddress::loopback(IpFamily::v4), IpAddress::loopback(IpFamily::v6)};
-    for (const std::string& text : network_utils::get_local_interface_addresses())
-        if (const auto ip = IpAddress::parse(text)) ips.push_back(*ip);
+    for (const IpAddress& ip : local_addresses()) ips.push_back(ip);
     std::lock_guard<std::mutex> lock(own_mutex_);
     own_local_ = std::move(ips);
 }
@@ -341,8 +344,8 @@ bool DhtDiscovery::probe_external_ip() {
         if (!running_.load()) return false;  // stopping; don't keep probing
         std::optional<Address> seen;
         if (shared) {
-            const auto ip = IpAddress::parse(network_utils::resolve_hostname(s.host));
-            if (ip && ip->is_v4()) seen = reflexive_->udp_endpoint(Address{*ip, s.port}, config_.stun_timeout);
+            const auto ip = resolve_host(s.host, {IpFamily::v4});
+            if (ip) seen = reflexive_->udp_endpoint(Address{*ip, s.port}, config_.stun_timeout);
         } else {
             const StunResult r = stun.binding_request(s.host, s.port, static_cast<int>(config_.stun_timeout.count()));
             if (r.success && r.mapped_address) seen = Address{r.mapped_address->ip, 0};

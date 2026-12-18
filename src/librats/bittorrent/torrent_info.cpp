@@ -2,9 +2,9 @@
 
 #include "librats/bittorrent/magnet_uri.h"
 #include "librats/crypto/digest.h"
-#include "librats/util/fs.h"
 
 #include <degitx/bencode/bencode.hpp>
+#include <degitx/sys/file.hpp>
 
 #include <cctype>
 #include <cstddef>
@@ -145,12 +145,9 @@ std::optional<TorrentInfo> TorrentInfo::from_bytes(const Bytes& data, TorrentPar
 }
 
 std::optional<TorrentInfo> TorrentInfo::from_file(const std::string& path, TorrentParseError* err) {
-    std::size_t size = 0;
-    void* buf = read_file_binary(path.c_str(), &size);
-    if (!buf) { if (err) err->message = "cannot read file"; return std::nullopt; }
-    Bytes data(static_cast<std::uint8_t*>(buf), static_cast<std::uint8_t*>(buf) + size);
-    free_file_buffer(buf);
-    return from_bytes(data, err);
+    const auto data = degitx::sys::read_file(path);
+    if (!data) { if (err) err->message = data.error().message(); return std::nullopt; }
+    return from_bytes(ByteView(*data).to_bytes(), err);
 }
 
 std::optional<TorrentInfo> TorrentInfo::from_magnet(const std::string& uri, TorrentParseError* err) {

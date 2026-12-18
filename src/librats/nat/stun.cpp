@@ -8,7 +8,6 @@
 #include "librats/nat/stun.h"
 #include "librats/crypto/digest.h"
 #include "librats/core/log.h"
-#include "librats/util/network_utils.h"
 
 #include <degitx/core/byte_io.hpp>
 #include <degitx/core/crc.hpp>

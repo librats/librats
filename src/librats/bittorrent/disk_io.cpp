@@ -2,13 +2,22 @@
 
 #include "librats/core/log.h"
 #include "librats/crypto/digest.h"
-#include "librats/util/fs.h"
+
+#include <degitx/sys/file.hpp>
+#include <degitx/sys/paths.hpp>
 
 #include <algorithm>
+#include <cstddef>
 #include <cstring>
+#include <format>
+#include <span>
+#include <string_view>
 #include <utility>
 
 namespace librats::bittorrent {
+
+using degitx::sys::File;
+using degitx::sys::OpenMode;
 
 ThreadedDiskIo::ThreadedDiskIo(const TorrentInfo& info, std::string save_path,
                                CompletionPoster poster, Config config)
@@ -67,80 +76,73 @@ void ThreadedDiskIo::complete(std::function<void()> handler) {
 }
 
 std::string ThreadedDiskIo::file_path(std::size_t file_index) const {
-    return combine_paths(save_path_, files_.file_at(file_index).path);
+    return degitx::sys::join_path(save_path_, files_.file_at(file_index).path);
 }
 
-bool ThreadedDiskIo::ensure_file(std::size_t file_index) {
+Status ThreadedDiskIo::ensure_file(std::size_t file_index) {
     std::lock_guard<std::mutex> lock(ensure_mutex_);
-    if (ensured_[file_index]) return true;
+    if (ensured_[file_index]) return {};
 
     const std::string   path = file_path(file_index);
-    const std::int64_t  size = files_.file_at(file_index).size;
+    const std::uint64_t size = std::uint64_t(files_.file_at(file_index).size);
 
-    const std::string parent = get_parent_directory(path.c_str());
-    if (!parent.empty() && !directory_exists(parent.c_str())) {
-        if (!create_directories(parent.c_str())) {
-            DEGITX_LOG_ERROR(kLogBtDisk, "✗ failed to create directory {}", parent);
-            return false;
-        }
-    }
-
-    if (file_exists(path.c_str())) {
-        // Extend a short (e.g. partially-downloaded) file without truncating it.
-        if (size > 0 && get_file_size(path.c_str()) < size) {
-            const std::uint8_t zero = 0;
-            if (!write_file_chunk(path, std::uint64_t(size - 1), &zero, 1)) {
-                DEGITX_LOG_ERROR(kLogBtDisk, "✗ failed to extend file {} to {} bytes", path, size);
-                return false;
-            }
-        }
-    } else if (!create_file_with_size(path, std::uint64_t(size))) {
-        DEGITX_LOG_ERROR(kLogBtDisk, "✗ failed to create file {} ({} bytes)", path, size);
-        return false;
+    const std::string_view parent = degitx::sys::parent_path(path);
+    if (!parent.empty()) DEGITX_TRY(degitx::sys::create_directories(parent));
+    // What is there already is kept, and only made as long as the torrent says.
+    DEGITX_TRY_ASSIGN(auto file, File::open(path, OpenMode::read_write));
+    DEGITX_TRY_ASSIGN(const std::uint64_t have, file.size());
+    if (have < size) {
+        if (Status resized = file.resize(size); !resized)
+            return std::move(resized).error().with_context("extending '{}' to {} bytes", path, size);
     }
 
     ensured_[file_index] = 1;
-    return true;
+    return {};
 }
 
-bool ThreadedDiskIo::write_range(std::uint32_t piece, std::uint32_t offset, const Bytes& data) {
-    auto slices = files_.map_block(piece, offset, std::int64_t(data.size()));
-    std::int64_t in_pos = 0;
-    for (const auto& s : slices) {
-        if (!ensure_file(s.file_index)) return false;
-        if (!write_file_chunk(file_path(s.file_index), std::uint64_t(s.offset),
-                              data.data() + in_pos, std::size_t(s.size))) {
-            return false;
-        }
-        in_pos += s.size;
-    }
-    return in_pos == std::int64_t(data.size());
-}
-
-bool ThreadedDiskIo::read_range(std::uint32_t piece, std::uint32_t offset, std::uint32_t length,
-                                Bytes& out, bool use_store, bool allow_short) {
-    out.assign(length, 0);
-    auto slices = files_.map_block(piece, offset, std::int64_t(length));
-    std::int64_t out_pos = 0;
-    for (const auto& s : slices) {
+Status ThreadedDiskIo::write_range(std::uint32_t piece, std::uint32_t offset, const Bytes& data) {
+    const auto bytes = std::as_bytes(std::span(data));
+    std::size_t in_pos = 0;
+    for (const auto& s : files_.map_block(piece, offset, std::int64_t(data.size()))) {
+        DEGITX_TRY(ensure_file(s.file_index));
         const std::string path = file_path(s.file_index);
-        // On the check path a missing/short file is expected (piece not yet on
-        // disk); probe the size first so we don't trip read_file_chunk's error log.
-        if (allow_short && get_file_size(path.c_str()) < s.offset + s.size) return false;
-        if (!read_file_chunk(path, std::uint64_t(s.offset), out.data() + out_pos, std::size_t(s.size)))
-            return false;
-        out_pos += s.size;
+        DEGITX_TRY_ASSIGN(auto file, File::open(path, OpenMode::read_write));
+        const std::size_t size = std::size_t(s.size);
+        if (Status written = file.write_at(std::uint64_t(s.offset), bytes.subspan(in_pos, size)); !written)
+            return std::move(written).error().with_context("writing '{}'", path);
+        in_pos += size;
+    }
+    if (in_pos != data.size()) return Error{Errc::invalid_argument, "the block is outside the torrent"};
+    return {};
+}
+
+Status ThreadedDiskIo::read_range(std::uint32_t piece, std::uint32_t offset, std::uint32_t length,
+                                  Bytes& out, bool use_store) {
+    out.assign(length, 0);
+    const auto bytes = std::as_writable_bytes(std::span(out));
+    std::size_t out_pos = 0;
+    for (const auto& s : files_.map_block(piece, offset, std::int64_t(length))) {
+        const std::string path = file_path(s.file_index);
+        DEGITX_TRY_ASSIGN(const auto file, File::open(path, OpenMode::read));
+        const std::size_t size = std::size_t(s.size);
+        auto count = file.read_at(std::uint64_t(s.offset), bytes.subspan(out_pos, size));
+        if (!count) return std::move(count).error().with_context("reading '{}'", path);
+        if (*count != size)
+            return Error{Errc::not_found, std::format("'{}' ends before byte {}", path,
+                                                      std::uint64_t(s.offset) + size)};
+        out_pos += size;
     }
     if (use_store) store_.overlay(piece, offset, out);
-    return true;
+    return {};
 }
 
 void ThreadedDiskIo::async_read(std::uint32_t piece, std::uint32_t offset, std::uint32_t length,
                                 DiskReadHandler handler) {
     enqueue([this, piece, offset, length, handler = std::move(handler)]() mutable {
         Bytes out;
-        const bool ok = read_range(piece, offset, length, out, /*use_store=*/true, /*allow_short=*/false);
-        complete([handler = std::move(handler), ok, out = std::move(out)]() mutable {
+        const Status read = read_range(piece, offset, length, out, /*use_store=*/true);
+        if (!read) DEGITX_LOG_ERROR(kLogBtDisk, "✗ {}", read.error().message());
+        complete([handler = std::move(handler), ok = read.has_value(), out = std::move(out)]() mutable {
             if (handler) handler(ok, std::move(out));
         });
     });
@@ -154,10 +156,11 @@ void ThreadedDiskIo::async_write(std::uint32_t piece, std::uint32_t offset, Byte
     store_.insert(piece, offset, data);
     queued_bytes_.fetch_add(sz, std::memory_order_relaxed);
     enqueue([this, piece, offset, sz, data = std::move(data), handler = std::move(handler)]() mutable {
-        const bool ok = write_range(piece, offset, data);
+        const Status written = write_range(piece, offset, data);
+        if (!written) DEGITX_LOG_ERROR(kLogBtDisk, "✗ {}", written.error().message());
         store_.erase(piece, offset);
         queued_bytes_.fetch_sub(sz, std::memory_order_relaxed);
-        complete([handler = std::move(handler), ok]() mutable {
+        complete([handler = std::move(handler), ok = written.has_value()]() mutable {
             if (handler) handler(ok);
         });
     });
@@ -167,10 +170,11 @@ void ThreadedDiskIo::async_hash(std::uint32_t piece, DiskHashHandler handler) {
     enqueue([this, piece, handler = std::move(handler)]() mutable {
         const std::uint32_t ps = files_.piece_size(piece);
         Bytes buf;
-        const bool ok = read_range(piece, 0, ps, buf, /*use_store=*/true, /*allow_short=*/false);
+        const Status read = read_range(piece, 0, ps, buf, /*use_store=*/true);
         std::array<std::uint8_t, 20> digest{};
-        if (ok) digest = sha1(buf);
-        complete([handler = std::move(handler), ok, digest]() mutable {
+        if (read) digest = sha1(buf);
+        else DEGITX_LOG_ERROR(kLogBtDisk, "✗ {}", read.error().message());
+        complete([handler = std::move(handler), ok = read.has_value(), digest]() mutable {
             if (handler) handler(ok, digest);
         });
     });
@@ -189,7 +193,8 @@ void ThreadedDiskIo::async_check_files(Bitfield trusted_have, DiskCheckProgress 
                 have.set(p);  // fast resume: trust the saved bit, skip hashing
             } else {
                 Bytes buf;
-                if (read_range(p, 0, files_.piece_size(p), buf, /*use_store=*/false, /*allow_short=*/true)) {
+                // A missing or a short file is the ordinary case here: not downloaded yet.
+                if (read_range(p, 0, files_.piece_size(p), buf, /*use_store=*/false)) {
                     const Sha1Digest digest = sha1(buf);
                     if (std::memcmp(digest.data(), piece_hashes_.data() + std::size_t(p) * 20, 20) == 0)
                         have.set(p);

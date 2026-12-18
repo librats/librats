@@ -1,9 +1,9 @@
 #include "librats/mdns/mdns.h"
 #include "librats/core/log.h"
-#include "librats/util/network_utils.h"
-#include "librats/util/os.h"
+#include "librats/core/network.h"
 #include "librats/core/socket.h"
 
+#include <degitx/sys/process.hpp>
 #include <degitx/sys/random.hpp>
 
 #include <algorithm>
@@ -1178,50 +1178,39 @@ bool MdnsClient::decode_srv_record(const std::vector<uint8_t>& full_packet, size
     }
 }
 
-std::string MdnsClient::get_local_hostname() {
-    librats::SystemInfo sys_info = librats::get_system_info();
-    std::string hostname = sys_info.hostname;
-    
-    if (hostname.empty()) {
-        hostname = "unknown-host";
+namespace {
+
+// A name as one DNS label: spaces, dots and anything beyond ASCII become '-'.
+std::string to_label(std::string name) {
+    for (char& c : name) {
+        const bool kept = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+        if (!kept) c = '-';
     }
-    
-    // Replace spaces and special characters
-    std::replace_if(hostname.begin(), hostname.end(), 
-                    [](char c) { return !std::isalnum(c) && c != '-'; }, '-');
-    
-    return hostname;
+    return name;
+}
+
+} // namespace
+
+std::string MdnsClient::get_local_hostname() {
+    const std::string hostname = degitx::sys::host_name().value_or("");
+    return hostname.empty() ? "unknown-host" : to_label(hostname);
 }
 
 std::string MdnsClient::get_local_ip_address() {
-    auto addresses = librats::network_utils::get_local_interface_addresses();
-    
-    // Prefer non-loopback, non-APIPA IPv4 addresses
-    for (const auto& addr : addresses) {
-        if (addr != "127.0.0.1" && addr != "::1" && addr.find(':') == std::string::npos) {
-            // Skip APIPA addresses (169.254.x.x) - these are link-local fallback addresses
-            if (addr.rfind("169.254.", 0) == 0) {
-                continue;
-            }
-            return addr;
-        }
+    const std::vector<IpAddress> addresses = local_addresses();
+
+    // An address others on the network can use: not a loopback one, nor the link-local one
+    // (169.254.x.x) an interface gives itself when nobody else does.
+    for (const IpAddress& address : addresses) {
+        if (address.is_v4() && !address.is_loopback() && !address.is_link_local())
+            return address.to_string();
     }
-    
-    // Fall back to first available address (even APIPA if that's all we have)
-    if (!addresses.empty()) {
-        return addresses[0];
-    }
-    
-    return "127.0.0.1";
+    // Then whatever there is.
+    return addresses.empty() ? "127.0.0.1" : addresses.front().to_string();
 }
 
 std::string MdnsClient::create_service_instance_name(const std::string& instance_name) {
-    std::string clean_name = instance_name;
-    
-    // Replace spaces and special characters
-    std::replace_if(clean_name.begin(), clean_name.end(), 
-                    [](char c) { return !std::isalnum(c) && c != '-'; }, '-');
-    
+    std::string clean_name = to_label(instance_name);
     if (clean_name.empty()) {
         clean_name = "librats-node";
     }
