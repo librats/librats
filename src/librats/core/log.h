@@ -1,6 +1,6 @@
 #pragma once
 
-// librats' log categories, on degitx::log (common's docs/components/log.md).
+// librats' log categories, on degitx::log (libdegitx's docs/components/log.md).
 //
 //   DEGITX_LOG_DEBUG(kLogUdp, "Accepted connection {} from {}", cid, from.to_string());
 //

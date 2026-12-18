@@ -6,15 +6,15 @@ vcpkg_from_github(
     HEAD_REF master
 )
 
-# degitx common, which librats builds on. In the repository it is the
-# external/common submodule, and a GitHub source tarball carries no submodules,
+# libdegitx, which librats builds on. In the repository it is the
+# external/libdegitx submodule, and a GitHub source tarball carries no submodules,
 # so it is fetched on its own. REF is the submodule commit of the librats release
 # above: update both together.
 vcpkg_from_github(
-    OUT_SOURCE_PATH COMMON_SOURCE_PATH
-    REPO DEgITx/common
-    REF b77c02485b4e0794fad59fea21827b1da21a25f9
-    SHA512 84b135da57d83eca8019f10e83d674c8e29098ff3075ac90ca95a25a130654f2b56db84a4a24dbc051445402c753d98d37992276759e269e40dd6503ea67b7ad
+    OUT_SOURCE_PATH DEGITX_SOURCE_PATH
+    REPO DEgITx/libdegitx
+    REF 02dccc39dba6c88b39ee17c124c4a27a39eb1c62
+    SHA512 e7bfea9ccc1c43971633f5973d043ce069811b55b657016b3a1d1d50b02c016274028f63ba5d6e9d25623d5b549178893e267c971732fa6da9ced1976c2b7fb0
     HEAD_REF main
 )
 
@@ -41,13 +41,13 @@ vcpkg_cmake_configure(
         -DRATS_BUILD_EXAMPLES=OFF
         -DRATS_INSTALL=ON
         -DRATS_VERSION_OVERRIDE=${VERSION}
-        "-DRATS_COMMON_SOURCE_DIR=${COMMON_SOURCE_PATH}"
+        "-DRATS_DEGITX_SOURCE_DIR=${DEGITX_SOURCE_PATH}"
 )
 
 vcpkg_cmake_install()
 
-# A static librats installs degitx common's package beside its own, since the
-# `rats` target links common's targets. A shared one contains common.
+# A static librats installs libdegitx's package beside its own, since the
+# `rats` target links libdegitx's targets. A shared one contains libdegitx.
 if(RATS_STATIC)
     vcpkg_cmake_config_fixup(PACKAGE_NAME degitx CONFIG_PATH lib/cmake/degitx
                              DO_NOT_DELETE_PARENT_CONFIG_PATH)
@@ -61,14 +61,14 @@ file(REMOVE_RECURSE
     "${CURRENT_PACKAGES_DIR}/debug/share"
 )
 
-# librats and degitx common are both MIT; common's notices list the code it adapted.
+# librats and libdegitx are both MIT; libdegitx's notices list the code it adapted.
 vcpkg_install_copyright(
     COMMENT [[
 librats is licensed under the MIT license. The static library also ships
-degitx common (MIT), whose license and third-party notices follow librats' own.
+libdegitx (MIT), whose license and third-party notices follow librats' own.
 ]]
     FILE_LIST
         "${SOURCE_PATH}/LICENSE"
-        "${COMMON_SOURCE_PATH}/LICENSE"
-        "${COMMON_SOURCE_PATH}/THIRD_PARTY_NOTICES.md"
+        "${DEGITX_SOURCE_PATH}/LICENSE"
+        "${DEGITX_SOURCE_PATH}/THIRD_PARTY_NOTICES.md"
 )

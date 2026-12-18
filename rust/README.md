@@ -75,7 +75,7 @@ librats = { git = "https://github.com/DEgITx/librats" }
 # or: librats = { path = "../librats/rust/librats" }
 ```
 
-The core is built on degitx common, the repository's `external/common` git
+The core is built on libdegitx, the repository's `external/libdegitx` git
 submodule. Cargo fetches submodules of a git dependency by itself; a path
 dependency needs a checkout made with `git clone --recursive` (or
 `git submodule update --init`).
@@ -86,7 +86,7 @@ Clang 19+ or Xcode 16+. The `cmake` crate reads `CC` / `CXX`, so on a Linux whos
 default `g++` is older (Ubuntu 24.04) set `CXX=g++-14`. On Windows, the build uses
 the Visual Studio that Rust's MSVC toolchain already needs. The core is built once per
 profile and cached in `target/`. It is optimised even in a debug build, and
-linked statically: librats, common's archives and the system libraries, in the
+linked statically: librats, libdegitx's archives and the system libraries, in the
 order the install's `lib/pkgconfig/rats.pc` lists them.
 
 **Order.** The configuration is fixed when the node is created. Next, call the

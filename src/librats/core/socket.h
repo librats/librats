@@ -518,7 +518,7 @@ bool last_error_was_port_unavailable();
 
 /**
  * The last socket call's failure in this thread as an Error: WSAGetLastError()
- * on Windows, errno elsewhere, with the category common derives from it. For a
+ * on Windows, errno elsewhere, with the category libdegitx derives from it. For a
  * caller that reports a failure on; read it before any other socket call.
  */
 Error last_socket_error();

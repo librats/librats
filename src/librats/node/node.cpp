@@ -102,14 +102,14 @@ UdpMuxLimits udp_limits_for(const NodeConfig& config, const Identity& identity) 
     return limits;
 }
 
-/// librats and the degitx common it was compiled against must come from one
-/// build. A program that links a second, different copy of common still links
+/// librats and the libdegitx it was compiled against must come from one
+/// build. A program that links a second, different copy of libdegitx still links
 /// (each symbol resolves to whichever archive the linker met first), and librats
 /// would then run on code its headers do not describe. Always on: a wrong package
 /// is not a debug-only problem.
-void check_common_build() {
+void check_degitx_build() {
     DEGITX_CHECK_MSG(degitx::library_version() == degitx::kVersion,
-                     "librats was compiled against degitx common {}.{}.{} but is linked with {}",
+                     "librats was compiled against libdegitx {}.{}.{} but is linked with {}",
                      degitx::kVersion.major, degitx::kVersion.minor, degitx::kVersion.patch,
                      degitx::library_version_string());
 }
@@ -126,7 +126,7 @@ Node::Node(NodeConfig config)
           reactors_->pick(TransportKind::Udp).send_foreign_datagram(to, std::move(datagram));
           return true;
       }) {
-    check_common_build();
+    check_degitx_build();
     max_peers_.store(config_.max_peers, std::memory_order_relaxed);
 
     DialPolicy policy;

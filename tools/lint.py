@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """clang-format and clang-tidy over the files of tools/lint-allowlist.txt.
 
-librats adopts degitx common's style module by module (COMMON_MIGRATION.md, step 0.6b): a
+librats adopts libdegitx's style module by module (COMMON_MIGRATION.md, step 0.6b): a
 module joins the allowlist once it is reformatted and clean under .clang-tidy, and CI keeps it
 that way. Files outside the list are not checked.
 

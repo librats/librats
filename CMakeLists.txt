@@ -71,7 +71,7 @@ set(VERSION_STRING "${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_PATCH}.${VERSION
 # Set project version from git
 project(librats VERSION ${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_PATCH})
 
-# C++20, and the toolchain floors of degitx common, which librats is moving onto
+# C++20, and the toolchain floors of libdegitx, which librats is moving onto
 # (COMMON_MIGRATION.md). The standard is also a PUBLIC compile feature of the
 # `rats` target below, so it reaches consumers through the exported target.
 set(CMAKE_CXX_STANDARD 20)
@@ -106,8 +106,8 @@ if(CMAKE_OSX_DEPLOYMENT_TARGET)
     unset(_rats_apple_floor)
 endif()
 
-# Compiler warnings: degitx common's set, applied per target by rats_target_options()
-# (never globally, so common, GoogleTest and an embedding project keep their own flags).
+# Compiler warnings: libdegitx's set, applied per target by rats_target_options()
+# (never globally, so libdegitx, GoogleTest and an embedding project keep their own flags).
 include(${PROJECT_SOURCE_DIR}/cmake/RatsWarnings.cmake)
 
 # Options
@@ -124,7 +124,7 @@ option(RATS_BITTORRENT "Build the BitTorrent client (src/librats/bittorrent, the
 option(RATS_DHT_SPIDER "Build DHT spider mode: an info-hash crawler inside the DHT" OFF)
 option(RATS_STORAGE "Enable distributed storage module" OFF)
 # Off by default, so a newer compiler's new warning never breaks a consumer's build; CI turns
-# it on. The embedded degitx common follows it.
+# it on. The embedded libdegitx follows it.
 option(RATS_WARNINGS_AS_ERRORS "Treat compiler warnings in librats' own targets as errors" OFF)
 
 # RATS_SEARCH_FEATURES used to switch on BitTorrent and the DHT spider together.
@@ -189,36 +189,36 @@ if(WIN32)
 endif()
 
 # Install rules and the find_package(rats) package. Declared here, ahead of the
-# install section at the end, because it also decides whether degitx common
+# install section at the end, because it also decides whether libdegitx
 # installs itself (below).
 option(RATS_INSTALL "Generate install rules and package config" ON)
 
 # -----------------------------------------------------------------------------
-# degitx common: the shared primitives librats is built on (COMMON_MIGRATION.md)
+# libdegitx: the shared primitives librats is built on (COMMON_MIGRATION.md)
 # -----------------------------------------------------------------------------
-# One copy of common per binary. Two copies link without a complaint (each symbol
+# One copy of libdegitx per binary. Two copies link without a complaint (each symbol
 # resolves to whichever archive the linker met first), and code compiled against
-# one version then runs on the other. So common is added only when nobody has
-# provided it yet: a project that uses common itself calls find_package(degitx) or
-# add_subdirectory(common) BEFORE adding librats, and librats builds on that copy.
+# one version then runs on the other. So libdegitx is added only when nobody has
+# provided it yet: a project that uses libdegitx itself calls find_package(degitx) or
+# add_subdirectory(libdegitx) BEFORE adding librats, and librats builds on that copy.
 #
-# RATS_COMMON_SOURCE_DIR points at another checkout of common, e.g. one being
+# RATS_DEGITX_SOURCE_DIR points at another checkout of libdegitx, e.g. one being
 # developed alongside librats, or the copy a package manager fetched separately
 # (a GitHub source tarball does not contain submodules).
-set(RATS_COMMON_SOURCE_DIR "${PROJECT_SOURCE_DIR}/external/common" CACHE PATH
-    "degitx common sources (default: the external/common submodule)")
+set(RATS_DEGITX_SOURCE_DIR "${PROJECT_SOURCE_DIR}/external/libdegitx" CACHE PATH
+    "libdegitx sources (default: the external/libdegitx submodule)")
 if(NOT TARGET degitx::core)
-    if(NOT EXISTS "${RATS_COMMON_SOURCE_DIR}/CMakeLists.txt")
+    if(NOT EXISTS "${RATS_DEGITX_SOURCE_DIR}/CMakeLists.txt")
         message(FATAL_ERROR
-            "librats: degitx common was not found at ${RATS_COMMON_SOURCE_DIR}. It is a git "
+            "librats: libdegitx was not found at ${RATS_DEGITX_SOURCE_DIR}. It is a git "
             "submodule: clone with `git clone --recursive`, or in an existing checkout run "
-            "`git submodule update --init`. To use another checkout of common, set "
-            "RATS_COMMON_SOURCE_DIR.")
+            "`git submodule update --init`. To use another checkout of libdegitx, set "
+            "RATS_DEGITX_SOURCE_DIR.")
     endif()
 
-    # A static librats installs a package whose `rats` target links common's
-    # targets, so common's package is installed with it (ADR 0019 in common). A
-    # shared librats carries its copy of common inside the library and exports
+    # A static librats installs a package whose `rats` target links libdegitx's
+    # targets, so libdegitx's package is installed with it (libdegitx ADR 0019). A
+    # shared librats carries its copy of libdegitx inside the library and exports
     # nothing that refers to it.
     if(RATS_INSTALL AND NOT RATS_SHARED_LIBRARY)
         set(DEGITX_INSTALL ON)
@@ -226,7 +226,7 @@ if(NOT TARGET degitx::core)
         set(DEGITX_INSTALL OFF)
     endif()
 
-    # common applies sanitizers per target and never reads the global flags that
+    # libdegitx applies sanitizers per target and never reads the global flags that
     # RATS_ENABLE_ASAN / RATS_ENABLE_TSAN set further down, so pass the choice on.
     # MSVC refuses to link instrumented and uninstrumented objects together.
     if(RATS_ENABLE_ASAN)
@@ -237,14 +237,14 @@ if(NOT TARGET degitx::core)
 
     set(DEGITX_WARNINGS_AS_ERRORS ${RATS_WARNINGS_AS_ERRORS})
 
-    set(_rats_added_common ON)
+    set(_rats_added_degitx ON)
 
     # Without install rules only what `rats` links gets built; with them, all of
-    # common is installed, so all of it has to be built.
+    # libdegitx is installed, so all of it has to be built.
     if(DEGITX_INSTALL)
-        add_subdirectory("${RATS_COMMON_SOURCE_DIR}" "${PROJECT_BINARY_DIR}/external/common")
+        add_subdirectory("${RATS_DEGITX_SOURCE_DIR}" "${PROJECT_BINARY_DIR}/external/libdegitx")
     else()
-        add_subdirectory("${RATS_COMMON_SOURCE_DIR}" "${PROJECT_BINARY_DIR}/external/common"
+        add_subdirectory("${RATS_DEGITX_SOURCE_DIR}" "${PROJECT_BINARY_DIR}/external/libdegitx"
                          EXCLUDE_FROM_ALL)
     endif()
 endif()
@@ -454,7 +454,7 @@ set(LIBRARY_SOURCES
     src/librats/mdns/mdns.cpp
 
 # crypto/ — the primitives (SHA, BLAKE2, ChaCha20-Poly1305, X25519, HKDF, CRC) are degitx
-# common's; digest.h adapts its digests to librats' byte arrays
+# libdegitx's; digest.h adapts its digests to librats' byte arrays
     src/librats/crypto/digest.h
 
 # crypto/ — Noise Protocol framework (Noise_XX transport encryption)
@@ -598,9 +598,9 @@ target_include_directories(rats
 find_package(Threads REQUIRED)
 target_link_libraries(rats PUBLIC Threads::Threads)
 
-# degitx common. Only the components librats uses, so an embedding build compiles
-# no more of common than it needs; the installed ratsConfig.cmake asks for the same
-# list. PUBLIC for the static library, whose consumers link common themselves;
+# libdegitx. Only the components librats uses, so an embedding build compiles
+# no more of libdegitx than it needs; the installed ratsConfig.cmake asks for the same
+# list. PUBLIC for the static library, whose consumers link libdegitx themselves;
 # PRIVATE for the shared one, which contains its copy.
 set(RATS_DEGITX_COMPONENTS core crypto json log sys)
 list(TRANSFORM RATS_DEGITX_COMPONENTS PREPEND "degitx::" OUTPUT_VARIABLE _rats_degitx_targets)
@@ -611,13 +611,13 @@ else()
 endif()
 unset(_rats_degitx_targets)
 
-# The common version this build compiles against, for ratsConfig.cmake. It comes
-# from common's own project() when librats added it, or from find_package(degitx).
+# The libdegitx version this build compiles against, for ratsConfig.cmake. It comes
+# from libdegitx's own project() when librats added it, or from find_package(degitx).
 if(DEFINED degitx_VERSION)
     set(RATS_DEGITX_VERSION "${degitx_VERSION}")
-elseif(_rats_added_common)
-    get_directory_property(RATS_DEGITX_VERSION DIRECTORY "${RATS_COMMON_SOURCE_DIR}"
-                           DEFINITION degitx_common_VERSION)
+elseif(_rats_added_degitx)
+    get_directory_property(RATS_DEGITX_VERSION DIRECTORY "${RATS_DEGITX_SOURCE_DIR}"
+                           DEFINITION libdegitx_VERSION)
 endif()
 
 # 64-bit atomics: on 32-bit targets (e.g. ppc, armv7, x86, mips) an 8-byte
@@ -804,7 +804,7 @@ if(RATS_BUILD_TESTS)
         tests/test_os.cpp
         tests/test_fs.cpp
         tests/test_main.cpp
-# Noise Protocol tests (the primitives are tested in degitx common)
+# Noise Protocol tests (the primitives are tested in libdegitx)
         tests/test_noise.cpp
 # NAT traversal tests (STUN)
         tests/test_stun.cpp
@@ -951,7 +951,7 @@ endif()
 # -----------------------------------------------------------------------------
 # Install / export configuration (consumed by vcpkg, Conan, and find_package)
 # -----------------------------------------------------------------------------
-# RATS_INSTALL is declared next to degitx common, near the top.
+# RATS_INSTALL is declared next to libdegitx, near the top.
 if(RATS_INSTALL)
     include(CMakePackageConfigHelpers)
 
@@ -993,8 +993,8 @@ if(RATS_INSTALL)
     )
 
     # ratsConfig.cmake finds the degitx package that a static `rats` links, at the
-    # version this build compiled against (common is 0.x: one minor version
-    # matches). A shared `rats` contains common and needs nothing.
+    # version this build compiled against (libdegitx is 0.x: one minor version
+    # matches). A shared `rats` contains libdegitx and needs nothing.
     if(RATS_SHARED_LIBRARY)
         set(RATS_PACKAGE_DEGITX_COMPONENTS "")
     else()

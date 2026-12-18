@@ -3,8 +3,8 @@
 include(CMakeFindDependencyMacro)
 find_dependency(Threads)
 
-# A static rats links degitx common's targets, so find common first. It is found
-# at the version librats was compiled against: common is 0.x, so its package
+# A static rats links libdegitx's targets, so find libdegitx first. It is found
+# at the version librats was compiled against: libdegitx is 0.x, so its package
 # accepts only the same minor version.
 set(_rats_degitx_components "@RATS_PACKAGE_DEGITX_COMPONENTS@")
 if(_rats_degitx_components)

@@ -9,13 +9,13 @@ on:
     types: [created]
 
 jobs:
-  # degitx common's style on the modules converted so far (tools/lint-allowlist.txt).
+  # libdegitx's style on the modules converted so far (tools/lint-allowlist.txt).
   lint:
     name: clang-format / clang-tidy
     runs-on: ubuntu-24.04
     env:
-      CLANG_FORMAT_VERSION: 23.1.5   # the version common's CI pins; others format differently
-      LLVM_VERSION: 19               # clang-tidy, as in common's CI
+      CLANG_FORMAT_VERSION: 23.1.5   # the version libdegitx's CI pins; others format differently
+      LLVM_VERSION: 19               # clang-tidy, as in libdegitx's CI
     steps:
       - uses: actions/checkout@v4
         with:
@@ -60,7 +60,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          submodules: recursive   # degitx common, in external/common
+          submodules: recursive   # libdegitx, in external/libdegitx
       
       - name: Set architecture (Unix)
         if: runner.os != 'Windows'
@@ -115,7 +115,7 @@ jobs:
           ctest --output-on-failure -C ${{ matrix.build-type }}
 
       # What a find_package(rats) consumer gets: the installed package must find
-      # degitx common on its own and link (test_package links every exported class).
+      # libdegitx on its own and link (test_package links every exported class).
       - name: Check the installed package
         if: matrix.build-type == 'Release'
         shell: bash
@@ -133,7 +133,7 @@ jobs:
       - name: Prepare artifacts (Linux)
         if: runner.os == 'Linux' && matrix.build-type == 'Release'
         run: |
-          # An install prefix: librats and degitx common's archives, the headers of
+          # An install prefix: librats and libdegitx's archives, the headers of
           # both (generated ones included), the CMake packages and rats.pc.
           cmake --install build --config Release --prefix artifacts/linux
           cp build/bin/rats-client artifacts/linux/
@@ -148,7 +148,7 @@ jobs:
       - name: Prepare artifacts (Windows)
         if: runner.os == 'Windows' && matrix.build-type == 'Release'
         run: |
-          # An install prefix: librats and degitx common's libraries, the headers of
+          # An install prefix: librats and libdegitx's libraries, the headers of
           # both (generated ones included), the CMake packages and rats.pc.
           cmake --install build --config Release --prefix artifacts/windows
           cp build/bin/Release/rats-client.exe artifacts/windows/
@@ -163,7 +163,7 @@ jobs:
       - name: Prepare artifacts (macOS)
         if: runner.os == 'macOS' && matrix.build-type == 'Release'
         run: |
-          # An install prefix: librats and degitx common's archives, the headers of
+          # An install prefix: librats and libdegitx's archives, the headers of
           # both (generated ones included), the CMake packages and rats.pc.
           cmake --install build --config Release --prefix artifacts/macos
           cp build/bin/rats-client artifacts/macos/

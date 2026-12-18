@@ -38,7 +38,7 @@ Pod::Spec.new do |s|
   s.authors      = "librats"
   s.homepage     = "https://github.com/DEgITx/librats"
   s.platforms    = { :ios => "16.3" }
-  # submodules: the core build needs degitx common (external/common).
+  # submodules: the core build needs libdegitx (external/libdegitx).
   s.source       = { :git => "https://github.com/DEgITx/librats.git", :tag => "v#{s.version}", :submodules => true }
 
   # The binding's own C++, the one implementation shared with Android.

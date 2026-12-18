@@ -108,7 +108,7 @@ cmake --build .
 
 ### C++ Style Guide
 
-librats is moving to degitx common's style (`.clang-format`, `.clang-tidy`; see
+librats is moving to libdegitx's style (`.clang-format`, `.clang-tidy`; see
 `COMMON_MIGRATION.md`) one module at a time. The modules converted so far are listed in
 `tools/lint-allowlist.txt`, and CI keeps them formatted and clean under clang-tidy:
 
@@ -155,7 +155,7 @@ namespace librats { }
 #include "librats/core/address.h"  // librats first — always the full "librats/..."
 #include "librats/node/config.h"    // path, even for a sibling
 
-#include <degitx/core/result.hpp>   // then degitx common
+#include <degitx/core/result.hpp>   // then libdegitx
 
 #include <winsock2.h>               // then system and other libraries
                                     // (clang-format keeps winsock2.h first)
@@ -200,7 +200,7 @@ void connect(const std::string& host, uint16_t port);
 #### Error Handling
 
 - A call that can fail returns `Status`, or `Result<T>` when it has a value to give
-  (`librats/core/result.h`: degitx common's error model). librats throws nothing.
+  (`librats/core/result.h`: libdegitx's error model). librats throws nothing.
 - The error carries a category to branch on (`Errc`) and says what failed: the OS
   error where there is one, and what was being done.
 - Not everything is an error: backpressure stays a `bool`, a lookup that finds
@@ -326,7 +326,7 @@ Ensure your changes work on all platforms by checking CI results.
    ```
 
 6. **Check for compiler warnings**: configure with `-DRATS_WARNINGS_AS_ERRORS=ON`, as CI does.
-   librats is built with degitx common's warning set (`cmake/RatsWarnings.cmake`: `/W4` on MSVC,
+   librats is built with libdegitx's warning set (`cmake/RatsWarnings.cmake`: `/W4` on MSVC,
    `-Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow -Wold-style-cast …`
    elsewhere), and the 32-bit Android ABIs see conversions a 64-bit build does not
 
@@ -442,7 +442,7 @@ librats/
 │   │   ├── dht/               # Kademlia + KRPC
 │   │   ├── mdns/              # Multicast DNS
 │   │   ├── nat/               # STUN, UPnP, NAT-PMP
-│   │   ├── crypto/            # the Noise framework (primitives are degitx common's)
+│   │   ├── crypto/            # the Noise framework (primitives are libdegitx's)
 │   │   ├── bittorrent/        # BitTorrent (gated by RATS_BITTORRENT)
 │   │   ├── storage/           # Distributed KV store (gated by RATS_STORAGE)
 │   │   ├── bindings/          # rats.{h,cpp} — the C ABI all FFI bindings use

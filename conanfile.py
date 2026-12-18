@@ -44,13 +44,13 @@ class LibratsConan(ConanFile):
         "examples/*",
         "version.rc.in",
         "LICENSE",
-        # degitx common, the external/common submodule: what a subproject build
+        # libdegitx, the external/libdegitx submodule: what a subproject build
         # of it reads. Its tests, benchmarks and docs are not built then.
-        "external/common/CMakeLists.txt",
-        "external/common/LICENSE",
-        "external/common/THIRD_PARTY_NOTICES.md",
-        "external/common/cmake/*",
-        "external/common/src/*",
+        "external/libdegitx/CMakeLists.txt",
+        "external/libdegitx/LICENSE",
+        "external/libdegitx/THIRD_PARTY_NOTICES.md",
+        "external/libdegitx/cmake/*",
+        "external/libdegitx/src/*",
     )
 
     def config_options(self):
@@ -104,10 +104,10 @@ class LibratsConan(ConanFile):
         copy(self, "LICENSE",
              src=self.source_folder,
              dst=os.path.join(self.package_folder, "licenses"))
-        # A static librats ships degitx common's libraries, so its license too.
+        # A static librats ships libdegitx's libraries, so its license too.
         copy(self, "LICENSE",
-             src=os.path.join(self.source_folder, "external", "common"),
-             dst=os.path.join(self.package_folder, "licenses", "degitx-common"))
+             src=os.path.join(self.source_folder, "external", "libdegitx"),
+             dst=os.path.join(self.package_folder, "licenses", "libdegitx"))
 
     def package_info(self):
         self.cpp_info.set_property("cmake_file_name", "rats")
@@ -133,7 +133,7 @@ class LibratsConan(ConanFile):
     def _link_line(self):
         """Libraries in the package and system libraries, in link order.
 
-        A static librats needs degitx common's archives and the system libraries
+        A static librats needs libdegitx's archives and the system libraries
         both link. The build lists them in the rats.pc it installs, derived from
         its own link graph (cmake/RatsPkgConfig.cmake), so they are read from
         there instead of being repeated here. A shared librats lists only itself.

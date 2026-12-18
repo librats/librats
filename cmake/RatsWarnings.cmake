@@ -1,9 +1,9 @@
 # Compiler warnings and conformance flags of librats' own targets.
 #
-# The same set as degitx common's (cmake/DegitxCompiler.cmake in external/common): librats is
-# migrating onto common and its code is held to the same standard. Keep the lists in sync with
-# common's when they change there. Applied per target, never through add_compile_options() or
-# CMAKE_<LANG>_FLAGS, so neither common's targets nor GoogleTest nor a consumer that embeds
+# The same set as libdegitx's (cmake/DegitxCompiler.cmake in external/libdegitx): librats is
+# migrating onto libdegitx and its code is held to the same standard. Keep the lists in sync with
+# libdegitx's when they change there. Applied per target, never through add_compile_options() or
+# CMAKE_<LANG>_FLAGS, so neither libdegitx's targets nor GoogleTest nor a consumer that embeds
 # librats inherit them.
 #
 # C sources (the vendored primitives in src/librats/crypto) get only the base set: they are
@@ -44,7 +44,7 @@ set(_rats_warnings_clang_cl
     -Wshadow -Wconversion -Wsign-conversion -Wold-style-cast -Wundef ${_rats_warnings_clang_only})
 
 # rats_target_options(<target>): warnings (errors with RATS_WARNINGS_AS_ERRORS) and, for MSVC,
-# the standard-conformance switches common is built with. A list inside a generator expression
+# the standard-conformance switches libdegitx is built with. A list inside a generator expression
 # is quoted, or CMake would split the expression at its semicolons.
 function(rats_target_options target)
     set(cxx "$<COMPILE_LANGUAGE:CXX>")

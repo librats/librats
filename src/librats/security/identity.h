@@ -18,7 +18,7 @@
 namespace librats {
 
 // NOLINTBEGIN(cppcoreguidelines-pro-bounds-array-to-pointer-decay): NoiseKeyPair holds C arrays
-// (vendored Noise API) until Noise moves onto common's crypto (COMMON_MIGRATION.md, step 1.4).
+// (vendored Noise API) until Noise moves onto libdegitx's crypto (COMMON_MIGRATION.md, step 1.4).
 struct RATS_API Identity {
     librats::NoiseKeyPair static_keypair;
     PeerId id;

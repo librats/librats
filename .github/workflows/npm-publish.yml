@@ -23,7 +23,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.inputs.tag || github.ref }}
-          submodules: recursive   # degitx common, in external/common
+          submodules: recursive   # libdegitx, in external/libdegitx
       
       - name: Setup Node.js
         uses: actions/setup-node@v4

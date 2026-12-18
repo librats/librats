@@ -40,7 +40,7 @@
       "conditions": [
         ["OS=='win'", {
           # Link what scripts/build-librats.js installed: rats.lib (built with
-          # RATS_BINDINGS=ON, so the rats_* C ABI is inside), degitx common's
+          # RATS_BINDINGS=ON, so the rats_* C ABI is inside), libdegitx's
           # libraries and the system libraries, as rats.pc lists them.
           "configurations": {
             "Debug": {
@@ -74,7 +74,7 @@
           ]
         }],
         ["OS=='linux'", {
-          # librats, degitx common and the system libraries, in link order, as
+          # librats, libdegitx and the system libraries, in link order, as
           # rats.pc lists them (see scripts/librats-link.js).
           "libraries": [
             "<!@(node scripts/librats-link.js Release)"

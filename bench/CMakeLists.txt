@@ -173,17 +173,17 @@ else()
                     "(pass -DBENCH_NOISEC_DIR=/path/to/noise-c)")
 endif()
 
-# ── degitx common ────────────────────────────────────────────────────────────
+# ── libdegitx ────────────────────────────────────────────────────────────
 #
 # librats is built on it, so the headers the micro-suites compile reach it too
 # (core/result.h, dht/id.h, …), and bench_crypto measures its crypto. Added the
 # way the librats tree adds it (and before it, so the librats subproject below
-# reuses this copy): RATS_COMMON_SOURCE_DIR picks another checkout.
-set(RATS_COMMON_SOURCE_DIR "${LIBRATS_ROOT}/external/common" CACHE PATH
-    "degitx common sources (default: the external/common submodule)")
+# reuses this copy): RATS_DEGITX_SOURCE_DIR picks another checkout.
+set(RATS_DEGITX_SOURCE_DIR "${LIBRATS_ROOT}/external/libdegitx" CACHE PATH
+    "libdegitx sources (default: the external/libdegitx submodule)")
 if(NOT TARGET degitx::core)
     set(DEGITX_INSTALL OFF)
-    add_subdirectory("${RATS_COMMON_SOURCE_DIR}" common_build EXCLUDE_FROM_ALL)
+    add_subdirectory("${RATS_DEGITX_SOURCE_DIR}" libdegitx_build EXCLUDE_FROM_ALL)
 endif()
 
 # ── The code under test ──────────────────────────────────────────────────────
@@ -198,7 +198,7 @@ set(IO_UNDER_TEST
     ${LIBRATS_ROOT}/src/librats/wire/frame.cpp                   # needs htonl -> ws2_32
 )
 
-# librats' crypto primitives are degitx common's (linked by add_bench, built in
+# librats' crypto primitives are libdegitx's (linked by add_bench, built in
 # this tree's configuration). The noise-c reference primitives, each symbol-isolated behind nc_* (baseline/).
 set(NOISEC_REF
     baseline/noisec_sha256.c

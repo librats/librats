@@ -10,8 +10,8 @@
 # matches -- the problem an XCFramework exists to solve. The macOS slice is what
 # lets `swift test` run the package's tests on the Mac itself.
 #
-# Each slice's library is ONE archive: librats plus the degitx common archives it
-# needs (the external/common submodule), merged with libtool, so a consumer of the
+# Each slice's library is ONE archive: librats plus the libdegitx archives it
+# needs (the external/libdegitx submodule), merged with libtool, so a consumer of the
 # XCFramework links a single library as before. The list is the Libs line of the
 # rats.pc the slice installs, which the librats build derives from its link graph.
 #

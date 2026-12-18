@@ -1,4 +1,4 @@
-# Paths (git pathspecs: directories or files) held to degitx common's style: clang-format
+# Paths (git pathspecs: directories or files) held to libdegitx's style: clang-format
 # (.clang-format) and, for sources under src/, clang-tidy (.clang-tidy). Checked by
 # `python3 tools/lint.py format|tidy` in CI. A module is added here in the change that
 # reformats it and clears its clang-tidy findings (COMMON_MIGRATION.md, step 0.6b); new files

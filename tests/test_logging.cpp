@@ -1,5 +1,5 @@
 // The C ABI's logging: the level, the file and the callback (rats.h, "Logging"). The logger
-// itself is degitx common's and tested there; these tests cover what librats adds to it.
+// itself is libdegitx's and tested there; these tests cover what librats adds to it.
 // Each test case runs as its own process (gtest_discover_tests), so the process-wide logger
 // starts clean in every one.
 

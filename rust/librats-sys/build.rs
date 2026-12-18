@@ -5,8 +5,8 @@
 //! listing sources itself. So this script configures that project, installs it
 //! into OUT_DIR and links the static library it produces.
 //!
-//! librats is not one archive: it needs degitx common's archives (the
-//! `external/common` submodule) and the system libraries both use. The install
+//! librats is not one archive: it needs libdegitx's archives (the
+//! `external/libdegitx` submodule) and the system libraries both use. The install
 //! lists them, in link order, in `lib/pkgconfig/rats.pc`; that list is what gets
 //! linked, so it is never repeated here.
 //!
@@ -50,11 +50,11 @@ fn build_from_source() -> PathBuf {
             root.display()
         );
     }
-    if !root.join("external/common/CMakeLists.txt").is_file() {
+    if !root.join("external/libdegitx/CMakeLists.txt").is_file() {
         panic!(
-            "degitx common is missing from {}. It is a git submodule: run \
+            "libdegitx is missing from {}. It is a git submodule: run \
              `git submodule update --init` in the librats checkout.",
-            root.join("external/common").display()
+            root.join("external/libdegitx").display()
         );
     }
     for path in [
@@ -62,9 +62,9 @@ fn build_from_source() -> PathBuf {
         "cmake",
         "src/librats",
         "version.rc.in",
-        "external/common/CMakeLists.txt",
-        "external/common/cmake",
-        "external/common/src",
+        "external/libdegitx/CMakeLists.txt",
+        "external/libdegitx/cmake",
+        "external/libdegitx/src",
     ] {
         println!("cargo:rerun-if-changed={}", root.join(path).display());
     }
@@ -120,14 +120,14 @@ fn link_prebuilt(prefix: &Path) -> PathBuf {
         Ok("static") | Err(_) => "static",
         Ok(other) => panic!("LIBRATS_LINK must be `static` or `dylib`, not `{other}`"),
     };
-    // A shared librats is linked alone: common and the system libraries are
+    // A shared librats is linked alone: libdegitx and the system libraries are
     // already linked into it.
     if kind == "dylib" || !link_from_pkg_config(prefix) {
         println!("cargo:rustc-link-search=native={}", prefix.join("lib").display());
         println!("cargo:rustc-link-lib={kind}=rats");
         if kind == "static" {
             // An install from before rats.pc existed, i.e. before librats used
-            // degitx common: only the system libraries it linked then.
+            // libdegitx: only the system libraries it linked then.
             link_system_fallback();
         }
     }
@@ -135,7 +135,7 @@ fn link_prebuilt(prefix: &Path) -> PathBuf {
 }
 
 /// Links what `<prefix>/lib/pkgconfig/rats.pc` lists, in its order: librats,
-/// degitx common's archives and the system libraries. Returns false when the
+/// libdegitx's archives and the system libraries. Returns false when the
 /// prefix has no rats.pc.
 fn link_from_pkg_config(prefix: &Path) -> bool {
     let pc = prefix.join("lib").join("pkgconfig").join("rats.pc");

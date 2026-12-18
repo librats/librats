@@ -1,13 +1,13 @@
 # rats.pc: the link line of an installed librats, for builds that do not use CMake.
 #
-# A static librats is not one archive: it needs degitx common's archives and the
+# A static librats is not one archive: it needs libdegitx's archives and the
 # system libraries that both link. CMake consumers get all of that from the
 # exported targets; everyone else (node-gyp, Cargo, a Makefile, an Xcode project)
 # reads it from this file, either through pkg-config or by parsing the Libs line.
 #
 # The list is not written by hand. rats_write_pkg_config() walks the link graph of
 # the `rats` target, so a component that librats starts to use, or a system library
-# common adds, shows up here without anyone editing this file.
+# libdegitx adds, shows up here without anyone editing this file.
 
 include_guard(GLOBAL)
 
@@ -47,7 +47,7 @@ function(_rats_pc_visit item)
         # to be on the final link line.
         get_target_property(deps "${item}" LINK_LIBRARIES)
     else()
-        # An imported library (common found with find_package, for one) has a file
+        # An imported library (libdegitx found with find_package, for one) has a file
         # this project knows nothing about. Such a build is a CMake consumer anyway.
         set_property(GLOBAL PROPERTY _RATS_PC_UNSUPPORTED "${item}")
         return()
@@ -72,7 +72,7 @@ function(rats_write_pkg_config target)
 
     get_target_property(type "${target}" TYPE)
     if(type STREQUAL "SHARED_LIBRARY")
-        # The shared library already contains common and is linked against the
+        # The shared library already contains libdegitx and is linked against the
         # system libraries; a consumer links it alone.
         set(libs "-l$<TARGET_FILE_BASE_NAME:${target}>")
     else()

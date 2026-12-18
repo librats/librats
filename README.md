@@ -208,7 +208,7 @@ Two nodes whose `protocol` id differs cannot complete a handshake — a cheap, c
 
 ### 3. Typed JSON messaging
 
-Attach the `MessageJson` subsystem and reach it through `node.json()`. Payloads are [degitx common](https://github.com/DEgITx/common)'s `json::Value` documents.
+Attach the `MessageJson` subsystem and reach it through `node.json()`. Payloads are [libdegitx](https://github.com/DEgITx/libdegitx)'s `json::Value` documents.
 
 ```cpp
 #include <librats/node/node.h>
@@ -489,7 +489,7 @@ both are clamped to that assumption for the default 8 MiB queue.
 
 `Node` (in `node/node.h`) owns the reactor pool, the security provider, the peer directory and the message router. `connect`/`send`/`broadcast` are non-blocking and thread-safe; event callbacks run on a reactor thread, so **register them before `start()`**.
 
-**Errors.** A call that can fail returns `librats::Status`, or `Result<T>` when it has a value to give — the error model of [degitx common](https://github.com/DEgITx/common) (`core/result.h`; the API mirrors `std::expected`). Branch on the category, `error == Errc::not_found`; `error.message()` says what failed and why, with the OS error where there is one. librats throws nothing. What is not a failure stays out of it: `send()` returning whether the peer still has room is backpressure, a lookup that finds nothing is `std::optional`.
+**Errors.** A call that can fail returns `librats::Status`, or `Result<T>` when it has a value to give — the error model of [libdegitx](https://github.com/DEgITx/libdegitx) (`core/result.h`; the API mirrors `std::expected`). Branch on the category, `error == Errc::not_found`; `error.message()` says what failed and why, with the OS error where there is one. librats throws nothing. What is not a failure stays out of it: `send()` returning whether the peer still has room is backpressure, a lookup that finds nothing is `std::optional`.
 
 ```cpp
 // Construction
@@ -690,7 +690,7 @@ Each subsystem is attached with `node.add_subsystem(std::make_unique<T>(...))` *
 
 ### Logging
 
-librats logs through [degitx common's `degitx::log`](https://github.com/DEgITx/common/blob/main/docs/components/log.md), under categories named `rats.<module>` (`rats.node`, `rats.udp`, `rats.dht.find`, …; the full list is in `core/log.h`). A C++ program chooses where the log goes; until it adds a sink, librats prints nothing:
+librats logs through [libdegitx's `degitx::log`](https://github.com/DEgITx/libdegitx/blob/main/docs/components/log.md), under categories named `rats.<module>` (`rats.node`, `rats.udp`, `rats.dht.find`, …; the full list is in `core/log.h`). A C++ program chooses where the log goes; until it adds a sink, librats prints nothing:
 
 ```cpp
 #include <degitx/log/log.hpp>
@@ -877,8 +877,8 @@ Need another language? Anything with a C FFI (Rust, Go, C#, Zig, …) binds [`ra
     `g++-14` and configure with `CC=gcc-14 CXX=g++-14`
   - Clang 19+ (Linux), Xcode 16+ (macOS), Android NDK r28+
   - Visual Studio 2022 17.14+ (Windows)
-- **Git**. librats is built on [degitx common](https://github.com/DEgITx/common), a
-  library of shared C++20 primitives, which is the `external/common` git submodule:
+- **Git**. librats is built on [libdegitx](https://github.com/DEgITx/libdegitx), a
+  library of shared C++20 primitives, which is the `external/libdegitx` git submodule:
   clone with `--recursive`, or run `git submodule update --init` in an existing
   checkout. A copy of the sources without it stops at configure time and says so.
 
@@ -924,7 +924,7 @@ cmake .. -DCMAKE_BUILD_TYPE=Release
 | `RATS_BUILD_EXAMPLES` | `OFF` | Build the `examples/` programs |
 | `RATS_ENABLE_ASAN` | `OFF` | Enable AddressSanitizer for memory debugging |
 | `RATS_ENABLE_TSAN` | `OFF` | Enable ThreadSanitizer for data-race debugging |
-| `RATS_WARNINGS_AS_ERRORS` | `OFF` | Treat compiler warnings as errors in librats and the embedded degitx common (CI turns it on) |
+| `RATS_WARNINGS_AS_ERRORS` | `OFF` | Treat compiler warnings as errors in librats and the embedded libdegitx (CI turns it on) |
 | `RATS_BINDINGS` | `ON` | Build the C API bindings for FFI support |
 | `RATS_CROSSCOMPILING` | `OFF` | Force cross-compilation flags |
 | `RATS_SHARED_LIBRARY` | `OFF` | Build as shared library (.dll/.so/.dylib) |
@@ -932,8 +932,8 @@ cmake .. -DCMAKE_BUILD_TYPE=Release
 | `RATS_BITTORRENT` | `OFF` | Enable the BitTorrent client: the `Bittorrent` subsystem and `rats_bt_*` in the C API |
 | `RATS_DHT_SPIDER` | `OFF` | Enable DHT spider mode, an info-hash crawler (`DhtClient::set_spider_mode` and the rest of the `spider_*` calls) |
 | `RATS_STORAGE` | `OFF` | Enable the distributed key-value storage subsystem |
-| `RATS_INSTALL` | `ON` | Generate `install()` rules, the `rats::rats` CMake package and `rats.pc`; a static build installs degitx common's package with it |
-| `RATS_COMMON_SOURCE_DIR` | `external/common` | Where degitx common's sources are, if not in the submodule (another checkout, or a copy a package manager fetched) |
+| `RATS_INSTALL` | `ON` | Generate `install()` rules, the `rats::rats` CMake package and `rats.pc`; a static build installs libdegitx's package with it |
+| `RATS_DEGITX_SOURCE_DIR` | `external/libdegitx` | Where libdegitx's sources are, if not in the submodule (another checkout, or a copy a package manager fetched) |
 
 **Examples:**
 
@@ -1009,10 +1009,10 @@ target_link_libraries(my_p2p_app PRIVATE rats)
 # Include directories are propagated automatically (use #include <librats/node/node.h>).
 ```
 
-If your application uses degitx common itself, make it available **before** adding
+If your application uses libdegitx itself, make it available **before** adding
 librats (`find_package(degitx)` or `add_subdirectory` of your copy): librats then
 builds on that copy instead of its own. A program must contain one common. Two
-copies link without an error, so `Node` checks at construction that the common
+copies link without an error, so `Node` checks at construction that the libdegitx
 it runs on is the one it was compiled against, and aborts with a message if not.
 
 #### Method 3: vcpkg
@@ -1036,7 +1036,7 @@ overlay port with `vcpkg install librats --overlay-ports=<path-to-librats>/ports
 #### Without CMake: `rats.pc`
 
 `cmake --install` also writes `<prefix>/lib/pkgconfig/rats.pc`. A static librats is
-not one archive: it needs degitx common's archives and the system libraries both
+not one archive: it needs libdegitx's archives and the system libraries both
 use, in a fixed order, and the `Libs` line lists exactly that, derived from the
 build's own link graph:
 
@@ -1207,11 +1207,11 @@ make -j$(nproc)
 
 This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
 
-librats is built on [degitx common](https://github.com/DEgITx/common) (MIT), which a static build contains; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+librats is built on [libdegitx](https://github.com/DEgITx/libdegitx) (MIT), which a static build contains; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## 🙏 Acknowledgments
 
 - **libtorrent**: a huge source of inspiration for librats' DHT and BitTorrent stacks. Many algorithmic ideas and improvements — the traversal/lookup algorithm, the ordered-bucket routing table, IP-diversity admission and other hardening details — are borrowed from its battle-tested design. Big thanks to the libtorrent team for their outstanding work.
-- **[noise-c](https://github.com/rweather/noise-c)** by Rhys Weatherley / Southern Storm Software: the reference librats' Noise Protocol implementation was written against. Its ChaCha20, SHA-2 and BLAKE2 code, with [curve25519-donna](https://github.com/agl/curve25519-donna) by Adam Langley and [poly1305-donna](https://github.com/floodyberry/poly1305-donna) by Andrew Moon, was librats' crypto until it moved onto degitx common; noise-c remains the benchmark reference.
+- **[noise-c](https://github.com/rweather/noise-c)** by Rhys Weatherley / Southern Storm Software: the reference librats' Noise Protocol implementation was written against. Its ChaCha20, SHA-2 and BLAKE2 code, with [curve25519-donna](https://github.com/agl/curve25519-donna) by Adam Langley and [poly1305-donna](https://github.com/floodyberry/poly1305-donna) by Andrew Moon, was librats' crypto until it moved onto libdegitx; noise-c remains the benchmark reference.
 - **Contributors**: everyone who has helped make librats better
 

@@ -29,7 +29,7 @@ static std::string format_key_prefix(const uint8_t* key) {
     return degitx::hex_encode(std::as_bytes(std::span{key, 4}));
 }
 
-/* Secure memory zeroing: common's, which the optimizer cannot remove */
+/* Secure memory zeroing: libdegitx's, which the optimizer cannot remove */
 static void secure_zero(void* ptr, size_t len) {
     degitx::crypto::secure_zero(std::span{static_cast<std::byte*>(ptr), len});
 }
@@ -55,7 +55,7 @@ static void noise_hkdf2(const uint8_t chaining_key[NOISE_HASH_SIZE], const uint8
     degitx::crypto::secure_zero(okm);
 }
 
-/* Bytes of a buffer, for common's crypto (which takes std::byte). */
+/* Bytes of a buffer, for libdegitx's crypto (which takes std::byte). */
 static std::span<const std::byte> bytes_of(const uint8_t* data, size_t len) {
     return std::as_bytes(std::span{data, len});
 }

@@ -41,7 +41,7 @@ bool bep42_prefix(const IpAddress& ip, uint8_t seed, uint8_t prefix[3]) {
     const int num = masked_octets(ip, octets);
     if (num == 0) return false;
     octets[0] |= static_cast<uint8_t>((seed & 0x7) << 5);
-    // CRC-32C (Castagnoli), as BEP 42 mandates: common's crc32c, which follows the
+    // CRC-32C (Castagnoli), as BEP 42 mandates: libdegitx's crc32c, which follows the
     // usual convention (reflected, init and final XOR 0xFFFFFFFF) the BEP 42 vectors use.
     const uint32_t c = degitx::crc32c(std::as_bytes(std::span{octets, static_cast<std::size_t>(num)}));
     prefix[0] = static_cast<uint8_t>((c >> 24) & 0xff);

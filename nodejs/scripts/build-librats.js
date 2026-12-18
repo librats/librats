@@ -140,7 +140,7 @@ try {
         '-DRATS_STATIC_LIBRARY=ON',
         '-DRATS_BINDINGS=ON',
         // The addon links an install prefix (build-native/stage/<config>): the
-        // archives of librats and degitx common, their headers, and rats.pc, which
+        // archives of librats and libdegitx, their headers, and rats.pc, which
         // binding.gyp reads the link line from (scripts/librats-link.js).
         '-DRATS_INSTALL=ON',
         '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL'

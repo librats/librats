@@ -1,4 +1,4 @@
-# degitx common's checks (external/common/.clang-tidy). CI runs them on the sources listed in
+# libdegitx's checks (external/libdegitx/.clang-tidy). CI runs them on the sources listed in
 # tools/lint-allowlist.txt (tools/lint.py tidy), which passes a header filter for those paths.
 Checks: >
   -*,
