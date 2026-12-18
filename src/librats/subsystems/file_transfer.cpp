@@ -30,7 +30,7 @@ constexpr size_t kHeaderSize = 1 + 8;
 Bytes message(uint8_t op, uint64_t id, size_t body = 0) {
     Bytes out(kHeaderSize);
     out[0] = op;
-    degitx::store_be(out.data() + 1, id);
+    degitx::write_be<uint64_t>(out.data() + 1, id);
     out.reserve(kHeaderSize + body);
     return out;
 }
@@ -250,12 +250,12 @@ uint64_t FileTransfer::start_send(std::shared_ptr<Outgoing> t) {
 
     Bytes m = message(OP_OFFER, id);
     m.push_back(t->is_directory ? 1 : 0);
-    degitx::append_be(m, t->total_bytes);
+    degitx::append_be<uint64_t>(m, t->total_bytes);
     append_name(m, t->name);
     degitx::append_be(m, static_cast<uint32_t>(t->files.size()));
     for (const auto& f : t->files) {
         append_name(m, f.relative_path);
-        degitx::append_be(m, f.size);
+        degitx::append_be<uint64_t>(m, f.size);
     }
     send_to(t->peer, m);
     DEGITX_LOG_INFO(kLogFileTransfer, "Offering {}{}' ({} file(s), {} B) [{}]",
@@ -401,9 +401,9 @@ void FileTransfer::run_send(const std::shared_ptr<Outgoing>& t) {
         const uint32_t want = static_cast<uint32_t>(std::min<uint64_t>(config_.chunk_size, file_size - offset));
         m.resize(kChunkHeader + want);  // no realloc: capacity was reserved up front
         m[0] = OP_CHUNK;
-        degitx::store_be(m.data() + 1, t->id);
-        degitx::store_be(m.data() + 9, static_cast<uint32_t>(file_index));
-        degitx::store_be(m.data() + 13, offset);
+        degitx::write_be<uint64_t>(m.data() + 1, t->id);
+        degitx::write_be(m.data() + 9, static_cast<uint32_t>(file_index));
+        degitx::write_be<uint64_t>(m.data() + 13, offset);
         if (fp.read(m.data() + kChunkHeader, want) != want) {
             DEGITX_LOG_ERROR(kLogFileTransfer, "read error on {} at {}", source, offset);
             send_complete(t->peer, t->id, false);
@@ -555,7 +555,7 @@ Status FileTransfer::accept_impl(const PeerId& from, uint64_t id, const std::str
     // It is appended rather than always present: a sender from before this existed
     // reads the three fields it knows and ignores the tail.
     Bytes m = response(id, true);
-    if (resume_from > 0) degitx::append_be(m, resume_from);
+    if (resume_from > 0) degitx::append_be<uint64_t>(m, resume_from);
     send_to(from, m);
     if (resume_from > 0)
         DEGITX_LOG_INFO(kLogFileTransfer, "Accepted transfer [{}] -> {}, resuming at {} B", id,
@@ -730,7 +730,7 @@ void FileTransfer::process_data(const std::shared_ptr<Incoming>& t, WriteJob& jo
 
     if (send_ack) {
         Bytes m = message(OP_PROGRESS, t->id, 8);
-        degitx::append_be(m, ack_bytes);
+        degitx::append_be<uint64_t>(m, ack_bytes);
         send_to(t->peer, m);
     }
     emit_progress(t);

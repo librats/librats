@@ -144,7 +144,7 @@ Bytes message(uint8_t op, uint32_t circuit, size_t body = 0) {
     Bytes out(kHeaderSize);
     out[0] = kVersion;
     out[1] = op;
-    degitx::store_be(out.data() + 2, circuit);
+    degitx::write_be<uint32_t>(out.data() + 2, circuit);
     out.reserve(kHeaderSize + body);
     return out;
 }
@@ -408,7 +408,7 @@ public:
 
     void circuit_send_credit(uint32_t circuit, uint32_t bytes) override {
         Bytes msg = message(kOpCredit, circuit, 4);
-        degitx::append_be(msg, bytes);
+        degitx::append_be<uint32_t>(msg, bytes);
         state_->send(carrier_, msg);
     }
 
@@ -461,7 +461,7 @@ void Relay::State::handle(const Peer& from, ByteView payload) {
     if (payload.data()[0] != kVersion) return;
 
     const uint8_t  op      = payload.data()[1];
-    const uint32_t circuit = degitx::load_be<uint32_t>(payload.data() + 2);
+    const uint32_t circuit = degitx::read_be<uint32_t>(payload.data() + 2);
     const ByteView body(payload.data() + kHeaderSize, payload.size() - kHeaderSize);
     const PeerId&  peer = from.id();
 
@@ -617,8 +617,8 @@ void Relay::State::handle_open(const PeerId& from, uint32_t circuit, ByteView bo
 
     Bytes msg = message(kOpIncoming, far_id, PeerId::kSize + 4 + 8);
     append_peer_id(msg, from);
-    degitx::append_be(msg, *window);
-    if (const uint64_t cid = meter->cid) degitx::append_be(msg, cid);
+    degitx::append_be<uint32_t>(msg, *window);
+    if (const uint64_t cid = meter->cid) degitx::append_be<uint64_t>(msg, cid);
     send(*dst, msg);
 }
 
@@ -682,8 +682,8 @@ void Relay::State::handle_incoming(const PeerId& from, uint32_t circuit, ByteVie
     // The id echoed is what tells the relay, and through it the client, that this
     // circuit is a datagram connection.
     Bytes msg = message(kOpAccept, circuit, 4 + 8);
-    degitx::append_be(msg, config.window);
-    if (cid != 0) degitx::append_be(msg, cid);
+    degitx::append_be<uint32_t>(msg, config.window);
+    if (cid != 0) degitx::append_be<uint64_t>(msg, cid);
     send(from, msg);
     DEGITX_LOG_INFO(kLogRelay, "Accepted a circuit from {} via {}{}", src->short_hex(),
                     from.short_hex(), (cid ? " (forwarded datagrams)" : ""));
@@ -722,8 +722,8 @@ void Relay::State::handle_accept(const PeerId& from, uint32_t circuit, ByteView 
         forwarded = 0;
     }
     Bytes msg = message(kOpAccept, forward->id, 4 + 8);
-    degitx::append_be(msg, *window);
-    if (forwarded != 0) degitx::append_be(msg, forwarded);
+    degitx::append_be<uint32_t>(msg, *window);
+    if (forwarded != 0) degitx::append_be<uint64_t>(msg, forwarded);
     send(forward->peer, msg);
 }
 
@@ -873,7 +873,7 @@ void Relay::State::handle_credit(const PeerId& from, uint32_t circuit, ByteView 
     if (ours) { wake(route, ours->on_credit(*granted)); return; }
     if (to && passed != 0) {
         Bytes msg = message(kOpCredit, to_id, 4);
-        degitx::append_be(msg, passed);
+        degitx::append_be<uint32_t>(msg, passed);
         send(*to, msg);
     }
 }
@@ -1091,7 +1091,7 @@ void Relay::State::advance(const PeerId& target) {
     const bool datagrams = circuits && transport_of(*network, via) == TransportKind::Udp;
     Bytes msg = message(kOpOpen, id, PeerId::kSize + 4 + 1);
     append_peer_id(msg, target);
-    degitx::append_be(msg, config.window);
+    degitx::append_be<uint32_t>(msg, config.window);
     msg.push_back(datagrams ? kOfferDatagrams : 0);
     send(via, msg);
 }
@@ -1470,7 +1470,7 @@ void Relay::State::tick() {
     for (const auto& [peer, circuit] : unanswered) abandon_leg(peer, circuit);
     for (const Credit& credit : credits) {
         Bytes msg = message(kOpCredit, credit.circuit, 4);
-        degitx::append_be(msg, credit.bytes);
+        degitx::append_be<uint32_t>(msg, credit.bytes);
         send(credit.to, msg);
     }
 }

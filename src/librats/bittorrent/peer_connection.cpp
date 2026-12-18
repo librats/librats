@@ -324,7 +324,7 @@ void PeerConnection::parse() {
 
     while (!closed_ && rx_.size() >= 4) {
         const std::uint8_t* const message = to_uint8(rx_.data()).data();
-        const std::uint32_t len = degitx::load_be<std::uint32_t>(message);
+        const std::uint32_t len = degitx::read_be<std::uint32_t>(message);
         if (len > kMaxMessageLen) { close("oversize message"); return; }
         if (rx_.size() < std::size_t(4) + len) {
             rx_need_ = std::size_t(4) + len;  // size rx_ for the whole message
@@ -418,7 +418,7 @@ void PeerConnection::dispatch(MessageId id, const std::uint8_t* payload, std::ui
         case MessageId::Have: {
             if (len != 4) return bad();
             piece_state_begun_ = true;  // a HAVE begins the piece-state flow; a later bitfield is invalid
-            const std::uint32_t piece = degitx::load_be<std::uint32_t>(payload);
+            const std::uint32_t piece = degitx::read_be<std::uint32_t>(payload);
             // Only act on a HAVE that actually flips a bit. A redundant HAVE (a piece
             // the peer already advertised, via bitfield or an earlier HAVE) is legal on
             // the wire, but re-notifying the observer would inc availability a second
@@ -447,25 +447,25 @@ void PeerConnection::dispatch(MessageId id, const std::uint8_t* payload, std::ui
         }
         case MessageId::Request: {
             if (len != 12) return bad();
-            if (obs_) obs_->on_request(*this, degitx::load_be<std::uint32_t>(payload), degitx::load_be<std::uint32_t>(payload + 4),
-                                       degitx::load_be<std::uint32_t>(payload + 8));
+            if (obs_) obs_->on_request(*this, degitx::read_be<std::uint32_t>(payload), degitx::read_be<std::uint32_t>(payload + 4),
+                                       degitx::read_be<std::uint32_t>(payload + 8));
             break;
         }
         case MessageId::Piece: {
             if (len < 8) return bad();
-            if (obs_) obs_->on_piece(*this, degitx::load_be<std::uint32_t>(payload), degitx::load_be<std::uint32_t>(payload + 4),
+            if (obs_) obs_->on_piece(*this, degitx::read_be<std::uint32_t>(payload), degitx::read_be<std::uint32_t>(payload + 4),
                                      ByteView(payload + 8, len - 8));
             break;
         }
         case MessageId::Cancel: {
             if (len != 12) return bad();
-            if (obs_) obs_->on_cancel(*this, degitx::load_be<std::uint32_t>(payload), degitx::load_be<std::uint32_t>(payload + 4),
-                                      degitx::load_be<std::uint32_t>(payload + 8));
+            if (obs_) obs_->on_cancel(*this, degitx::read_be<std::uint32_t>(payload), degitx::read_be<std::uint32_t>(payload + 4),
+                                      degitx::read_be<std::uint32_t>(payload + 8));
             break;
         }
         case MessageId::Port:
             if (len != 2) return bad();
-            if (obs_) obs_->on_port(*this, degitx::load_be<std::uint16_t>(payload));
+            if (obs_) obs_->on_port(*this, degitx::read_be<std::uint16_t>(payload));
             break;
         case MessageId::Extended:
             if (len < 1) return bad();
@@ -480,7 +480,7 @@ void PeerConnection::dispatch(MessageId id, const std::uint8_t* payload, std::ui
 
 void PeerConnection::send_message(MessageId id, const std::uint8_t* payload, std::uint32_t len) {
     std::uint8_t header[5];
-    degitx::store_be<std::uint32_t>(header, len + 1);
+    degitx::write_be<std::uint32_t>(header, len + 1);
     header[4] = std::uint8_t(id);
     queue(ByteView(header, 5));
     if (len) queue(ByteView(payload, len));
@@ -499,7 +499,7 @@ void PeerConnection::send_not_interested(){ am_interested_ = false;send_message(
 
 void PeerConnection::send_have(std::uint32_t piece) {
     std::uint8_t p[4];
-    degitx::store_be<std::uint32_t>(p, piece);
+    degitx::write_be<std::uint32_t>(p, piece);
     send_message(MessageId::Have, p, 4);
 }
 
@@ -509,9 +509,9 @@ void PeerConnection::send_bitfield(const Bitfield& bitfield) {
 
 void PeerConnection::send_request(std::uint32_t piece, std::uint32_t offset, std::uint32_t length) {
     std::uint8_t p[12];
-    degitx::store_be<std::uint32_t>(p, piece);
-    degitx::store_be<std::uint32_t>(p + 4, offset);
-    degitx::store_be<std::uint32_t>(p + 8, length);
+    degitx::write_be<std::uint32_t>(p, piece);
+    degitx::write_be<std::uint32_t>(p + 4, offset);
+    degitx::write_be<std::uint32_t>(p + 8, length);
     send_message(MessageId::Request, p, 12);
 }
 
@@ -520,10 +520,10 @@ void PeerConnection::send_piece(std::uint32_t piece, std::uint32_t offset, Bytes
     // in as its own chunk, so the buffer the disk read filled is never copied. Gather
     // I/O reunites the two, so this is still one send().
     std::uint8_t header[13];
-    degitx::store_be<std::uint32_t>(header, std::uint32_t(9 + data.size()));
+    degitx::write_be<std::uint32_t>(header, std::uint32_t(9 + data.size()));
     header[4] = std::uint8_t(MessageId::Piece);
-    degitx::store_be<std::uint32_t>(header + 5, piece);
-    degitx::store_be<std::uint32_t>(header + 9, offset);
+    degitx::write_be<std::uint32_t>(header + 5, piece);
+    degitx::write_be<std::uint32_t>(header + 9, offset);
     queue(ByteView(header, sizeof(header)));
     if (!data.empty()) queue(std::move(data));
     flush();
@@ -531,21 +531,21 @@ void PeerConnection::send_piece(std::uint32_t piece, std::uint32_t offset, Bytes
 
 void PeerConnection::send_cancel(std::uint32_t piece, std::uint32_t offset, std::uint32_t length) {
     std::uint8_t p[12];
-    degitx::store_be<std::uint32_t>(p, piece);
-    degitx::store_be<std::uint32_t>(p + 4, offset);
-    degitx::store_be<std::uint32_t>(p + 8, length);
+    degitx::write_be<std::uint32_t>(p, piece);
+    degitx::write_be<std::uint32_t>(p + 4, offset);
+    degitx::write_be<std::uint32_t>(p + 8, length);
     send_message(MessageId::Cancel, p, 12);
 }
 
 void PeerConnection::send_port(std::uint16_t port) {
     std::uint8_t p[2];
-    degitx::store_be<std::uint16_t>(p, port);
+    degitx::write_be<std::uint16_t>(p, port);
     send_message(MessageId::Port, p, 2);
 }
 
 void PeerConnection::send_extended(std::uint8_t ext_id, ByteView payload) {
     std::uint8_t header[6];
-    degitx::store_be<std::uint32_t>(header, std::uint32_t(2 + payload.size()));
+    degitx::write_be<std::uint32_t>(header, std::uint32_t(2 + payload.size()));
     header[4] = std::uint8_t(MessageId::Extended);
     header[5] = ext_id;
     queue(ByteView(header, sizeof(header)));

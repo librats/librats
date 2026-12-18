@@ -49,7 +49,7 @@ void chacha_mask(const uint8_t* key, const uint8_t* sample, uint8_t* mask) {
     using degitx::crypto::ChaCha20;
     ChaCha20 cipher(std::as_bytes(std::span<const uint8_t, ChaCha20::kKeySize>{key, 32}),
                     std::as_bytes(std::span<const uint8_t, ChaCha20::kNonceSize>{sample + 4, 12}),
-                    degitx::load_le<uint32_t>(sample));
+                    degitx::read_le<uint32_t>(sample));
     std::memset(mask, 0, 5);
     cipher.apply(std::as_writable_bytes(std::span{mask, 5}));
 }

@@ -53,14 +53,14 @@ void append_compact_node(const KrpcNode& node, std::string& out) {
 // peers 6 bytes each. Nothing if the size fits neither.
 void append_compact_peers(std::string_view compact, std::vector<Address>& out) {
     if (compact.size() == kCompactV6Size) {
-        out.push_back(load_compact_address(compact));
+        out.push_back(read_compact_address(compact));
         return;
     }
     if (compact.size() % kCompactV4Size != 0) {
         return;
     }
     for (; !compact.empty(); compact.remove_prefix(kCompactV4Size)) {
-        out.push_back(load_compact_address(compact.substr(0, kCompactV4Size)));
+        out.push_back(read_compact_address(compact.substr(0, kCompactV4Size)));
     }
 }
 
@@ -77,7 +77,7 @@ void append_compact_nodes(std::string_view compact, bool ipv6, std::vector<KrpcN
     for (; !compact.empty(); compact.remove_prefix(record_size)) {
         KrpcNode& node = out.emplace_back();
         std::memcpy(node.id.data(), compact.data(), id_size);
-        node.endpoint = load_compact_address(compact.substr(id_size, endpoint_size));
+        node.endpoint = read_compact_address(compact.substr(id_size, endpoint_size));
     }
 }
 
@@ -317,7 +317,7 @@ Status read_response(bencode::Node root, KrpcMessage& message) {
     // BEP 42: our own address as the responder sees it.
     if (const std::optional<std::string_view> ip = root.find("ip").get_string();
         ip && (ip->size() == kCompactV4Size || ip->size() == kCompactV6Size)) {
-        message.external = load_compact_address(*ip);
+        message.external = read_compact_address(*ip);
     }
     return {};
 }

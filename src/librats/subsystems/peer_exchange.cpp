@@ -73,7 +73,7 @@ void PeerExchange::on_connected(const Peer& peer) {
     const uint16_t max = static_cast<uint16_t>(std::min<size_t>(config_.request_max, 0xFFFF));
 
     uint8_t req[kRequestSize] = {kVersion, kRequest};
-    degitx::store_be(req + 2, max);
+    degitx::write_be<uint16_t>(req + 2, max);
     network_->send(peer.id(), MessageType::Pex, ByteView(req, kRequestSize));
 }
 
@@ -87,7 +87,7 @@ void PeerExchange::handle(const Peer& peer, ByteView payload) {
     const ByteView body(payload.data() + 2, payload.size() - 2);
     if (op == kRequest) {
         if (body.size() < 2) return;
-        handle_request(peer, degitx::load_be<uint16_t>(body.data()));
+        handle_request(peer, degitx::read_be<uint16_t>(body.data()));
     } else if (op == kResponse) {
         handle_response(body);
     }
@@ -117,7 +117,7 @@ void PeerExchange::handle_request(const Peer& requester, uint16_t max) {
     if (config_.introduce_requesters) introduce(requester.id(), peers, listed);
     if (listed.empty()) return;  // nothing worth sending
 
-    degitx::store_be(out.data() + count_pos, static_cast<uint16_t>(listed.size()));
+    degitx::write_be(out.data() + count_pos, static_cast<uint16_t>(listed.size()));
     network_->send(requester.id(), MessageType::Pex, ByteView(out));
 }
 

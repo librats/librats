@@ -94,7 +94,7 @@ std::vector<Address> Rendezvous::choose(const Key& key, const std::vector<Addres
         Bytes input(key.begin(), key.end());
         degitx::append_bytes(input, at.ip.bytes());
         const Sha256Digest hash = sha256(input);
-        ranked.push_back({degitx::load_be<uint64_t>(hash.data()), at});
+        ranked.push_back({degitx::read_be<uint64_t>(hash.data()), at});
     }
     std::sort(ranked.begin(), ranked.end(),
               [](const Ranked& a, const Ranked& b) { return a.rank > b.rank; });
@@ -472,7 +472,7 @@ void Rendezvous::send_watch(const PeerId& server, bool even_none) {
         }
     }
     if (count == 0 && !even_none) return;
-    degitx::store_be(message.data() + 2, static_cast<uint16_t>(count));
+    degitx::write_be(message.data() + 2, static_cast<uint16_t>(count));
     network_->send(server, MessageType::Rendezvous, ByteView(message));
 }
 
@@ -653,7 +653,7 @@ void Rendezvous::send_told(const Tell& tell) {
             degitx::append_be(message, static_cast<uint16_t>((std::min)(n, size_t(0xFFFF))));
             ++count;
         }
-        degitx::store_be(message.data() + 2, static_cast<uint16_t>(count));
+        degitx::write_be(message.data() + 2, static_cast<uint16_t>(count));
         network_->send(watcher, MessageType::Rendezvous, ByteView(message));
     }
 }

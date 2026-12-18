@@ -159,36 +159,36 @@ TrackerResponse announce_udp(const std::string& url, const TrackerRequest& req, 
     // 1) connect
     const std::uint32_t tid1 = random_u32();
     Bytes creq(16);
-    degitx::store_be<std::uint64_t>(creq.data(), std::uint64_t(kUdpMagic));
-    degitx::store_be<std::uint32_t>(creq.data() + 8, kActionConnect);
-    degitx::store_be<std::uint32_t>(creq.data() + 12, tid1);
+    degitx::write_be<std::uint64_t>(creq.data(), std::uint64_t(kUdpMagic));
+    degitx::write_be<std::uint32_t>(creq.data() + 8, kActionConnect);
+    degitx::write_be<std::uint32_t>(creq.data() + 12, tid1);
     if (send_udp_data(sock, creq, host, port, AddressFamily::IPv4) <= 0) { out.failure_reason = "send"; return out; }
 
     Address sender;
     Bytes cresp = receive_udp_sliced(sock, 2048, sender, timeout_ms, cancelled);
-    if (cresp.size() < 16 || degitx::load_be<std::uint32_t>(cresp.data()) != kActionConnect ||
-        degitx::load_be<std::uint32_t>(cresp.data() + 4) != tid1) {
+    if (cresp.size() < 16 || degitx::read_be<std::uint32_t>(cresp.data()) != kActionConnect ||
+        degitx::read_be<std::uint32_t>(cresp.data() + 4) != tid1) {
         out.failure_reason = (cancelled && cancelled()) ? "cancelled" : "connect failed";
         return out;
     }
-    const std::uint64_t conn_id = degitx::load_be<std::uint64_t>(cresp.data() + 8);
+    const std::uint64_t conn_id = degitx::read_be<std::uint64_t>(cresp.data() + 8);
 
     // 2) announce
     const std::uint32_t tid2 = random_u32();
     Bytes areq(98);
-    degitx::store_be<std::uint64_t>(areq.data(), conn_id);
-    degitx::store_be<std::uint32_t>(areq.data() + 8, kActionAnnounce);
-    degitx::store_be<std::uint32_t>(areq.data() + 12, tid2);
+    degitx::write_be<std::uint64_t>(areq.data(), conn_id);
+    degitx::write_be<std::uint32_t>(areq.data() + 8, kActionAnnounce);
+    degitx::write_be<std::uint32_t>(areq.data() + 12, tid2);
     std::memcpy(areq.data() + 16, req.info_hash.data(), 20);
     std::memcpy(areq.data() + 36, req.peer_id.data(), 20);
-    degitx::store_be<std::uint64_t>(areq.data() + 56, req.downloaded);
-    degitx::store_be<std::uint64_t>(areq.data() + 64, req.left);
-    degitx::store_be<std::uint64_t>(areq.data() + 72, req.uploaded);
-    degitx::store_be<std::uint32_t>(areq.data() + 80, udp_event(req.event));
-    degitx::store_be<std::uint32_t>(areq.data() + 84, 0);                       // our IP — let the tracker use the source
-    degitx::store_be<std::uint32_t>(areq.data() + 88, random_u32());            // key
-    degitx::store_be<std::uint32_t>(areq.data() + 92, std::uint32_t(req.numwant));
-    degitx::store_be<std::uint16_t>(areq.data() + 96, req.port);
+    degitx::write_be<std::uint64_t>(areq.data() + 56, req.downloaded);
+    degitx::write_be<std::uint64_t>(areq.data() + 64, req.left);
+    degitx::write_be<std::uint64_t>(areq.data() + 72, req.uploaded);
+    degitx::write_be<std::uint32_t>(areq.data() + 80, udp_event(req.event));
+    degitx::write_be<std::uint32_t>(areq.data() + 84, 0);                       // our IP — let the tracker use the source
+    degitx::write_be<std::uint32_t>(areq.data() + 88, random_u32());            // key
+    degitx::write_be<std::uint32_t>(areq.data() + 92, std::uint32_t(req.numwant));
+    degitx::write_be<std::uint16_t>(areq.data() + 96, req.port);
     if (send_udp_data(sock, areq, host, port, AddressFamily::IPv4) <= 0) { out.failure_reason = "send"; return out; }
 
     Bytes resp = receive_udp_sliced(sock, 2048, sender, timeout_ms, cancelled);
@@ -196,19 +196,19 @@ TrackerResponse announce_udp(const std::string& url, const TrackerRequest& req, 
         out.failure_reason = (cancelled && cancelled()) ? "cancelled" : "no response";
         return out;
     }
-    const std::uint32_t action = degitx::load_be<std::uint32_t>(resp.data());
+    const std::uint32_t action = degitx::read_be<std::uint32_t>(resp.data());
     if (action == kActionError) {
         out.failure_reason.assign(resp.begin() + 8, resp.end());
         return out;
     }
-    if (action != kActionAnnounce || degitx::load_be<std::uint32_t>(resp.data() + 4) != tid2 || resp.size() < 20) {
+    if (action != kActionAnnounce || degitx::read_be<std::uint32_t>(resp.data() + 4) != tid2 || resp.size() < 20) {
         out.failure_reason = "bad announce response";
         return out;
     }
 
-    out.interval   = degitx::load_be<std::uint32_t>(resp.data() + 8);
-    out.incomplete = degitx::load_be<std::uint32_t>(resp.data() + 12);
-    out.complete   = degitx::load_be<std::uint32_t>(resp.data() + 16);
+    out.interval   = degitx::read_be<std::uint32_t>(resp.data() + 8);
+    out.incomplete = degitx::read_be<std::uint32_t>(resp.data() + 12);
+    out.complete   = degitx::read_be<std::uint32_t>(resp.data() + 16);
     out.peers = read_compact_v4_addresses(
         std::string_view(reinterpret_cast<const char*>(resp.data()) + 20, resp.size() - 20));
     out.success = true;

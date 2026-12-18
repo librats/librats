@@ -269,9 +269,9 @@ bool NatPmpClient::send_map_request(socket_t sock, Mapping& m, bool remove) {
     req.push_back(NATPMP_VERSION);
     req.push_back(map_opcode(m.protocol));
     degitx::append_be(req, uint16_t{0}); // reserved
-    degitx::append_be(req, m.internal_port);
-    degitx::append_be(req, requested_external);
-    degitx::append_be(req, lifetime);
+    degitx::append_be<uint16_t>(req, m.internal_port);
+    degitx::append_be<uint16_t>(req, requested_external);
+    degitx::append_be<uint32_t>(req, lifetime);
 
     if (remove) {
         // Best-effort teardown. A NAT-PMP delete is just a MAP request with lifetime 0;

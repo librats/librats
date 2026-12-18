@@ -113,7 +113,7 @@ bool Traversal::register_subnet(const Address& ep) {
     if (ep.ip.is_v6()) {
         // /64: the leading 8 bytes (matches ip_too_close's compare and libtorrent's
         // read_uint64 over the first 8 v6 octets). insert() fails ⇒ block already admitted.
-        return !subnet6_.insert(degitx::load_be<uint64_t>(octets.data())).second;
+        return !subnet6_.insert(degitx::read_be<uint64_t>(octets.data())).second;
     }
     // /24: the leading 3 bytes, low octet dropped — libtorrent's to_uint() & 0xffffff00.
     return !subnet4_.insert(ep.ip.v4_value() & 0xFFFFFF00u).second;

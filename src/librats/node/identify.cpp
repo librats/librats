@@ -9,7 +9,7 @@ namespace librats {
 Bytes IdentifyMessage::encode() const {
     Bytes out;
     out.push_back(kVersion);
-    degitx::append_be(out, listen_port);
+    degitx::append_be<uint16_t>(out, listen_port);
 
     // Emit at most kMaxAddresses well-formed addresses; the count prefix matches.
     Bytes addr_blob;

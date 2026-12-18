@@ -76,7 +76,7 @@ static degitx::crypto::ChaCha20Poly1305 aead_of(const uint8_t key[NOISE_KEY_SIZE
 /* Create 12-byte nonce from 64-bit counter */
 static void make_nonce(uint8_t nonce[12], uint64_t n) {
     memset(nonce, 0, 4);
-    degitx::store_le(nonce + 4, n);
+    degitx::write_le<uint64_t>(nonce + 4, n);
 }
 
 /* ========== NoiseCipherState Implementation ========== */

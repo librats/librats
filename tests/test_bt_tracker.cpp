@@ -52,27 +52,27 @@ private:
             Address sender;
             Bytes req = receive_udp_data(sock_, 2048, sender, 100);
             if (req.size() < 16) continue;
-            const std::uint32_t action = degitx::load_be<std::uint32_t>(req.data() + 8);
-            const std::uint32_t tid    = degitx::load_be<std::uint32_t>(req.data() + 12);
+            const std::uint32_t action = degitx::read_be<std::uint32_t>(req.data() + 8);
+            const std::uint32_t tid    = degitx::read_be<std::uint32_t>(req.data() + 12);
             if (action == 0) {  // connect
                 Bytes resp(16);
-                degitx::store_be<std::uint32_t>(resp.data(), 0);
-                degitx::store_be<std::uint32_t>(resp.data() + 4, tid);
-                degitx::store_be<std::uint64_t>(resp.data() + 8, 0x1122334455667788ull);
+                degitx::write_be<std::uint32_t>(resp.data(), 0);
+                degitx::write_be<std::uint32_t>(resp.data() + 4, tid);
+                degitx::write_be<std::uint64_t>(resp.data() + 8, 0x1122334455667788ull);
                 send_udp_data(sock_, resp, sender.ip.to_string(), sender.port, AddressFamily::IPv4);
             } else if (action == 1) {  // announce
-                if (req.size() >= 84) events_.fetch_or(1u << degitx::load_be<std::uint32_t>(req.data() + 80));
+                if (req.size() >= 84) events_.fetch_or(1u << degitx::read_be<std::uint32_t>(req.data() + 80));
                 Bytes resp(26);
-                degitx::store_be<std::uint32_t>(resp.data(), 1);
-                degitx::store_be<std::uint32_t>(resp.data() + 4, tid);
-                degitx::store_be<std::uint32_t>(resp.data() + 8, 1800);  // interval
-                degitx::store_be<std::uint32_t>(resp.data() + 12, 0);    // leechers
-                degitx::store_be<std::uint32_t>(resp.data() + 16, 1);    // seeders
+                degitx::write_be<std::uint32_t>(resp.data(), 1);
+                degitx::write_be<std::uint32_t>(resp.data() + 4, tid);
+                degitx::write_be<std::uint32_t>(resp.data() + 8, 1800);  // interval
+                degitx::write_be<std::uint32_t>(resp.data() + 12, 0);    // leechers
+                degitx::write_be<std::uint32_t>(resp.data() + 16, 1);    // seeders
                 unsigned a, b, c, d;
                 std::sscanf(peer_ip_.c_str(), "%u.%u.%u.%u", &a, &b, &c, &d);
                 resp[20] = std::uint8_t(a); resp[21] = std::uint8_t(b);
                 resp[22] = std::uint8_t(c); resp[23] = std::uint8_t(d);
-                degitx::store_be<std::uint16_t>(resp.data() + 24, peer_port_);
+                degitx::write_be<std::uint16_t>(resp.data() + 24, peer_port_);
                 send_udp_data(sock_, resp, sender.ip.to_string(), sender.port, AddressFamily::IPv4);
             }
         }

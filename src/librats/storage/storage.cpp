@@ -34,7 +34,7 @@ constexpr size_t           kFileHeaderSize = 4 + 4 + 4;  // magic, version, entr
 uint32_t checksum_of(const StorageEntry& entry) {
     const auto type = static_cast<uint8_t>(entry.type);
     std::array<uint8_t, 8> timestamp;
-    degitx::store_be(timestamp.data(), entry.timestamp_ms);
+    degitx::write_be<uint64_t>(timestamp.data(), entry.timestamp_ms);
     const uint8_t deleted = entry.deleted ? 1 : 0;
 
     uint32_t crc = degitx::crc32(entry.key);
@@ -98,10 +98,10 @@ void StorageEntry::serialize_into(std::vector<uint8_t>& buffer) const {
     append_field(buffer, key);
     buffer.push_back(static_cast<uint8_t>(type));
     buffer.push_back(deleted ? 1 : 0);
-    degitx::append_be(buffer, timestamp_ms);
+    degitx::append_be<uint64_t>(buffer, timestamp_ms);
     append_field(buffer, origin_peer_id);
     append_field(buffer, data);
-    degitx::append_be(buffer, checksum);
+    degitx::append_be<uint32_t>(buffer, checksum);
 }
 
 std::vector<uint8_t> StorageEntry::serialize() const {
@@ -897,7 +897,7 @@ void StorageManager::on_storage_message(const PeerId& from, ByteView payload) {
         // [3][flags:u8][count:u32][entry]*
         if (n < 6) return;
         const bool     last  = (p[1] & FLAG_LAST) != 0;
-        const auto     count = degitx::load_be<uint32_t>(p + 2);
+        const auto     count = degitx::read_be<uint32_t>(p + 2);
 
         const uint32_t applied = apply_chunk(from, p + 6, n - 6, count);
         if (applied > 0) mark_dirty();
@@ -997,13 +997,13 @@ void StorageManager::on_peer_writable(const PeerId& peer_id) {
 
 std::vector<uint8_t> StorageManager::serialize_value(int64_t value) const {
     std::vector<uint8_t> data(8);
-    degitx::store_be(data.data(), value);
+    degitx::write_be<int64_t>(data.data(), value);
     return data;
 }
 
 std::vector<uint8_t> StorageManager::serialize_value(double value) const {
     std::vector<uint8_t> data(8);
-    degitx::store_be(data.data(), std::bit_cast<uint64_t>(value));
+    degitx::write_be<uint64_t>(data.data(), std::bit_cast<uint64_t>(value));
     return data;
 }
 
@@ -1013,12 +1013,12 @@ std::vector<uint8_t> StorageManager::serialize_value(const std::string& value) c
 
 int64_t StorageManager::deserialize_int64(const std::vector<uint8_t>& data) const {
     if (data.size() < 8) return 0;
-    return degitx::load_be<int64_t>(data.data());
+    return degitx::read_be<int64_t>(data.data());
 }
 
 double StorageManager::deserialize_double(const std::vector<uint8_t>& data) const {
     if (data.size() < 8) return 0.0;
-    return std::bit_cast<double>(degitx::load_be<uint64_t>(data.data()));
+    return std::bit_cast<double>(degitx::read_be<uint64_t>(data.data()));
 }
 
 std::string StorageManager::deserialize_string(const std::vector<uint8_t>& data) const {
@@ -1218,7 +1218,7 @@ StorageManager::ChunkResult StorageManager::stream_snapshot_chunk(const PeerId& 
     }
 
     if (done) msg[1] = FLAG_LAST;
-    degitx::store_be(msg.data() + 2, count);
+    degitx::write_be<uint32_t>(msg.data() + 2, count);
 
     const bool room = network_->send(peer, MessageType::Storage, ByteView(msg));
 
@@ -1313,8 +1313,8 @@ Status StorageManager::write_data_file() {
         // [magic][version:u32][entry count:u32], then the entries.
         std::array<uint8_t, kFileHeaderSize> header;
         std::memcpy(header.data(), kFileMagic.data(), kFileMagic.size());
-        degitx::store_be(header.data() + 4, kFileVersion);
-        degitx::store_be(header.data() + 8, static_cast<uint32_t>(entries_.size()));
+        degitx::write_be<uint32_t>(header.data() + 4, kFileVersion);
+        degitx::write_be(header.data() + 8, static_cast<uint32_t>(entries_.size()));
         write_bytes(header.data(), header.size());
 
         // Write each entry, reusing one buffer rather than allocating per entry.
@@ -1376,12 +1376,12 @@ Status StorageManager::read_data_file() {
         if (std::memcmp(buffer.data(), kFileMagic.data(), kFileMagic.size()) != 0)
             return Error{Errc::data_corrupted, std::format("'{}' is not a librats store", data_path)};
 
-        const auto version = degitx::load_be<uint32_t>(buffer.data() + 4);
+        const auto version = degitx::read_be<uint32_t>(buffer.data() + 4);
         if (version != kFileVersion)
             return Error{Errc::unsupported,
                          std::format("'{}' is a version {} store; this build reads version {}", data_path, version, kFileVersion)};
 
-        const auto entry_count = degitx::load_be<uint32_t>(buffer.data() + 8);
+        const auto entry_count = degitx::read_be<uint32_t>(buffer.data() + 8);
 
         // Read entries
         entries_.clear();

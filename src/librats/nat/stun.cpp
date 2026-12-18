@@ -85,7 +85,7 @@ void md5_transform(uint32_t state[4], const uint8_t block[64]) {
     
     uint32_t m[16];
     for (int i = 0; i < 16; i++) {
-        m[i] = degitx::load_le<uint32_t>(block + i * 4);
+        m[i] = degitx::read_le<uint32_t>(block + i * 4);
     }
     
     uint32_t a = state[0], b = state[1], c = state[2], d = state[3];
@@ -148,7 +148,7 @@ void md5_update(MD5Context* ctx, const uint8_t* data, size_t len) {
 
 void md5_final(MD5Context* ctx, uint8_t digest[16]) {
     uint8_t bits[8];
-    degitx::store_le(bits, ctx->count * 8);
+    degitx::write_le<uint64_t>(bits, ctx->count * 8);
     
     uint8_t pad = 0x80;
     md5_update(ctx, &pad, 1);
@@ -161,7 +161,7 @@ void md5_final(MD5Context* ctx, uint8_t digest[16]) {
     md5_update(ctx, bits, 8);
     
     for (int i = 0; i < 4; i++) {
-        degitx::store_le(digest + i * 4, ctx->state[i]);
+        degitx::write_le<uint32_t>(digest + i * 4, ctx->state[i]);
     }
 }
 
@@ -229,7 +229,7 @@ static constexpr uint8_t kFamilyIPv6 = 0x02;
 // and the address. The XOR- attributes carry stun_xor_address() of it in the same form.
 static std::vector<uint8_t> encode_address(const Address& addr) {
     std::vector<uint8_t> value{0x00, addr.ip.is_v4() ? kFamilyIPv4 : kFamilyIPv6};
-    degitx::append_be(value, addr.port);
+    degitx::append_be<uint16_t>(value, addr.port);
     degitx::append_bytes(value, addr.ip.bytes());
     return value;
 }
@@ -304,7 +304,7 @@ void StunMessage::add_software(const std::string& software) {
 
 void StunMessage::add_lifetime(uint32_t seconds) {
     std::vector<uint8_t> value(4);
-    degitx::store_be(value.data(), seconds);
+    degitx::write_be<uint32_t>(value.data(), seconds);
     add_attribute(StunAttributeType::Lifetime, value);
 }
 
@@ -324,7 +324,7 @@ void StunMessage::add_data(const std::vector<uint8_t>& data) {
 
 void StunMessage::add_channel_number(uint16_t channel) {
     std::vector<uint8_t> value(4);  // the channel and 2 reserved bytes
-    degitx::store_be(value.data(), channel);
+    degitx::write_be<uint16_t>(value.data(), channel);
     add_attribute(StunAttributeType::ChannelNumber, value);
 }
 
@@ -368,7 +368,7 @@ std::optional<uint32_t> StunMessage::get_lifetime() const {
         return std::nullopt;
     }
     
-    return degitx::load_be<uint32_t>(attr->value.data());
+    return degitx::read_be<uint32_t>(attr->value.data());
 }
 
 std::optional<std::vector<uint8_t>> StunMessage::get_data() const {
@@ -402,7 +402,7 @@ std::vector<uint8_t> StunMessage::serialize() const {
     // Header: Type (2) + Length (2) + Magic Cookie (4) + Transaction ID (12)
     degitx::append_be(buffer, static_cast<uint16_t>(type));
     degitx::append_be(buffer, static_cast<uint16_t>(attrs_length));
-    degitx::append_be(buffer, STUN_MAGIC_COOKIE);
+    degitx::append_be<uint32_t>(buffer, STUN_MAGIC_COOKIE);
     buffer.insert(buffer.end(), transaction_id.begin(), transaction_id.end());
     
     // Attributes
@@ -423,7 +423,7 @@ std::vector<uint8_t> StunMessage::serialize_with_integrity(const std::string& ke
     auto buffer = serialize();
     // The length in the header, as it is once `extra` more bytes are appended.
     const auto set_length = [&buffer](size_t extra) {
-        degitx::store_be(buffer.data() + 2,
+        degitx::write_be(buffer.data() + 2,
                          static_cast<uint16_t>(buffer.size() - STUN_HEADER_SIZE + extra));
     };
     
@@ -447,7 +447,7 @@ std::vector<uint8_t> StunMessage::serialize_with_integrity(const std::string& ke
     
     degitx::append_be(buffer, static_cast<uint16_t>(StunAttributeType::Fingerprint));
     degitx::append_be(buffer, uint16_t{4});
-    degitx::append_be(buffer, crc);
+    degitx::append_be<uint32_t>(buffer, crc);
 
     return buffer;
 }
@@ -455,7 +455,7 @@ std::vector<uint8_t> StunMessage::serialize_with_integrity(const std::string& ke
 bool StunMessage::is_stun_message(ByteView data) {
     // The first two bits are zero, and the magic cookie is in its place.
     return data.size() >= STUN_HEADER_SIZE && (data.data()[0] & 0xC0) == 0 &&
-           degitx::load_be<uint32_t>(data.data() + 4) == STUN_MAGIC_COOKIE;
+           degitx::read_be<uint32_t>(data.data() + 4) == STUN_MAGIC_COOKIE;
 }
 
 std::optional<StunMessage> StunMessage::deserialize(ByteView data) {
@@ -464,8 +464,8 @@ std::optional<StunMessage> StunMessage::deserialize(ByteView data) {
     }
 
     StunMessage msg;
-    msg.type = static_cast<StunMessageType>(degitx::load_be<uint16_t>(data.data()));
-    const auto length = degitx::load_be<uint16_t>(data.data() + 2);
+    msg.type = static_cast<StunMessageType>(degitx::read_be<uint16_t>(data.data()));
+    const auto length = degitx::read_be<uint16_t>(data.data() + 2);
     std::copy_n(data.data() + 8, msg.transaction_id.size(), msg.transaction_id.begin());
 
     // The attributes are what the length covers; a datagram that goes on past it
@@ -640,7 +640,7 @@ Address stun_xor_address(const Address& addr,
         return Address{IpAddress::v4(addr.ip.v4_value() ^ STUN_MAGIC_COOKIE), port};
 
     std::array<uint8_t, 16> key{};
-    degitx::store_be(key.data(), STUN_MAGIC_COOKIE);
+    degitx::write_be<uint32_t>(key.data(), STUN_MAGIC_COOKIE);
     std::copy(transaction_id.begin(), transaction_id.end(), key.begin() + 4);
     const ByteView address = to_uint8(addr.ip.bytes());
     for (size_t i = 0; i < key.size(); ++i)

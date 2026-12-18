@@ -252,7 +252,7 @@ void UdpMux::token_for(const Address& from, Cid dcid, const Secret& secret, uint
     // prefix form. The port binds it to the one socket that asked, the id to the
     // one connection; nothing binds a time — the secret's rotation expires it.
     uint8_t tail[2 + kCidSize];
-    degitx::store_be(tail, from.port);
+    degitx::write_be<uint16_t>(tail, from.port);
     put_cid(tail + 2, dcid);
 
     degitx::crypto::Blake2s hash;

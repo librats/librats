@@ -461,10 +461,10 @@ Handshake::Status Handshake::advance() {
             enc.resize(kVcLen + 4 + 2 + pad + 2 + ia_.size());
             std::uint8_t* p = enc.data();
             std::memset(p, 0, kVcLen);                       p += kVcLen;   // VC
-            degitx::store_be<std::uint32_t>(p, crypto_mask_);                   p += 4;
-            degitx::store_be<std::uint16_t>(p, std::uint16_t(pad));             p += 2;
+            degitx::write_be<std::uint32_t>(p, crypto_mask_);                   p += 4;
+            degitx::write_be<std::uint16_t>(p, std::uint16_t(pad));             p += 2;
             pad_bytes(p, pad);                               p += pad;
-            degitx::store_be<std::uint16_t>(p, std::uint16_t(ia_.size()));      p += 2;
+            degitx::write_be<std::uint16_t>(p, std::uint16_t(ia_.size()));      p += 2;
             if (!ia_.empty()) std::memcpy(p, ia_.data(), ia_.size());
             result_.send_cipher.process(enc.data(), enc.size());
             append(out_, enc.data(), enc.size());
@@ -503,14 +503,14 @@ Handshake::Status Handshake::advance() {
             for (std::size_t i = 0; i < kVcLen; ++i)
                 if (p[i] != 0) return fail("MSE verification constant mismatch");
 
-            const std::uint32_t selected = degitx::load_be<std::uint32_t>(p + kVcLen);
+            const std::uint32_t selected = degitx::read_be<std::uint32_t>(p + kVcLen);
             if (selected != kRc4 && selected != kPlaintext)
                 return fail("peer selected an unknown crypto method");
             if ((selected & crypto_mask_) == 0)
                 return fail("peer selected a crypto method we did not offer");
             result_.rc4_payload = (selected == kRc4);
 
-            pad_len_ = degitx::load_be<std::uint16_t>(p + kVcLen + 4);
+            pad_len_ = degitx::read_be<std::uint16_t>(p + kVcLen + 4);
             if (pad_len_ > kMaxPad) return fail("MSE PadD too long");
             state_ = State::ReadPadD;
             break;
@@ -576,12 +576,12 @@ Handshake::Status Handshake::advance() {
             for (std::size_t i = 0; i < kVcLen; ++i)
                 if (p[i] != 0) return fail("MSE verification constant mismatch");
 
-            const std::uint32_t provided = degitx::load_be<std::uint32_t>(p + kVcLen);
+            const std::uint32_t provided = degitx::read_be<std::uint32_t>(p + kVcLen);
             const std::uint32_t selected = select_method(provided, crypto_mask_);
             if (selected == 0) return fail("no crypto method in common with the peer");
             result_.rc4_payload = (selected == kRc4);
 
-            pad_len_ = degitx::load_be<std::uint16_t>(p + kVcLen + 4);
+            pad_len_ = degitx::read_be<std::uint16_t>(p + kVcLen + 4);
             if (pad_len_ > kMaxPad) return fail("MSE PadC too long");
 
             // Step 4 can be built now: it depends only on the choice just made.
@@ -592,8 +592,8 @@ Handshake::Status Handshake::advance() {
             enc.resize(kVcLen + 4 + 2 + pad);
             std::uint8_t* q = enc.data();
             std::memset(q, 0, kVcLen);            q += kVcLen;
-            degitx::store_be<std::uint32_t>(q, selected);            q += 4;
-            degitx::store_be<std::uint16_t>(q, std::uint16_t(pad));  q += 2;
+            degitx::write_be<std::uint32_t>(q, selected);            q += 4;
+            degitx::write_be<std::uint16_t>(q, std::uint16_t(pad));  q += 2;
             pad_bytes(q, pad);
             result_.send_cipher.process(enc.data(), enc.size());
             append(out_, enc.data(), enc.size());
@@ -605,7 +605,7 @@ Handshake::Status Handshake::advance() {
         case State::ReadPadC: {
             if (available() < pad_len_ + 2) return Status::NeedMore;
             const std::uint8_t* p = take_decrypted(pad_len_ + 2);
-            ia_len_ = degitx::load_be<std::uint16_t>(p + pad_len_);
+            ia_len_ = degitx::read_be<std::uint16_t>(p + pad_len_);
             if (ia_len_ > kMaxIa) return fail("MSE initial payload too long");
             state_ = State::ReadIa;
             break;

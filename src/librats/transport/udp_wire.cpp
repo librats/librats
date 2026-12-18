@@ -10,8 +10,8 @@ namespace udp {
 
 namespace {
 
-using degitx::load_be;
-using degitx::store_be;
+using degitx::read_be;
+using degitx::write_be;
 
 /// `bytes` at `p`; returns the end. An empty view may have no data pointer, and
 /// memcpy from null is undefined even for zero bytes.
@@ -23,9 +23,9 @@ uint8_t* put_bytes(uint8_t* p, ByteView bytes) noexcept {
 /// Byte 0 and the ids every long header starts with.
 uint8_t* put_long_header(uint8_t* out, LongType type, Cid dcid, Cid scid) noexcept {
     out[0] = static_cast<uint8_t>(0xC0 | (static_cast<uint8_t>(type) << 4));
-    store_be(out + 1, kVersion);
-    store_be(out + 5, dcid);
-    store_be(out + 13, scid);
+    write_be<uint32_t>(out + 1, kVersion);
+    write_be<Cid>(out + 5, dcid);
+    write_be<Cid>(out + 13, scid);
     return out + kLongHeaderSize;
 }
 
@@ -39,13 +39,13 @@ uint8_t* put_varint(uint8_t* out, uint64_t v) noexcept {
             out[0] = static_cast<uint8_t>(v);
             return out + 1;
         case 2:
-            store_be(out, static_cast<uint16_t>(v | 0x4000u));
+            write_be(out, static_cast<uint16_t>(v | 0x4000u));
             return out + 2;
         case 4:
-            store_be(out, static_cast<uint32_t>(v) | 0x80000000u);
+            write_be<uint32_t>(out, static_cast<uint32_t>(v) | 0x80000000u);
             return out + 4;
         default:
-            store_be(out, v | (uint64_t{3} << 62));
+            write_be<uint64_t>(out, v | (uint64_t{3} << 62));
             return out + 8;
     }
 }
@@ -62,9 +62,9 @@ bool Reader::varint(uint64_t& v) noexcept {
     const size_t n = size_t{1} << (first >> 6);
     if (left() < n) return false;
     switch (n) {
-        case 2:  v = load_be<uint16_t>(p_) & 0x3FFFu; break;
-        case 4:  v = load_be<uint32_t>(p_) & 0x3FFFFFFFu; break;
-        default: v = load_be<uint64_t>(p_) & kMaxVarint; break;
+        case 2:  v = read_be<uint16_t>(p_) & 0x3FFFu; break;
+        case 4:  v = read_be<uint32_t>(p_) & 0x3FFFFFFFu; break;
+        default: v = read_be<uint64_t>(p_) & kMaxVarint; break;
     }
     p_ += n;
     return true;
@@ -78,14 +78,14 @@ bool Reader::u8(uint8_t& v) noexcept {
 
 bool Reader::u32(uint32_t& v) noexcept {
     if (left() < 4) return false;
-    v = load_be<uint32_t>(p_);
+    v = read_be<uint32_t>(p_);
     p_ += 4;
     return true;
 }
 
 bool Reader::u64(uint64_t& v) noexcept {
     if (left() < 8) return false;
-    v = load_be<uint64_t>(p_);
+    v = read_be<uint64_t>(p_);
     p_ += 8;
     return true;
 }
@@ -109,7 +109,7 @@ bool peek_dcid(const uint8_t* data, size_t len, Cid& out) noexcept {
     if (len < 1 || !has_fixed_bit(data[0])) return false;
     const size_t at = is_long_header(data[0]) ? 5 : 1;
     if (len < at + kCidSize) return false;
-    out = load_be<Cid>(data + at);
+    out = read_be<Cid>(data + at);
     return true;
 }
 
@@ -418,14 +418,14 @@ uint8_t* put_reset_token(uint8_t* out, const uint8_t* token) noexcept {
 
 uint8_t* put_path_challenge(uint8_t* out, uint64_t data, uint8_t flags) noexcept {
     *out++ = kPathChallenge;
-    store_be(out, data);
+    write_be<uint64_t>(out, data);
     out[8] = flags;
     return out + 9;
 }
 
 uint8_t* put_path_response(uint8_t* out, uint64_t data) noexcept {
     *out++ = kPathResponse;
-    store_be(out, data);
+    write_be<uint64_t>(out, data);
     return out + 8;
 }
 

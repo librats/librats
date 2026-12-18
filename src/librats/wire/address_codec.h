@@ -41,7 +41,7 @@ void append_compact_address(std::string& out, const Address& address);
 
 // The address of one compact record: IPv4 if it is kCompactV4Size bytes long, IPv6 if
 // kCompactV6Size. The caller has checked that it is one of the two.
-[[nodiscard]] Address load_compact_address(std::string_view record) noexcept;
+[[nodiscard]] Address read_compact_address(std::string_view record) noexcept;
 
 // A list of compact IPv4 addresses: every whole record, a partial one at the end ignored.
 [[nodiscard]] std::vector<Address> read_compact_v4_addresses(std::string_view compact);

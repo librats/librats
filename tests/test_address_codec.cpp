@@ -83,13 +83,13 @@ TEST(CompactAddress, WireForm) {
     std::string out;
     append_compact_address(out, make_address("203.0.113.7", 6881));
     EXPECT_EQ(out, std::string("\xCB\x00\x71\x07\x1A\xE1", kCompactV4Size));
-    EXPECT_EQ(load_compact_address(out), make_address("203.0.113.7", 6881));
+    EXPECT_EQ(read_compact_address(out), make_address("203.0.113.7", 6881));
 
     out.clear();
     append_compact_address(out, make_address("2001:db8::1", 443));
     EXPECT_EQ(out,
               std::string("\x20\x01\x0d\xb8\0\0\0\0\0\0\0\0\0\0\0\x01\x01\xBB", kCompactV6Size));
-    EXPECT_EQ(load_compact_address(out), make_address("2001:db8::1", 443));
+    EXPECT_EQ(read_compact_address(out), make_address("2001:db8::1", 443));
 }
 
 TEST(CompactAddress, AListKeepsItsWholeRecords) {

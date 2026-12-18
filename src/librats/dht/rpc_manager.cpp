@@ -15,13 +15,13 @@ namespace {
 // Transaction ids are 2-byte strings on the wire.
 std::string txn_to_string(uint16_t t) {
     std::string s(2, '\0');
-    degitx::store_be(s.data(), t);
+    degitx::write_be<uint16_t>(s.data(), t);
     return s;
 }
 
 bool string_to_txn(const std::string& s, uint16_t& out) {
     if (s.size() != 2) return false;
-    out = degitx::load_be<uint16_t>(s.data());
+    out = degitx::read_be<uint16_t>(s.data());
     return true;
 }
 

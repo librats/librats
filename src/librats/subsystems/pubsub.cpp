@@ -67,7 +67,7 @@ std::optional<std::vector<std::string>> read_ids(degitx::ByteReader& in) {
 /// per-message sequence number. Globally unique without a clock or hash.
 std::string make_id(const PeerId& origin, uint64_t seqno) {
     std::string id(reinterpret_cast<const char*>(origin.bytes().data()), PeerId::kSize);
-    degitx::append_be(id, seqno);
+    degitx::append_be<uint64_t>(id, seqno);
     return id;
 }
 
@@ -76,7 +76,7 @@ Bytes build_publish(const PeerId& origin, uint64_t seqno, const std::string& top
     Bytes f;
     f.push_back(OP_PUBLISH);
     append_peer_id(f, origin);
-    degitx::append_be(f, seqno);
+    degitx::append_be<uint64_t>(f, seqno);
     append_topic(f, topic);
     f.insert(f.end(), data.begin(), data.end());
     return f;
