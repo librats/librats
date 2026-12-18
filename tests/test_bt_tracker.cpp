@@ -2,7 +2,7 @@
 
 #include "librats/bittorrent/tracker.h"
 #include "librats/bittorrent/byte_io.h"
-#include "librats/bittorrent/bencode.h"
+#include "bt_test_torrent.h"
 #include "librats/bittorrent/client.h"
 #include "librats/bittorrent/torrent_info.h"
 #include "librats/crypto/digest.h"
@@ -110,12 +110,8 @@ Bytes build_info_and_seed(const std::string& name, const Bytes& data, std::uint3
     out.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()));
     out.close();
 
-    BencodeValue info = BencodeValue::create_dict();
-    info["name"]         = BencodeValue(name);
-    info["length"]       = BencodeValue(std::int64_t(data.size()));
-    info["piece length"] = BencodeValue(std::int64_t(plen));
-    info["pieces"]       = BencodeValue(piece_hashes_for(data, plen));
-    return info.encode();
+    return librats::test::single_file_info(name, std::int64_t(data.size()), plen,
+                                           piece_hashes_for(data, plen));
 }
 
 Bytes make_torrent(const Bytes& info_bytes, const std::string& announce) {
@@ -128,6 +124,8 @@ Bytes make_torrent(const Bytes& info_bytes, const std::string& announce) {
     put("e");
     return out;
 }
+
+Bytes bytes_of(const std::string& text) { return Bytes(text.begin(), text.end()); }
 
 } // namespace
 
@@ -149,13 +147,10 @@ TEST(BtTracker, BuildHttpAnnounceUrl) {
 }
 
 TEST(BtTracker, ParseHttpResponse) {
-    BencodeValue d = BencodeValue::create_dict();
-    d["interval"]   = BencodeValue(std::int64_t(1800));
-    d["complete"]   = BencodeValue(std::int64_t(5));
-    d["incomplete"] = BencodeValue(std::int64_t(3));
-    d["peers"]      = BencodeValue(std::string{1, 2, 3, 4, 0, 81});  // 1.2.3.4:81
-
-    auto resp = tracker_detail::parse_http_response(d.encode());
+    // peers: 1.2.3.4:81
+    auto resp = tracker_detail::parse_http_response(
+        bytes_of(std::string("d8:completei5e10:incompletei3e8:intervali1800e5:peers6:") +
+                 std::string{1, 2, 3, 4, 0, 81} + "e"));
     EXPECT_TRUE(resp.success);
     EXPECT_EQ(resp.interval, 1800u);
     EXPECT_EQ(resp.complete, 5u);
@@ -166,11 +161,30 @@ TEST(BtTracker, ParseHttpResponse) {
 }
 
 TEST(BtTracker, ParseHttpFailure) {
-    BencodeValue d = BencodeValue::create_dict();
-    d["failure reason"] = BencodeValue(std::string("torrent not registered"));
-    auto resp = tracker_detail::parse_http_response(d.encode());
+    auto resp = tracker_detail::parse_http_response(
+        bytes_of("d14:failure reason22:torrent not registerede"));
     EXPECT_FALSE(resp.success);
     EXPECT_EQ(resp.failure_reason, "torrent not registered");
+}
+
+// The dictionary model of "peers": entries without a usable ip or port are skipped, and
+// counts out of the 32-bit range are not taken.
+TEST(BtTracker, ParseHttpDictPeers) {
+    auto resp = tracker_detail::parse_http_response(bytes_of(
+        "d8:completei-1e8:intervali99999999999e5:peersl"
+        "d2:ip7:1.2.3.44:porti81eed2:ip7:5.6.7.84:porti70000eed4:porti82eed2:ipi1e4:porti83ee"
+        "ee"));
+    EXPECT_TRUE(resp.success);
+    EXPECT_EQ(resp.complete, 0u);
+    ASSERT_EQ(resp.peers.size(), 1u);
+    EXPECT_EQ(resp.peers[0].ip.to_string(), "1.2.3.4");
+    EXPECT_EQ(resp.peers[0].port, 81u);
+}
+
+TEST(BtTracker, ParseHttpMalformed) {
+    auto resp = tracker_detail::parse_http_response(bytes_of("d8:intervali1800e"));
+    EXPECT_FALSE(resp.success);
+    EXPECT_NE(resp.failure_reason.find("offset"), std::string::npos) << resp.failure_reason;
 }
 
 TEST(BtTracker, UdpAnnounceLoopback) {

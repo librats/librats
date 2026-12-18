@@ -25,7 +25,7 @@
 #include <string>
 #include <vector>
 
-namespace librats { class BencodeValue; }
+namespace degitx::bencode { class Node; }
 
 namespace librats::bittorrent {
 
@@ -97,7 +97,7 @@ public:
 private:
     /// Parse name/piece-length/pieces/files/private out of a bencoded info dict
     /// into files_ and piece_hashes_. Does not touch info_hash_/info_dict_bytes_.
-    bool parse_info_dict(const librats::BencodeValue& info, TorrentParseError* err);
+    bool parse_info_dict(const degitx::bencode::Node& info, TorrentParseError* err);
 
     InfoHash                 info_hash_{};
     std::string              name_;

@@ -7,6 +7,7 @@
 #include "librats/dht/krpc.h"
 
 #include <chrono>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -30,10 +31,13 @@ NodeId nid(uint8_t v) { NodeId id; id.fill(v); return id; }
 TimePoint at(int sec) { return TimePoint{} + std::chrono::seconds(sec); }
 
 // The most recent query we sent to `ep`, decoded (so a test can echo its txn / inspect it).
-std::unique_ptr<KrpcMessage> query_to(RecordingTransport& tp, const Address& ep) {
-    for (auto it = tp.sent.rbegin(); it != tp.sent.rend(); ++it)
-        if (it->first == ep) return KrpcProtocol::decode_message(it->second);
-    return nullptr;
+std::optional<KrpcMessage> query_to(RecordingTransport& tp, const Address& ep) {
+    for (auto it = tp.sent.rbegin(); it != tp.sent.rend(); ++it) {
+        if (it->first != ep) continue;
+        auto m = KrpcProtocol::decode_message(it->second);
+        return m ? std::optional<KrpcMessage>(std::move(*m)) : std::nullopt;
+    }
+    return std::nullopt;
 }
 
 std::string txn_to(RecordingTransport& tp, const Address& ep) {
@@ -42,7 +46,7 @@ std::string txn_to(RecordingTransport& tp, const Address& ep) {
 }
 
 bool has_query_to(RecordingTransport& tp, const Address& ep) {
-    return query_to(tp, ep) != nullptr;
+    return query_to(tp, ep).has_value();
 }
 
 } // namespace
@@ -203,7 +207,7 @@ TEST(DhtTraversal, SeedIsResortedOnceItsIdIsKnown) {
     // Having been resorted in as an alive token holder, it must receive an announce_peer.
     ASSERT_GT(tp.sent.size(), before);
     auto announce = query_to(tp, router);
-    ASSERT_NE(announce, nullptr);
+    ASSERT_TRUE(announce.has_value());
     EXPECT_EQ(announce->query_type, KrpcQueryType::AnnouncePeer);
     EXPECT_EQ(announce->token, "tokR");
 }
@@ -235,7 +239,7 @@ TEST(DhtTraversal, AnnounceSendsToTokenHolders) {
     // It must have sent an announce_peer back to the token holder.
     ASSERT_GT(tp.sent.size(), before);
     auto announce = query_to(tp, s0);
-    ASSERT_NE(announce, nullptr);
+    ASSERT_TRUE(announce.has_value());
     EXPECT_EQ(announce->query_type, KrpcQueryType::AnnouncePeer);
     EXPECT_EQ(announce->info_hash, info_hash);
     EXPECT_EQ(announce->token, "tokS0");

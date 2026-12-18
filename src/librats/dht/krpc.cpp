@@ -1,63 +1,400 @@
 #include "librats/dht/krpc.h"
-#include "librats/core/log.h"
-#include <sstream>
-#include <iomanip>
-#include <cstring>
+
+#include <degitx/bencode/bencode.hpp>
+#include <degitx/core/arena.hpp>
+
 #include <algorithm>
-
-#ifdef _WIN32
-    #include <winsock2.h>
-    #include <ws2tcpip.h>
-#else
-    #include <arpa/inet.h>
-    #include <netinet/in.h>
-#endif
-
-// KRPC module logging macros. Tagged "dht.krpc" to sit under the DHT dot-namespace
-// alongside dht.find / dht.route / dht.rpc — the codec is used only by the DHT.
+#include <array>
+#include <cstddef>
+#include <format>
+#include <limits>
+#include <optional>
+#include <span>
 
 namespace librats {
 
-KrpcProtocol::KrpcProtocol() {}
+namespace bencode = degitx::bencode;
 
-KrpcProtocol::~KrpcProtocol() {}
+namespace {
 
-// Create query messages
-KrpcMessage KrpcProtocol::create_ping_query(const std::string& transaction_id, const NodeId& sender_id) {
+KrpcMessage make_query(const std::string& transaction_id, KrpcQueryType query_type,
+                       const NodeId& sender_id) {
     KrpcMessage message;
     message.type = KrpcMessageType::Query;
     message.transaction_id = transaction_id;
-    message.query_type = KrpcQueryType::Ping;
+    message.query_type = query_type;
     message.sender_id = sender_id;
     return message;
 }
 
-KrpcMessage KrpcProtocol::create_find_node_query(const std::string& transaction_id, const NodeId& sender_id, const NodeId& target_id) {
+KrpcMessage make_response(const std::string& transaction_id, const NodeId& response_id) {
     KrpcMessage message;
-    message.type = KrpcMessageType::Query;
+    message.type = KrpcMessageType::Response;
     message.transaction_id = transaction_id;
-    message.query_type = KrpcQueryType::FindNode;
-    message.sender_id = sender_id;
+    message.response_id = response_id;
+    return message;
+}
+
+std::span<const std::uint8_t> id_bytes(const std::array<std::uint8_t, 20>& id) {
+    return {id.data(), id.size()};
+}
+
+// Appends an address in compact form: its 4 or 16 bytes, 0.0.0.0 for an unspecified one (the
+// record length must stay valid).
+void append_compact_address(const IpAddress& ip, std::string& out) {
+    const ByteView bytes = ip.bytes();
+    if (bytes.empty()) {
+        out.append(4, '\0');
+        return;
+    }
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): bytes viewed as text
+    out.append(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+}
+
+// Appends a peer in compact form: address and big-endian port.
+void append_compact_peer(const Address& peer, std::string& out) {
+    append_compact_address(peer.ip, out);
+    out += static_cast<char>(peer.port >> 8);
+    out += static_cast<char>(peer.port & 0xFF);
+}
+
+// Appends a node in compact form: id, address, port.
+void append_compact_node(const KrpcNode& node, std::string& out) {
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): bytes viewed as text
+    out.append(reinterpret_cast<const char*>(node.id.data()), node.id.size());
+    append_compact_peer(Address(node.ip, node.port), out);
+}
+
+// The address of `size` bytes at `offset`, and the big-endian port after it. The caller has
+// checked that they are in range.
+Address read_compact_endpoint(std::string_view compact, std::size_t offset, std::size_t size) {
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): text viewed as bytes
+    const auto* bytes = reinterpret_cast<const uint8_t*>(compact.data()) + offset;
+    const IpAddress ip = IpAddress::from_bytes(ByteView(bytes, size)).value_or(IpAddress{});
+    const auto port = static_cast<uint16_t>((bytes[size] << 8) | bytes[size + 1]);
+    return {ip, port};
+}
+
+// Appends the peers of one "values" entry: one IPv6 peer if it is 18 bytes long, else IPv4
+// peers 6 bytes each. Nothing if the size fits neither.
+void append_compact_peers(std::string_view compact, std::vector<Address>& out) {
+    std::size_t address_size = 4;
+    if (compact.size() == 18) {
+        address_size = 16;
+    } else if (compact.size() % 6 != 0) {
+        return;
+    }
+    const std::size_t record_size = address_size + 2;
+    for (std::size_t offset = 0; offset + record_size <= compact.size(); offset += record_size) {
+        out.push_back(read_compact_endpoint(compact, offset, address_size));
+    }
+}
+
+// Appends the nodes of "nodes" (26-byte records) or, with ipv6, "nodes6" (38). Nothing if the
+// size is not a multiple of the record.
+void append_compact_nodes(std::string_view compact, bool ipv6, std::vector<KrpcNode>& out) {
+    const std::size_t address_size = ipv6 ? 16 : 4;
+    const std::size_t record_size = NodeId{}.size() + address_size + 2;
+    if (compact.size() % record_size != 0) {
+        return;
+    }
+    out.reserve(out.size() + (compact.size() / record_size));
+    for (std::size_t offset = 0; offset < compact.size(); offset += record_size) {
+        KrpcNode& node = out.emplace_back();
+        std::ranges::copy(compact.substr(offset, node.id.size()), node.id.begin());
+        const Address endpoint =
+            read_compact_endpoint(compact, offset + node.id.size(), address_size);
+        node.ip = endpoint.ip;
+        node.port = endpoint.port;
+    }
+}
+
+// ---- encoding ----
+
+using Writer = bencode::Writer<std::vector<std::uint8_t>>;
+
+void write_query(Writer& w, const KrpcMessage& message) {
+    w.begin_dict();
+    w.key("a");
+    w.begin_dict();
+    w.key("id");
+    w.value(id_bytes(message.sender_id));
+    switch (message.query_type) {
+    case KrpcQueryType::Ping:
+        break;
+    case KrpcQueryType::FindNode:
+        w.key("target");
+        w.value(id_bytes(message.target_id));
+        break;
+    case KrpcQueryType::GetPeers:
+        w.key("info_hash");
+        w.value(id_bytes(message.info_hash));
+        break;
+    case KrpcQueryType::AnnouncePeer:
+        if (message.implied_port) {
+            w.key("implied_port");
+            w.value(1);
+        }
+        w.key("info_hash");
+        w.value(id_bytes(message.info_hash));
+        w.key("port");
+        w.value(message.port);
+        w.key("token");
+        w.value(message.token);
+        break;
+    }
+    if (!message.want.empty()) {
+        w.key("want");
+        w.begin_list();
+        for (const std::string& family : message.want) {
+            w.value(family);
+        }
+        w.end_list();
+    }
+    w.end_dict();
+    w.key("q");
+    w.value(KrpcProtocol::query_type_to_string(message.query_type));
+    w.key("t");
+    w.value(message.transaction_id);
+    w.key("y");
+    w.value("q");
+    w.end_dict();
+}
+
+void write_response(Writer& w, const KrpcMessage& message) {
+    w.begin_dict();
+    // BEP 42: the requester's address as we see it.
+    std::string compact; // one compact peer at a time, reused
+    if (!message.external_ip.is_unspecified()) {
+        append_compact_peer(Address(message.external_ip, message.external_port), compact);
+        w.key("ip");
+        w.value(compact);
+    }
+    w.key("r");
+    w.begin_dict();
+    w.key("id");
+    w.value(id_bytes(message.response_id));
+    // BEP 32: IPv4 contacts in "nodes", IPv6 ones in "nodes6".
+    std::string nodes;
+    std::string nodes6;
+    for (const KrpcNode& node : message.nodes) {
+        append_compact_node(node, node.ip.is_v6() ? nodes6 : nodes);
+    }
+    if (!nodes.empty()) {
+        w.key("nodes");
+        w.value(nodes);
+    }
+    if (!nodes6.empty()) {
+        w.key("nodes6");
+        w.value(nodes6);
+    }
+    if (!message.token.empty()) {
+        w.key("token");
+        w.value(message.token);
+    }
+    if (!message.peers.empty()) {
+        w.key("values");
+        w.begin_list();
+        for (const Address& peer : message.peers) {
+            compact.clear();
+            append_compact_peer(peer, compact);
+            w.value(compact);
+        }
+        w.end_list();
+    }
+    w.end_dict();
+    w.key("t");
+    w.value(message.transaction_id);
+    w.key("y");
+    w.value("r");
+    w.end_dict();
+}
+
+void write_error(Writer& w, const KrpcMessage& message) {
+    w.begin_dict();
+    w.key("e");
+    w.begin_list();
+    w.value(static_cast<std::int32_t>(message.error_code));
+    w.value(message.error_message);
+    w.end_list();
+    w.key("t");
+    w.value(message.transaction_id);
+    w.key("y");
+    w.value("e");
+    w.end_dict();
+}
+
+// ---- decoding ----
+
+Error malformed(std::string_view what) {
+    return Error{Errc::parse_error, std::format("KRPC message {}", what)};
+}
+
+// A 20-byte id or info-hash, or nullopt for anything else.
+std::optional<NodeId> read_id(bencode::Node node) {
+    const std::optional<std::string_view> bytes = node.get_string();
+    if (!bytes || bytes->size() != NodeId{}.size()) {
+        return std::nullopt;
+    }
+    NodeId id{};
+    std::ranges::copy(*bytes, id.begin());
+    return id;
+}
+
+KrpcQueryType query_type_of(std::string_view method) {
+    if (method == "find_node") {
+        return KrpcQueryType::FindNode;
+    }
+    if (method == "get_peers") {
+        return KrpcQueryType::GetPeers;
+    }
+    if (method == "announce_peer") {
+        return KrpcQueryType::AnnouncePeer;
+    }
+    return KrpcQueryType::Ping; // "ping", and a method this side does not know
+}
+
+Status read_query(bencode::Node root, KrpcMessage& message) {
+    const std::optional<std::string_view> method = root.find("q").get_string();
+    const bencode::Node args = root.find("a");
+    if (!method || !args.is_dict()) {
+        return malformed("is a query without a method or arguments");
+    }
+    message.type = KrpcMessageType::Query;
+    message.query_type = query_type_of(*method);
+
+    const std::optional<NodeId> sender = read_id(args.find("id"));
+    if (!sender) {
+        return malformed("has no 20-byte sender id");
+    }
+    message.sender_id = *sender;
+
+    for (const bencode::Node family : args.find("want").elements()) {
+        const std::optional<std::string_view> name = family.get_string();
+        if (name && (*name == "n4" || *name == "n6")) {
+            message.want.emplace_back(*name);
+        }
+    }
+
+    switch (message.query_type) {
+    case KrpcQueryType::Ping:
+        break;
+    case KrpcQueryType::FindNode: {
+        const std::optional<NodeId> target = read_id(args.find("target"));
+        if (!target) {
+            return malformed("is a find_node without a 20-byte target");
+        }
+        message.target_id = *target;
+        break;
+    }
+    case KrpcQueryType::GetPeers:
+    case KrpcQueryType::AnnouncePeer: {
+        const std::optional<NodeId> info_hash = read_id(args.find("info_hash"));
+        if (!info_hash) {
+            return malformed(std::format("is a {} without a 20-byte info_hash", *method));
+        }
+        message.info_hash = *info_hash;
+        if (message.query_type == KrpcQueryType::GetPeers) {
+            break;
+        }
+        message.implied_port = args.find("implied_port").get_integer().value_or(0) != 0;
+        const std::optional<std::int64_t> port = args.find("port").get_integer();
+        if (port && *port >= 0 && *port <= (std::numeric_limits<uint16_t>::max)()) {
+            message.port = static_cast<uint16_t>(*port);
+        }
+        if (message.port == 0 && !message.implied_port) {
+            return malformed("is an announce_peer without a port");
+        }
+        const std::optional<std::string_view> token = args.find("token").get_string();
+        if (!token) {
+            return malformed("is an announce_peer without a token");
+        }
+        message.token = *token;
+        break;
+    }
+    }
+    return {};
+}
+
+Status read_response(bencode::Node root, KrpcMessage& message) {
+    const bencode::Node reply = root.find("r");
+    const std::optional<NodeId> responder = read_id(reply.find("id"));
+    if (!responder) {
+        return malformed("is a response without a 20-byte responder id");
+    }
+    message.type = KrpcMessageType::Response;
+    message.response_id = *responder;
+
+    // BEP 32: "nodes" holds IPv4 contacts, "nodes6" IPv6 ones.
+    if (const std::optional<std::string_view> nodes = reply.find("nodes").get_string()) {
+        append_compact_nodes(*nodes, /*ipv6=*/false, message.nodes);
+    }
+    if (const std::optional<std::string_view> nodes6 = reply.find("nodes6").get_string()) {
+        append_compact_nodes(*nodes6, /*ipv6=*/true, message.nodes);
+    }
+    const bencode::Node values = reply.find("values");
+    message.peers.reserve(values.size()); // one peer per entry, as BEP 5 sends them
+    for (const bencode::Node value : values.elements()) {
+        if (const std::optional<std::string_view> compact = value.get_string()) {
+            append_compact_peers(*compact, message.peers);
+        }
+    }
+    if (const std::optional<std::string_view> token = reply.find("token").get_string()) {
+        message.token = *token;
+    }
+    // BEP 42: our own address as the responder sees it.
+    if (const std::optional<std::string_view> ip = root.find("ip").get_string();
+        ip && (ip->size() == 6 || ip->size() == 18)) {
+        const Address endpoint = read_compact_endpoint(*ip, 0, ip->size() - 2);
+        message.external_ip = endpoint.ip;
+        message.external_port = endpoint.port;
+    }
+    return {};
+}
+
+Status read_error(bencode::Node root, KrpcMessage& message) {
+    const bencode::Node error = root.find("e");
+    const std::optional<std::int64_t> code = error.at(0).get_integer();
+    const std::optional<std::string_view> text = error.at(1).get_string();
+    if (!code || !text) {
+        return malformed("is an error without a code and a message");
+    }
+    message.type = KrpcMessageType::Error;
+    message.error_code = *code >= (std::numeric_limits<std::int32_t>::min)() &&
+                                 *code <= (std::numeric_limits<std::int32_t>::max)()
+                             ? static_cast<KrpcErrorCode>(*code)
+                             : KrpcErrorCode::GenericError;
+    message.error_message = *text;
+    return {};
+}
+
+} // namespace
+
+KrpcMessage KrpcProtocol::create_ping_query(const std::string& transaction_id,
+                                            const NodeId& sender_id) {
+    return make_query(transaction_id, KrpcQueryType::Ping, sender_id);
+}
+
+KrpcMessage KrpcProtocol::create_find_node_query(const std::string& transaction_id,
+                                                 const NodeId& sender_id, const NodeId& target_id) {
+    KrpcMessage message = make_query(transaction_id, KrpcQueryType::FindNode, sender_id);
     message.target_id = target_id;
     return message;
 }
 
-KrpcMessage KrpcProtocol::create_get_peers_query(const std::string& transaction_id, const NodeId& sender_id, const InfoHash& info_hash) {
-    KrpcMessage message;
-    message.type = KrpcMessageType::Query;
-    message.transaction_id = transaction_id;
-    message.query_type = KrpcQueryType::GetPeers;
-    message.sender_id = sender_id;
+KrpcMessage KrpcProtocol::create_get_peers_query(const std::string& transaction_id,
+                                                 const NodeId& sender_id,
+                                                 const InfoHash& info_hash) {
+    KrpcMessage message = make_query(transaction_id, KrpcQueryType::GetPeers, sender_id);
     message.info_hash = info_hash;
     return message;
 }
 
-KrpcMessage KrpcProtocol::create_announce_peer_query(const std::string& transaction_id, const NodeId& sender_id, const InfoHash& info_hash, uint16_t port, const std::string& token, bool implied_port) {
-    KrpcMessage message;
-    message.type = KrpcMessageType::Query;
-    message.transaction_id = transaction_id;
-    message.query_type = KrpcQueryType::AnnouncePeer;
-    message.sender_id = sender_id;
+KrpcMessage KrpcProtocol::create_announce_peer_query(const std::string& transaction_id,
+                                                     const NodeId& sender_id,
+                                                     const InfoHash& info_hash, uint16_t port,
+                                                     const std::string& token, bool implied_port) {
+    KrpcMessage message = make_query(transaction_id, KrpcQueryType::AnnouncePeer, sender_id);
     message.info_hash = info_hash;
     message.port = port;
     message.implied_port = implied_port;
@@ -65,54 +402,46 @@ KrpcMessage KrpcProtocol::create_announce_peer_query(const std::string& transact
     return message;
 }
 
-// Create response messages
-KrpcMessage KrpcProtocol::create_ping_response(const std::string& transaction_id, const NodeId& response_id) {
-    KrpcMessage message;
-    message.type = KrpcMessageType::Response;
-    message.transaction_id = transaction_id;
-    message.response_id = response_id;
-    return message;
+KrpcMessage KrpcProtocol::create_ping_response(const std::string& transaction_id,
+                                               const NodeId& response_id) {
+    return make_response(transaction_id, response_id);
 }
 
-KrpcMessage KrpcProtocol::create_find_node_response(const std::string& transaction_id, const NodeId& response_id, const std::vector<KrpcNode>& nodes) {
-    KrpcMessage message;
-    message.type = KrpcMessageType::Response;
-    message.transaction_id = transaction_id;
-    message.response_id = response_id;
+KrpcMessage KrpcProtocol::create_find_node_response(const std::string& transaction_id,
+                                                    const NodeId& response_id,
+                                                    const std::vector<KrpcNode>& nodes) {
+    KrpcMessage message = make_response(transaction_id, response_id);
     message.nodes = nodes;
     return message;
 }
 
-KrpcMessage KrpcProtocol::create_get_peers_response(const std::string& transaction_id, const NodeId& response_id, const std::vector<Address>& peers, const std::string& token) {
-    KrpcMessage message;
-    message.type = KrpcMessageType::Response;
-    message.transaction_id = transaction_id;
-    message.response_id = response_id;
+KrpcMessage KrpcProtocol::create_get_peers_response(const std::string& transaction_id,
+                                                    const NodeId& response_id,
+                                                    const std::vector<Address>& peers,
+                                                    const std::string& token) {
+    KrpcMessage message = make_response(transaction_id, response_id);
     message.peers = peers;
     message.token = token;
     return message;
 }
 
-KrpcMessage KrpcProtocol::create_get_peers_response_with_nodes(const std::string& transaction_id, const NodeId& response_id, const std::vector<KrpcNode>& nodes, const std::string& token) {
-    KrpcMessage message;
-    message.type = KrpcMessageType::Response;
-    message.transaction_id = transaction_id;
-    message.response_id = response_id;
+KrpcMessage KrpcProtocol::create_get_peers_response_with_nodes(const std::string& transaction_id,
+                                                               const NodeId& response_id,
+                                                               const std::vector<KrpcNode>& nodes,
+                                                               const std::string& token) {
+    KrpcMessage message = make_response(transaction_id, response_id);
     message.nodes = nodes;
     message.token = token;
     return message;
 }
 
-KrpcMessage KrpcProtocol::create_announce_peer_response(const std::string& transaction_id, const NodeId& response_id) {
-    KrpcMessage message;
-    message.type = KrpcMessageType::Response;
-    message.transaction_id = transaction_id;
-    message.response_id = response_id;
-    return message;
+KrpcMessage KrpcProtocol::create_announce_peer_response(const std::string& transaction_id,
+                                                        const NodeId& response_id) {
+    return make_response(transaction_id, response_id);
 }
 
-// Create error message
-KrpcMessage KrpcProtocol::create_error(const std::string& transaction_id, KrpcErrorCode error_code, const std::string& error_message) {
+KrpcMessage KrpcProtocol::create_error(const std::string& transaction_id, KrpcErrorCode error_code,
+                                       const std::string& error_message) {
     KrpcMessage message;
     message.type = KrpcMessageType::Error;
     message.transaction_id = transaction_id;
@@ -121,470 +450,91 @@ KrpcMessage KrpcProtocol::create_error(const std::string& transaction_id, KrpcEr
     return message;
 }
 
-// Encode messages
 std::vector<uint8_t> KrpcProtocol::encode_message(const KrpcMessage& message) {
-    BencodeValue root;
-    
+    std::vector<uint8_t> out;
+    out.reserve(128 + (message.nodes.size() * 38) + (message.peers.size() * 21));
+    Writer w(out);
     switch (message.type) {
-        case KrpcMessageType::Query:
-            root = encode_query(message);
-            break;
-        case KrpcMessageType::Response:
-            root = encode_response(message);
-            break;
-        case KrpcMessageType::Error:
-            root = encode_error(message);
-            break;
-        default:
-            DEGITX_LOG_ERROR(kLogDhtKrpc, "Unknown message type: {}",
-                             static_cast<int>(message.type));
-            return {};
+    case KrpcMessageType::Query:
+        write_query(w, message);
+        break;
+    case KrpcMessageType::Response:
+        write_response(w, message);
+        break;
+    case KrpcMessageType::Error:
+        write_error(w, message);
+        break;
     }
-    
-    return root.encode();
+    return out;
 }
 
-BencodeValue KrpcProtocol::encode_query(const KrpcMessage& message) {
-    BencodeValue root = BencodeValue::create_dict();
-    
-    // Common fields
-    root["t"] = BencodeValue(message.transaction_id);
-    root["y"] = BencodeValue("q");
-    root["q"] = BencodeValue(query_type_to_string(message.query_type));
-    
-    // Arguments
-    BencodeValue args = BencodeValue::create_dict();
-    args["id"] = BencodeValue(node_id_to_string(message.sender_id));
-    
-    switch (message.query_type) {
-        case KrpcQueryType::Ping:
-            // No additional arguments for ping
-            break;
-        case KrpcQueryType::FindNode:
-            args["target"] = BencodeValue(node_id_to_string(message.target_id));
-            break;
-        case KrpcQueryType::GetPeers:
-            args["info_hash"] = BencodeValue(node_id_to_string(message.info_hash));
-            break;
-        case KrpcQueryType::AnnouncePeer:
-            args["info_hash"] = BencodeValue(node_id_to_string(message.info_hash));
-            args["port"] = BencodeValue(static_cast<int64_t>(message.port));
-            args["token"] = BencodeValue(message.token);
-            if (message.implied_port) {
-                args["implied_port"] = BencodeValue(static_cast<int64_t>(1));
-            }
-            break;
-    }
-    
-    // BEP 32: advertise which node families we want back
-    if (!message.want.empty()) {
-        BencodeValue want_list = BencodeValue::create_list();
-        for (const auto& w : message.want) {
-            want_list.push_back(BencodeValue(w));
-        }
-        args["want"] = want_list;
-    }
+Result<KrpcMessage> KrpcProtocol::decode_message(ByteView data) {
+    // A datagram's index usually fits in the stack buffer, so decoding allocates only the
+    // message's own strings and vectors.
+    std::array<std::byte, 4096> buffer; // NOLINT(cppcoreguidelines-pro-type-member-init)
+    degitx::MonotonicArena arena(buffer);
+    bencode::Document doc(&arena);
+    DEGITX_TRY(bencode::decode(std::span(data.data(), data.size()), doc));
 
-    root["a"] = args;
-    return root;
-}
-
-BencodeValue KrpcProtocol::encode_response(const KrpcMessage& message) {
-    BencodeValue root = BencodeValue::create_dict();
-    
-    // Common fields
-    root["t"] = BencodeValue(message.transaction_id);
-    root["y"] = BencodeValue("r");
-    
-    // Response data
-    BencodeValue response = BencodeValue::create_dict();
-    response["id"] = BencodeValue(node_id_to_string(message.response_id));
-    
-    // Add nodes if present. BEP 32: IPv4 nodes go in "nodes" (26 bytes each),
-    // IPv6 nodes go in "nodes6" (38 bytes each).
-    if (!message.nodes.empty()) {
-        std::string compact_nodes_v4;
-        std::string compact_nodes_v6;
-        for (const auto& node : message.nodes) {
-            if (node.ip.is_v6()) {
-                compact_nodes_v6 += compact_node_info(node);
-            } else {
-                compact_nodes_v4 += compact_node_info(node);
-            }
-        }
-        if (!compact_nodes_v4.empty()) {
-            response["nodes"] = BencodeValue(compact_nodes_v4);
-        }
-        if (!compact_nodes_v6.empty()) {
-            response["nodes6"] = BencodeValue(compact_nodes_v6);
-        }
+    const bencode::Node root = doc.root();
+    const std::optional<std::string_view> transaction = root.find("t").get_string();
+    const std::optional<std::string_view> kind = root.find("y").get_string();
+    if (!transaction || !kind) {
+        return malformed("has no transaction id or type");
     }
-    
-    // Add peers if present
-    if (!message.peers.empty()) {
-        BencodeValue values = BencodeValue::create_list();
-        for (const auto& peer : message.peers) {
-            values.push_back(BencodeValue(compact_peer_info(peer)));
-        }
-        response["values"] = values;
-    }
-    
-    // Add token if present
-    if (!message.token.empty()) {
-        response["token"] = BencodeValue(message.token);
-    }
-
-    root["r"] = response;
-
-    // BEP 42: echo the requester's external address as a top-level "ip" field
-    // (compact 6-byte IPv4 / 18-byte IPv6 ip+port).
-    if (!message.external_ip.is_unspecified()) {
-        std::string compact = compact_peer_info(Address(message.external_ip, message.external_port));
-        if (!compact.empty()) {
-            root["ip"] = BencodeValue(compact);
-        }
-    }
-
-    return root;
-}
-
-BencodeValue KrpcProtocol::encode_error(const KrpcMessage& message) {
-    BencodeValue root = BencodeValue::create_dict();
-    
-    // Common fields
-    root["t"] = BencodeValue(message.transaction_id);
-    root["y"] = BencodeValue("e");
-    
-    // Error data
-    BencodeValue error = BencodeValue::create_list();
-    error.push_back(BencodeValue(static_cast<int64_t>(message.error_code)));
-    error.push_back(BencodeValue(message.error_message));
-    
-    root["e"] = error;
-    return root;
-}
-
-// Decode messages
-std::unique_ptr<KrpcMessage> KrpcProtocol::decode_message(const std::vector<uint8_t>& data) {
-    try {
-        BencodeValue root = bencode::decode(data);
-        
-        if (!root.is_dict()) {
-            DEGITX_LOG_ERROR(kLogDhtKrpc, "Root is not a dictionary");
-            return nullptr;
-        }
-        
-        if (!root.has_key("t") || !root.has_key("y")) {
-            DEGITX_LOG_ERROR(kLogDhtKrpc, "Missing required fields 't' or 'y'");
-            return nullptr;
-        }
-        
-        std::string transaction_id = root["t"].as_string();
-        std::string message_type = root["y"].as_string();
-        
-        if (message_type == "q") {
-            return decode_query(root);
-        } else if (message_type == "r") {
-            return decode_response(root);
-        } else if (message_type == "e") {
-            return decode_error(root);
-        } else {
-            DEGITX_LOG_ERROR(kLogDhtKrpc, "Unknown message type: {}", message_type);
-            return nullptr;
-        }
-    } catch (const std::exception& e) {
-        DEGITX_LOG_DEBUG(kLogDhtKrpc, "Failed to decode KRPC message: {}", e.what());
-        return nullptr;
-    }
-}
-
-std::unique_ptr<KrpcMessage> KrpcProtocol::decode_query(const BencodeValue& data) {
-    if (!data.has_key("q") || !data.has_key("a")) {
-        DEGITX_LOG_ERROR(kLogDhtKrpc, "Missing required query fields 'q' or 'a'");
-        return nullptr;
-    }
-    
-    auto message = std::make_unique<KrpcMessage>();
-    message->type = KrpcMessageType::Query;
-    message->transaction_id = data["t"].as_string();
-    
-    std::string query_method = data["q"].as_string();
-    message->query_type = string_to_query_type(query_method);
-    
-    const BencodeValue& args = data["a"];
-    if (!args.is_dict() || !args.has_key("id")) {
-        DEGITX_LOG_ERROR(kLogDhtKrpc, "Invalid arguments in query");
-        return nullptr;
-    }
-    
-    message->sender_id = string_to_node_id(args["id"].as_string());
-
-    // BEP 32: optional "want" list specifying desired node families
-    if (args.has_key("want")) {
-        const BencodeValue& want_list = args["want"];
-        if (want_list.is_list()) {
-            for (size_t i = 0; i < want_list.size(); ++i) {
-                message->want.push_back(want_list[i].as_string());
-            }
-        }
-    }
-
-    switch (message->query_type) {
-        case KrpcQueryType::Ping:
-            // No additional arguments
-            break;
-        case KrpcQueryType::FindNode:
-            if (args.has_key("target")) {
-                message->target_id = string_to_node_id(args["target"].as_string());
-            }
-            break;
-        case KrpcQueryType::GetPeers:
-            if (args.has_key("info_hash")) {
-                message->info_hash = string_to_node_id(args["info_hash"].as_string());
-            }
-            break;
-        case KrpcQueryType::AnnouncePeer:
-            if (args.has_key("info_hash")) {
-                message->info_hash = string_to_node_id(args["info_hash"].as_string());
-            }
-            if (args.has_key("port")) {
-                message->port = static_cast<uint16_t>(args["port"].as_integer());
-            }
-            if (args.has_key("token")) {
-                message->token = args["token"].as_string();
-            }
-            if (args.has_key("implied_port")) {
-                message->implied_port = (args["implied_port"].as_integer() != 0);
-            }
-            break;
-    }
-    
-    return message;
-}
-
-std::unique_ptr<KrpcMessage> KrpcProtocol::decode_response(const BencodeValue& data) {
-    if (!data.has_key("r")) {
-        DEGITX_LOG_ERROR(kLogDhtKrpc, "Missing required response field 'r'");
-        return nullptr;
-    }
-    
-    auto message = std::make_unique<KrpcMessage>();
-    message->type = KrpcMessageType::Response;
-    message->transaction_id = data["t"].as_string();
-    
-    const BencodeValue& response = data["r"];
-    if (!response.is_dict() || !response.has_key("id")) {
-        DEGITX_LOG_ERROR(kLogDhtKrpc, "Invalid response data");
-        return nullptr;
-    }
-    
-    message->response_id = string_to_node_id(response["id"].as_string());
-    
-    // Parse nodes if present (BEP 32: "nodes" = IPv4, "nodes6" = IPv6)
-    if (response.has_key("nodes")) {
-        std::string compact_nodes = response["nodes"].as_string();
-        message->nodes = parse_compact_node_info(compact_nodes, /*ipv6=*/false);
-    }
-    if (response.has_key("nodes6")) {
-        std::string compact_nodes6 = response["nodes6"].as_string();
-        auto nodes6 = parse_compact_node_info(compact_nodes6, /*ipv6=*/true);
-        message->nodes.insert(message->nodes.end(), nodes6.begin(), nodes6.end());
-    }
-    
-    // Parse peers if present
-    if (response.has_key("values")) {
-        const BencodeValue& values = response["values"];
-        if (values.is_list()) {
-            for (size_t i = 0; i < values.size(); ++i) {
-                std::string compact_peers = values[i].as_string();
-                auto peers = parse_compact_peer_info(compact_peers);
-                message->peers.insert(message->peers.end(), peers.begin(), peers.end());
-            }
-        }
-    }
-    
-    // Parse token if present
-    if (response.has_key("token")) {
-        message->token = response["token"].as_string();
-    }
-
-    // BEP 42: top-level "ip" field tells us our external address as the responder sees it.
-    if (data.has_key("ip")) {
-        auto endpoints = parse_compact_peer_info(data["ip"].as_string());
-        if (!endpoints.empty()) {
-            message->external_ip = endpoints[0].ip;
-            message->external_port = endpoints[0].port;
-        }
-    }
-
-    return message;
-}
-
-std::unique_ptr<KrpcMessage> KrpcProtocol::decode_error(const BencodeValue& data) {
-    if (!data.has_key("e")) {
-        DEGITX_LOG_ERROR(kLogDhtKrpc, "Missing required error field 'e'");
-        return nullptr;
-    }
-    
-    auto message = std::make_unique<KrpcMessage>();
-    message->type = KrpcMessageType::Error;
-    message->transaction_id = data["t"].as_string();
-    
-    const BencodeValue& error = data["e"];
-    if (!error.is_list() || error.size() < 2) {
-        DEGITX_LOG_ERROR(kLogDhtKrpc, "Invalid error data");
-        return nullptr;
-    }
-    
-    message->error_code = static_cast<KrpcErrorCode>(error[0].as_integer());
-    message->error_message = error[1].as_string();
-    
-    return message;
-}
-
-// Utility functions
-std::string KrpcProtocol::node_id_to_string(const NodeId& id) {
-    return std::string(id.begin(), id.end());
-}
-
-NodeId KrpcProtocol::string_to_node_id(const std::string& str) {
-    NodeId id;
-    if (str.size() >= 20) {
-        std::copy_n(str.begin(), 20, id.begin());
+    KrpcMessage message;
+    message.transaction_id = *transaction;
+    if (*kind == "q") {
+        DEGITX_TRY(read_query(root, message));
+    } else if (*kind == "r") {
+        DEGITX_TRY(read_response(root, message));
+    } else if (*kind == "e") {
+        DEGITX_TRY(read_error(root, message));
     } else {
-        std::fill(id.begin(), id.end(), uint8_t{0});
-        std::copy(str.begin(), str.end(), id.begin());
+        return malformed("has an unknown type");
     }
-    return id;
+    return message;
 }
 
-// Append a numeric IpAddress in compact form (its 4 or 16 raw bytes) to `out`.
-// Returns the number of address bytes written, or 0 for an unspecified address.
-static size_t append_compact_address(const IpAddress& ip, std::string& out) {
-    const ByteView b = ip.bytes();
-    if (b.empty()) {  // unspecified — emit 0.0.0.0 to keep the record length valid
-        out.append(4, '\x00');
-        return 4;
+std::string_view KrpcProtocol::query_type_to_string(KrpcQueryType type) {
+    switch (type) {
+    case KrpcQueryType::Ping:
+        return "ping";
+    case KrpcQueryType::FindNode:
+        return "find_node";
+    case KrpcQueryType::GetPeers:
+        return "get_peers";
+    case KrpcQueryType::AnnouncePeer:
+        return "announce_peer";
     }
-    out.append(reinterpret_cast<const char*>(b.data()), b.size());
-    return b.size();
-}
-
-// Read a compact IP address of `addr_len` bytes (4=IPv4, 16=IPv6) at compact_info[offset]
-// straight into an IpAddress — a memcpy of the raw bytes, no inet_ntop. The caller
-// has already validated that [offset, offset+addr_len) is in bounds.
-static IpAddress read_compact_ip(const std::string& compact_info, size_t offset, size_t addr_len) {
-    const auto* p = reinterpret_cast<const uint8_t*>(compact_info.data()) + offset;
-    return IpAddress::from_bytes(ByteView(p, addr_len)).value_or(IpAddress{});
+    return "ping";
 }
 
 std::string KrpcProtocol::compact_peer_info(const Address& peer) {
     std::string result;
     result.reserve(18);
-
-    // IP address (4 bytes IPv4 / 16 bytes IPv6)
-    append_compact_address(peer.ip, result);
-
-    // Convert port to 2 bytes (network byte order)
-    result += static_cast<char>((peer.port >> 8) & 0xFF);
-    result += static_cast<char>(peer.port & 0xFF);
-
+    append_compact_peer(peer, result);
     return result;
 }
 
 std::string KrpcProtocol::compact_node_info(const KrpcNode& node) {
     std::string result;
     result.reserve(38);
-
-    // Node ID (20 bytes)
-    result += node_id_to_string(node.id);
-
-    // IP address (4 bytes IPv4 / 16 bytes IPv6)
-    append_compact_address(node.ip, result);
-
-    // Port (2 bytes, network byte order)
-    result += static_cast<char>((node.port >> 8) & 0xFF);
-    result += static_cast<char>(node.port & 0xFF);
-
+    append_compact_node(node, result);
     return result;
 }
 
-std::vector<Address> KrpcProtocol::parse_compact_peer_info(const std::string& compact_info) {
+std::vector<Address> KrpcProtocol::parse_compact_peer_info(std::string_view compact_info) {
     std::vector<Address> peers;
-
-    // BEP 5/BEP 7: each "values" entry is a single compact peer: 6 bytes (IPv4) or 18 bytes (IPv6).
-    // Detect the family from the entry length. An exact length of 18 is treated as one IPv6 peer;
-    // otherwise we chunk by 6 (some implementations concatenate multiple IPv4 peers).
-    size_t record_size = 6;
-    size_t addr_len = 4;
-    if (compact_info.size() == 18) {
-        record_size = 18;
-        addr_len = 16;
-    } else if (compact_info.size() % 6 != 0) {
-        DEGITX_LOG_WARN(kLogDhtKrpc, "Invalid compact peer info size: {}", compact_info.size());
-        return peers;
-    }
-
-    for (size_t i = 0; i + record_size <= compact_info.size(); i += record_size) {
-        IpAddress ip = read_compact_ip(compact_info, i, addr_len);
-
-        const auto port = static_cast<uint16_t>(
-            (static_cast<uint8_t>(compact_info[i + addr_len]) << 8) |
-            static_cast<uint8_t>(compact_info[i + addr_len + 1]));
-
-        peers.emplace_back(ip, port);
-    }
-
+    append_compact_peers(compact_info, peers);
     return peers;
 }
 
-std::vector<KrpcNode> KrpcProtocol::parse_compact_node_info(const std::string& compact_info, bool ipv6) {
+std::vector<KrpcNode> KrpcProtocol::parse_compact_node_info(std::string_view compact_info,
+                                                            bool ipv6) {
     std::vector<KrpcNode> nodes;
-
-    const size_t addr_len = ipv6 ? 16 : 4;
-    const size_t record_size = 20 + addr_len + 2;  // 26 (IPv4) or 38 (IPv6)
-
-    if (compact_info.size() % record_size != 0) {
-        DEGITX_LOG_WARN(kLogDhtKrpc, "Invalid compact node info size: {} (expected multiple of {})",
-                        compact_info.size(), record_size);
-        return nodes;
-    }
-
-    for (size_t i = 0; i < compact_info.size(); i += record_size) {
-        // Extract node ID (20 bytes)
-        NodeId node_id;
-        std::copy_n(compact_info.begin() + static_cast<std::ptrdiff_t>(i), 20, node_id.begin());
-
-        // Extract IP address (4 or 16 bytes)
-        IpAddress ip = read_compact_ip(compact_info, i + 20, addr_len);
-
-        // Extract port (2 bytes)
-        const auto port = static_cast<uint16_t>(
-            (static_cast<uint8_t>(compact_info[i + 20 + addr_len]) << 8) |
-            static_cast<uint8_t>(compact_info[i + 20 + addr_len + 1]));
-
-        nodes.emplace_back(node_id, ip, port);
-    }
-
+    append_compact_nodes(compact_info, ipv6, nodes);
     return nodes;
 }
 
-KrpcQueryType KrpcProtocol::string_to_query_type(const std::string& str) {
-    if (str == "ping") return KrpcQueryType::Ping;
-    if (str == "find_node") return KrpcQueryType::FindNode;
-    if (str == "get_peers") return KrpcQueryType::GetPeers;
-    if (str == "announce_peer") return KrpcQueryType::AnnouncePeer;
-    return KrpcQueryType::Ping; // Default
-}
-
-std::string KrpcProtocol::query_type_to_string(KrpcQueryType type) {
-    switch (type) {
-        case KrpcQueryType::Ping: return "ping";
-        case KrpcQueryType::FindNode: return "find_node";
-        case KrpcQueryType::GetPeers: return "get_peers";
-        case KrpcQueryType::AnnouncePeer: return "announce_peer";
-        default: return "ping";
-    }
-}
-
-} // namespace librats 
+} // namespace librats

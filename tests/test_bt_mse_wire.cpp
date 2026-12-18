@@ -2,7 +2,7 @@
 
 #include "librats/bittorrent/client.h"
 #include "librats/bittorrent/torrent_info.h"
-#include "librats/bittorrent/bencode.h"
+#include "bt_test_torrent.h"
 #include "librats/crypto/digest.h"
 
 #include <chrono>
@@ -13,7 +13,6 @@
 
 using namespace librats::bittorrent;
 using librats::Bytes;
-using librats::BencodeValue;
 
 // MSE over real sockets, between two full Clients.
 //
@@ -53,12 +52,9 @@ TorrentInfo build_and_seed(const std::string& name, const Bytes& data,
     out.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()));
     out.close();
 
-    BencodeValue info = BencodeValue::create_dict();
-    info["name"]         = BencodeValue(name);
-    info["length"]       = BencodeValue(std::int64_t(data.size()));
-    info["piece length"] = BencodeValue(std::int64_t(plen));
-    info["pieces"]       = BencodeValue(piece_hashes_for(data, plen));
-    return *TorrentInfo::from_info_dict(info.encode(), InfoHash{});
+    const auto info = librats::test::single_file_info(name, std::int64_t(data.size()), plen,
+                                                      piece_hashes_for(data, plen));
+    return *TorrentInfo::from_info_dict(info, InfoHash{});
 }
 
 class BtMseWire : public ::testing::Test {

@@ -2,7 +2,7 @@
 
 #include "librats/bittorrent/disk_io.h"
 #include "librats/bittorrent/torrent_info.h"
-#include "librats/bittorrent/bencode.h"
+#include "bt_test_torrent.h"
 #include "librats/crypto/digest.h"
 
 #include <atomic>
@@ -13,7 +13,6 @@
 
 using namespace librats::bittorrent;
 using librats::Bytes;
-using librats::BencodeValue;
 
 namespace {
 
@@ -43,32 +42,19 @@ std::string piece_hashes_for(const Bytes& data, std::uint32_t piece_length) {
 }
 
 TorrentInfo single_file_info(const std::string& name, const Bytes& data, std::uint32_t plen) {
-    BencodeValue info = BencodeValue::create_dict();
-    info["name"]         = BencodeValue(name);
-    info["length"]       = BencodeValue(std::int64_t(data.size()));
-    info["piece length"] = BencodeValue(std::int64_t(plen));
-    info["pieces"]       = BencodeValue(piece_hashes_for(data, plen));
-    return *TorrentInfo::from_info_dict(info.encode(), InfoHash{});
+    const auto info = librats::test::single_file_info(name, std::int64_t(data.size()), plen,
+                                                      piece_hashes_for(data, plen));
+    return *TorrentInfo::from_info_dict(info, InfoHash{});
 }
 
 TorrentInfo multi_file_info(const std::string& name,
                             const std::vector<std::pair<std::string, std::int64_t>>& layout,
                             const Bytes& data, std::uint32_t plen) {
-    BencodeValue files = BencodeValue::create_list();
-    for (const auto& [path, size] : layout) {
-        BencodeValue f = BencodeValue::create_dict();
-        f["length"] = BencodeValue(std::int64_t(size));
-        BencodeValue p = BencodeValue::create_list();
-        p.push_back(BencodeValue(path));
-        f["path"] = p;
-        files.push_back(f);
-    }
-    BencodeValue info = BencodeValue::create_dict();
-    info["name"]         = BencodeValue(name);
-    info["files"]        = files;
-    info["piece length"] = BencodeValue(std::int64_t(plen));
-    info["pieces"]       = BencodeValue(piece_hashes_for(data, plen));
-    return *TorrentInfo::from_info_dict(info.encode(), InfoHash{});
+    std::vector<librats::test::InfoFile> files;
+    for (const auto& [path, size] : layout) files.push_back({{path}, size});
+    const auto info = librats::test::multi_file_info(name, files, plen,
+                                                     piece_hashes_for(data, plen));
+    return *TorrentInfo::from_info_dict(info, InfoHash{});
 }
 
 class BtDiskIo : public ::testing::Test {

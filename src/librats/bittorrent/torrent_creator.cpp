@@ -1,9 +1,10 @@
 #include "librats/bittorrent/torrent_creator.h"
 
-#include "librats/bittorrent/bencode.h"
 #include "librats/bittorrent/file_storage.h"
 #include "librats/crypto/digest.h"
 #include "librats/util/fs.h"
+
+#include <degitx/bencode/bencode.hpp>
 
 #include <ctime>
 
@@ -86,43 +87,48 @@ std::optional<TorrentInfo> TorrentCreator::create_from_path(const std::string& p
         if (on_progress) on_progress(p + 1, total_pieces);
     }
 
-    // Build the info dictionary.
-    librats::BencodeValue info = librats::BencodeValue::create_dict();
-    info["name"]         = librats::BencodeValue(root_name);
-    info["piece length"] = librats::BencodeValue(std::int64_t(piece_length_));
-    info["pieces"]       = librats::BencodeValue(pieces);
-    if (private_) info["private"] = librats::BencodeValue(std::int64_t(1));
-    if (single_file) {
-        info["length"] = librats::BencodeValue(std::int64_t(sources[0].size));
-    } else {
-        librats::BencodeValue files = librats::BencodeValue::create_list();
-        for (const auto& s : sources) {
-            librats::BencodeValue f = librats::BencodeValue::create_dict();
-            f["length"] = librats::BencodeValue(std::int64_t(s.size));
-            librats::BencodeValue comps = librats::BencodeValue::create_list();
-            for (const auto& c : s.components) comps.push_back(librats::BencodeValue(c));
-            f["path"] = comps;
-            files.push_back(f);
-        }
-        info["files"] = files;
-    }
-
-    // Wrap into a full .torrent with the optional top-level fields.
-    librats::BencodeValue root = librats::BencodeValue::create_dict();
+    // The .torrent: the optional top-level fields and the info dictionary, keys in
+    // ascending order (canonical bencode).
+    torrent_bytes_.clear();
+    degitx::bencode::Writer w(torrent_bytes_);
+    w.begin_dict();
     if (!trackers_.empty()) {
-        root["announce"] = librats::BencodeValue(trackers_.front());
-        librats::BencodeValue tier = librats::BencodeValue::create_list();
-        for (const auto& t : trackers_) tier.push_back(librats::BencodeValue(t));
-        librats::BencodeValue al = librats::BencodeValue::create_list();
-        al.push_back(tier);
-        root["announce-list"] = al;
+        w.key("announce"); w.value(trackers_.front());
+        w.key("announce-list");
+        w.begin_list();
+        w.begin_list();
+        for (const auto& t : trackers_) w.value(t);
+        w.end_list();
+        w.end_list();
     }
-    if (!comment_.empty())    root["comment"]    = librats::BencodeValue(comment_);
-    if (!created_by_.empty()) root["created by"] = librats::BencodeValue(created_by_);
-    root["creation date"] = librats::BencodeValue(std::int64_t(std::time(nullptr)));
-    root["info"]          = info;
+    if (!comment_.empty())    { w.key("comment");    w.value(comment_); }
+    if (!created_by_.empty()) { w.key("created by"); w.value(created_by_); }
+    w.key("creation date"); w.value(std::int64_t(std::time(nullptr)));
+    w.key("info");
+    w.begin_dict();
+    if (single_file) {
+        w.key("length"); w.value(sources[0].size);
+    } else {
+        w.key("files");
+        w.begin_list();
+        for (const auto& s : sources) {
+            w.begin_dict();
+            w.key("length"); w.value(s.size);
+            w.key("path");
+            w.begin_list();
+            for (const auto& c : s.components) w.value(c);
+            w.end_list();
+            w.end_dict();
+        }
+        w.end_list();
+    }
+    w.key("name");         w.value(root_name);
+    w.key("piece length"); w.value(piece_length_);
+    w.key("pieces");       w.value(pieces);
+    if (private_) { w.key("private"); w.value(1); }
+    w.end_dict();
+    w.end_dict();
 
-    torrent_bytes_ = root.encode();
     return TorrentInfo::from_bytes(torrent_bytes_);
 }
 

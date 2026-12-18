@@ -3,7 +3,7 @@
 #include "librats/bittorrent/client.h"
 #include "librats/bittorrent/torrent_info.h"
 #include "librats/bittorrent/types.h"
-#include "librats/bittorrent/bencode.h"
+#include "bt_test_torrent.h"
 #include "librats/crypto/digest.h"
 #include "librats/core/socket.h"
 
@@ -41,12 +41,7 @@ Bytes build_info(std::uint32_t plen, std::uint32_t pieces) {
         auto h = librats::sha1(std::span{&seed, 1});
         hashes.append(reinterpret_cast<const char*>(h.data()), 20);
     }
-    BencodeValue info = BencodeValue::create_dict();
-    info["name"]         = BencodeValue(std::string("f.bin"));
-    info["length"]       = BencodeValue(std::int64_t(plen) * pieces);
-    info["piece length"] = BencodeValue(std::int64_t(plen));
-    info["pieces"]       = BencodeValue(hashes);
-    return info.encode();
+    return librats::test::single_file_info("f.bin", std::int64_t(plen) * pieces, plen, hashes);
 }
 
 // The 68-byte BitTorrent handshake, written in place (push_back() + insert() trips GCC 14

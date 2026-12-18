@@ -2,7 +2,7 @@
 
 #include "librats/bittorrent/client.h"
 #include "librats/bittorrent/torrent_info.h"
-#include "librats/bittorrent/bencode.h"
+#include "bt_test_torrent.h"
 #include "librats/crypto/digest.h"
 
 #include <filesystem>
@@ -12,7 +12,6 @@
 
 using namespace librats::bittorrent;
 using librats::Bytes;
-using librats::BencodeValue;
 
 namespace {
 
@@ -43,15 +42,10 @@ TorrentInfo build_and_seed(const std::string& name,
                            const std::vector<std::pair<std::string, std::int64_t>>& layout,
                            const Bytes& data, std::uint32_t plen,
                            const std::string& seed_dir) {
-    BencodeValue files = BencodeValue::create_list();
+    std::vector<librats::test::InfoFile> files;
     std::int64_t off = 0;
     for (const auto& [rel, size] : layout) {
-        BencodeValue f = BencodeValue::create_dict();
-        f["length"] = BencodeValue(std::int64_t(size));
-        BencodeValue path = BencodeValue::create_list();
-        path.push_back(BencodeValue(rel));
-        f["path"] = path;
-        files.push_back(f);
+        files.push_back({{rel}, size});
 
         const stdfs::path full = stdfs::path(seed_dir) / name / rel;
         stdfs::create_directories(full.parent_path());
@@ -59,12 +53,9 @@ TorrentInfo build_and_seed(const std::string& name,
         out.write(reinterpret_cast<const char*>(data.data() + off), static_cast<std::streamsize>(size));
         off += size;
     }
-    BencodeValue info = BencodeValue::create_dict();
-    info["name"]         = BencodeValue(name);
-    info["files"]        = files;
-    info["piece length"] = BencodeValue(std::int64_t(plen));
-    info["pieces"]       = BencodeValue(piece_hashes_for(data, plen));
-    return *TorrentInfo::from_info_dict(info.encode(), InfoHash{});
+    const auto info = librats::test::multi_file_info(name, files, plen,
+                                                     piece_hashes_for(data, plen));
+    return *TorrentInfo::from_info_dict(info, InfoHash{});
 }
 
 // True single-file torrent (uses `length`, not a `files` list): the file lives
@@ -76,12 +67,9 @@ TorrentInfo build_and_seed_single(const std::string& name, const Bytes& data,
     out.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()));
     out.close();
 
-    BencodeValue info = BencodeValue::create_dict();
-    info["name"]         = BencodeValue(name);
-    info["length"]       = BencodeValue(std::int64_t(data.size()));
-    info["piece length"] = BencodeValue(std::int64_t(plen));
-    info["pieces"]       = BencodeValue(piece_hashes_for(data, plen));
-    return *TorrentInfo::from_info_dict(info.encode(), InfoHash{});
+    const auto info = librats::test::single_file_info(name, std::int64_t(data.size()), plen,
+                                                      piece_hashes_for(data, plen));
+    return *TorrentInfo::from_info_dict(info, InfoHash{});
 }
 
 class BtDownload : public ::testing::Test {

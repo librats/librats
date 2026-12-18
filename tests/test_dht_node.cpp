@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <memory>
+#include <optional>
 #include <vector>
 
 using namespace librats::dht;
@@ -28,18 +29,21 @@ public:
 NodeId nid(uint8_t v) { NodeId id; id.fill(v); return id; }
 TimePoint at(int sec) { return TimePoint{} + std::chrono::seconds(sec); }
 std::vector<uint8_t> enc(const KrpcMessage& m) { return KrpcProtocol::encode_message(m); }
-std::unique_ptr<KrpcMessage> dec(const std::vector<uint8_t>& d) { return KrpcProtocol::decode_message(d); }
+std::optional<KrpcMessage> dec(const std::vector<uint8_t>& d) {
+    auto m = KrpcProtocol::decode_message(d);
+    return m ? std::optional<KrpcMessage>(std::move(*m)) : std::nullopt;
+}
 
 // The most recent datagram decoded; null if nothing was sent.
-std::unique_ptr<KrpcMessage> last(RecordingTransport& tp) {
-    return tp.sent.empty() ? nullptr : dec(tp.sent.back().second);
+std::optional<KrpcMessage> last(RecordingTransport& tp) {
+    return tp.sent.empty() ? std::nullopt : dec(tp.sent.back().second);
 }
 
 // The most recent datagram sent to a particular endpoint.
-std::unique_ptr<KrpcMessage> to_ep(RecordingTransport& tp, const Address& ep) {
+std::optional<KrpcMessage> to_ep(RecordingTransport& tp, const Address& ep) {
     for (auto it = tp.sent.rbegin(); it != tp.sent.rend(); ++it)
         if (it->first == ep) return dec(it->second);
-    return nullptr;
+    return std::nullopt;
 }
 
 } // namespace
@@ -52,7 +56,7 @@ TEST(DhtNode, PingServerRespondsAndLearnsSender) {
     node.on_datagram(enc(KrpcProtocol::create_ping_query("aa", nid(0x09))), from, at(0));
 
     auto resp = last(tp);
-    ASSERT_NE(resp, nullptr);
+    ASSERT_TRUE(resp.has_value());
     EXPECT_EQ(resp->type, KrpcMessageType::Response);
     EXPECT_EQ(resp->transaction_id, "aa");
     EXPECT_EQ(resp->response_id, nid(0x01));      // our own id
@@ -68,7 +72,7 @@ TEST(DhtNode, FindNodeServerReturnsClosest) {
                      Address("2.2.2.2", 5000), at(0));
 
     auto resp = last(tp);
-    ASSERT_NE(resp, nullptr);
+    ASSERT_TRUE(resp.has_value());
     EXPECT_EQ(resp->type, KrpcMessageType::Response);
     ASSERT_FALSE(resp->nodes.empty());
     EXPECT_EQ(resp->nodes.front().id, nid(0x40));  // the exact target is closest
@@ -83,7 +87,7 @@ TEST(DhtNode, GetPeersAnnounceRoundTrip) {
     // 1) get_peers on an unknown hash → nodes + a write token, no peers.
     node.on_datagram(enc(KrpcProtocol::create_get_peers_query("cc", nid(0x09), ih)), from, at(0));
     auto gp = last(tp);
-    ASSERT_NE(gp, nullptr);
+    ASSERT_TRUE(gp.has_value());
     EXPECT_TRUE(gp->peers.empty());
     ASSERT_FALSE(gp->token.empty());
     const std::string token = gp->token;
@@ -93,14 +97,14 @@ TEST(DhtNode, GetPeersAnnounceRoundTrip) {
     node.on_datagram(enc(KrpcProtocol::create_announce_peer_query("dd", nid(0x09), ih, 6881, token, false)),
                      from, at(0));
     auto ack = last(tp);
-    ASSERT_NE(ack, nullptr);
+    ASSERT_TRUE(ack.has_value());
     EXPECT_EQ(ack->type, KrpcMessageType::Response);
 
     // 3) get_peers again now returns the announced peer.
     tp.clear();
     node.on_datagram(enc(KrpcProtocol::create_get_peers_query("ee", nid(0x09), ih)), from, at(0));
     auto gp2 = last(tp);
-    ASSERT_NE(gp2, nullptr);
+    ASSERT_TRUE(gp2.has_value());
     ASSERT_EQ(gp2->peers.size(), 1u);
     EXPECT_EQ(gp2->peers.front(), Address("2.2.2.2", 6881));
 }
@@ -113,7 +117,7 @@ TEST(DhtNode, AnnounceWithBadTokenIsRejected) {
                      Address("2.2.2.2", 5000), at(0));
 
     auto resp = last(tp);
-    ASSERT_NE(resp, nullptr);
+    ASSERT_TRUE(resp.has_value());
     EXPECT_EQ(resp->type, KrpcMessageType::Error);
 }
 
@@ -136,7 +140,7 @@ TEST(DhtNode, SpiderCollectsAnnouncesWithoutToken) {
     node.on_datagram(enc(KrpcProtocol::create_announce_peer_query("ff", nid(0x09), nid(0x55), 6881, "wrong", false)),
                      Address("2.2.2.2", 5000), at(1));
     auto resp = last(tp);
-    ASSERT_NE(resp, nullptr);
+    ASSERT_TRUE(resp.has_value());
     EXPECT_EQ(resp->type, KrpcMessageType::Response);
     ASSERT_EQ(seen.size(), 1u);
     EXPECT_EQ(seen[0].first, nid(0x55));
@@ -168,7 +172,7 @@ TEST(DhtNode, FindPeersClientLookup) {
 
     // It queried the seed with get_peers for our target, asking for our family.
     auto q = to_ep(tp, seed);
-    ASSERT_NE(q, nullptr);
+    ASSERT_TRUE(q.has_value());
     EXPECT_EQ(q->query_type, KrpcQueryType::GetPeers);
     EXPECT_EQ(q->info_hash, target);
     EXPECT_NE(std::find(q->want.begin(), q->want.end(), "n4"), q->want.end());
@@ -193,7 +197,7 @@ TEST(DhtNode, ContactsNoOneIsReachedAtAreNeitherQueriedNorKept) {
     node.routing_table().node_seen(nid(0xF0), seed, 20);
     node.find_peers(target, {}, {}, at(0));
     auto q = to_ep(tp, seed);
-    ASSERT_NE(q, nullptr);
+    ASSERT_TRUE(q.has_value());
 
     const Address good("6.6.6.6", 6881);
     const std::vector<KrpcNode> named = {
@@ -223,7 +227,7 @@ TEST(DhtNode, BootstrapQueriesRouter) {
     node.bootstrap({router}, at(0));
 
     auto q = to_ep(tp, router);
-    ASSERT_NE(q, nullptr);
+    ASSERT_TRUE(q.has_value());
     EXPECT_EQ(q->query_type, KrpcQueryType::GetPeers);
     EXPECT_EQ(q->info_hash, node.self());  // a self-targeted lookup
 }

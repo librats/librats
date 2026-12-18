@@ -3,7 +3,7 @@
 #include "librats/bittorrent/resume_data.h"
 #include "librats/bittorrent/client.h"
 #include "librats/bittorrent/torrent_info.h"
-#include "librats/bittorrent/bencode.h"
+#include "bt_test_torrent.h"
 #include "librats/crypto/digest.h"
 
 #include <filesystem>
@@ -13,7 +13,6 @@
 
 using namespace librats::bittorrent;
 using librats::Bytes;
-using librats::BencodeValue;
 
 namespace {
 namespace stdfs = std::filesystem;
@@ -36,14 +35,40 @@ std::string piece_hashes_for(const Bytes& data, std::uint32_t plen) {
 }
 
 Bytes single_file_info(const std::string& name, const Bytes& data, std::uint32_t plen) {
-    BencodeValue info = BencodeValue::create_dict();
-    info["name"]         = BencodeValue(name);
-    info["length"]       = BencodeValue(std::int64_t(data.size()));
-    info["piece length"] = BencodeValue(std::int64_t(plen));
-    info["pieces"]       = BencodeValue(piece_hashes_for(data, plen));
-    return info.encode();
+    return librats::test::single_file_info(name, std::int64_t(data.size()), plen,
+                                           piece_hashes_for(data, plen));
+}
+// A resume record with the given piece count and bitfield bytes.
+Bytes resume_record(std::int64_t num_pieces, const std::string& pieces) {
+    Bytes out;
+    degitx::bencode::Writer w(out);
+    w.begin_dict();
+    w.key("format");     w.value("librats resume");
+    w.key("info-hash");  w.value(std::string(20, '\x11'));
+    w.key("num-pieces"); w.value(num_pieces);
+    w.key("pieces");     w.value(pieces);
+    w.end_dict();
+    return out;
 }
 } // namespace
+
+// The on-disk form, byte for byte: files written by earlier versions must still load.
+TEST(BtResumeData, EncodesKnownBytes) {
+    ResumeData rd;
+    rd.info_hash.fill('B');
+    rd.name = "n";
+    rd.save_path = "/d";
+    rd.have = Bitfield(10, false);
+    rd.have.set(0);
+    rd.total_uploaded = 1;
+    rd.total_downloaded = 2;
+    const std::string expected = "d10:downloadedi2e6:format14:librats resume9:info-hash20:" +
+                                 std::string(20, 'B') + "4:name1:n10:num-piecesi10e6:pieces2:" +
+                                 std::string("\x80\x00", 2) +
+                                 "9:save-path2:/d8:uploadedi1e7:versioni1ee";
+    const Bytes encoded = rd.encode();
+    EXPECT_EQ(std::string(encoded.begin(), encoded.end()), expected);
+}
 
 TEST(BtResumeData, EncodeDecodeRoundTrip) {
     ResumeData rd;
@@ -76,9 +101,13 @@ TEST(BtResumeData, EncodeDecodeRoundTrip) {
 
 TEST(BtResumeData, RejectsForeignData) {
     EXPECT_FALSE(ResumeData::decode(Bytes{'x', 'y', 'z'}).has_value());
-    BencodeValue d = BencodeValue::create_dict();
-    d["format"] = BencodeValue(std::string("something else"));
-    EXPECT_FALSE(ResumeData::decode(d.encode()).has_value());
+    const std::string other = "d6:format14:something elsee";
+    EXPECT_FALSE(ResumeData::decode(Bytes(other.begin(), other.end())).has_value());
+    // Negative totals are not taken.
+    const std::string negative = "d10:downloadedi-5e6:format14:librats resumee";
+    auto back = ResumeData::decode(Bytes(negative.begin(), negative.end()));
+    ASSERT_TRUE(back.has_value());
+    EXPECT_EQ(back->total_downloaded, 0u);
 }
 
 // A completed download's resume data lets a fresh client seed instantly — the
@@ -140,20 +169,11 @@ TEST(BtResumeData, ResumesCompletedTorrentWithoutPeers) {
 // must reject a record whose num-pieces doesn't match the pieces string length
 // rather than allocating gigabytes. (C4)
 TEST(BtResumeData, RejectsInflatedNumPieces) {
-    BencodeValue d = BencodeValue::create_dict();
-    d["format"]     = BencodeValue(std::string("librats resume"));
-    d["info-hash"]  = BencodeValue(std::string(20, '\x11'));
-    d["num-pieces"] = BencodeValue(std::int64_t(40000000000LL));  // absurd
-    d["pieces"]     = BencodeValue(std::string(4, '\0'));          // 4 bytes = 32 bits, not 4e10
-    EXPECT_FALSE(ResumeData::decode(d.encode()).has_value());
+    // 4 bytes = 32 bits, not 4e10.
+    EXPECT_FALSE(ResumeData::decode(resume_record(40000000000LL, std::string(4, '\0'))).has_value());
 
-    // A consistent record (num-pieces == 8*len rounded up) still decodes.
-    BencodeValue ok = BencodeValue::create_dict();
-    ok["format"]     = BencodeValue(std::string("librats resume"));
-    ok["info-hash"]  = BencodeValue(std::string(20, '\x11'));
-    ok["num-pieces"] = BencodeValue(std::int64_t(20));             // ceil(20/8) = 3 bytes
-    ok["pieces"]     = BencodeValue(std::string(3, '\xff'));
-    auto back = ResumeData::decode(ok.encode());
+    // A consistent record (num-pieces == 8*len rounded up) still decodes: ceil(20/8) = 3 bytes.
+    auto back = ResumeData::decode(resume_record(20, std::string(3, '\xff')));
     ASSERT_TRUE(back.has_value());
     EXPECT_EQ(back->have.size(), 20u);
 }

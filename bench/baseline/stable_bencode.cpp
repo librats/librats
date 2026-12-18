@@ -1,10 +1,10 @@
-#include "librats/bittorrent/bencode.h"
+#include "baseline/stable_bencode.h"
 
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
 
-namespace librats {
+namespace librats_stable {
 
 // =============================================================================
 // Container boxing helpers — the only code aware of LIBRATS_BENCODE_BOXED_CONTAINERS
@@ -434,4 +434,4 @@ std::string               encode_string(const BencodeValue& value) { return valu
 
 } // namespace bencode
 
-} // namespace librats
+} // namespace librats_stable

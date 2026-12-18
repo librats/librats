@@ -1,156 +1,145 @@
 #pragma once
 
-#include "librats/bittorrent/bencode.h"
+// KRPC (BEP 5), the DHT's message format: bencoded dictionaries over UDP.
+//
+// KrpcMessage is the decoded form the DHT works with; KrpcProtocol builds, encodes and decodes
+// it. Decoding reads hostile datagrams: anything malformed is an error (Errc::parse_error, with
+// what was wrong), never an exception, and ids, info-hashes and ports are checked before a
+// message is accepted.
+
+#include "librats/core/address.h"
+#include "librats/core/bytes.h"
 #include "librats/core/ip_address.h"
-#include "librats/core/socket.h"
-#include <string>
-#include <vector>
+#include "librats/core/result.h"
+
 #include <array>
-#include <memory>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
 
 namespace librats {
 
 using NodeId = std::array<uint8_t, 20>;
 using InfoHash = std::array<uint8_t, 20>;
 
-/**
- * KRPC Message types
- */
-enum class KrpcMessageType {
+enum class KrpcMessageType : std::uint8_t {
     Query,
     Response,
-    Error
+    Error,
 };
 
-/**
- * KRPC Query types
- */
-enum class KrpcQueryType {
+enum class KrpcQueryType : std::uint8_t {
     Ping,
     FindNode,
     GetPeers,
-    AnnouncePeer
+    AnnouncePeer,
 };
 
-/**
- * KRPC Error codes
- */
-enum class KrpcErrorCode {
+// The codes BEP 5 defines; a received error keeps whatever code the peer sent.
+// NOLINTNEXTLINE(performance-enum-size): holds any 32-bit code a peer sends, not just these
+enum class KrpcErrorCode : std::int32_t {
     GenericError = 201,
     ServerError = 202,
     ProtocolError = 203,
-    MethodUnknown = 204
+    MethodUnknown = 204,
 };
 
-/**
- * KRPC Node information
- */
+// A DHT contact: node id and the endpoint it is reached at.
 struct KrpcNode {
-    NodeId    id;
+    NodeId id{};
     IpAddress ip;
-    uint16_t  port;
+    uint16_t port = 0;
 
-    KrpcNode() : id(), port(0) {}
+    KrpcNode() = default;
     KrpcNode(const NodeId& node_id, const IpAddress& ip_addr, uint16_t port_num)
         : id(node_id), ip(ip_addr), port(port_num) {}
 };
 
-/**
- * KRPC Message structure
- */
 struct KrpcMessage {
-    KrpcMessageType type;
+    KrpcMessageType type = KrpcMessageType::Query;
     std::string transaction_id;
-    
-    // For queries
-    KrpcQueryType query_type;
-    NodeId sender_id;
-    NodeId target_id;
-    InfoHash info_hash;
-    uint16_t port;
-    bool implied_port;  // BEP 5: if true, use UDP source port instead of 'port' field
+
+    // Queries. A method this side does not know is read as a ping.
+    KrpcQueryType query_type = KrpcQueryType::Ping;
+    NodeId sender_id{};
+    NodeId target_id{};
+    InfoHash info_hash{};
+    uint16_t port = 0;
+    bool implied_port = false; // BEP 5: use the UDP source port instead of `port`
     std::string token;
-    
-    // BEP 32: requested node families for queries ("n4" and/or "n6").
-    // Empty means "no want specified" (responder defaults to the family the request arrived on).
+
+    // BEP 32: the node families a query asks for ("n4", "n6"). Empty: the family the query
+    // arrived on.
     std::vector<std::string> want;
 
-    // For responses
-    NodeId response_id;
-    std::vector<KrpcNode> nodes;  // may mix IPv4/IPv6 nodes; encoder splits into nodes/nodes6
+    // Responses.
+    NodeId response_id{};
+    std::vector<KrpcNode> nodes; // IPv4 and IPv6 mixed; encoded as "nodes" and "nodes6"
     std::vector<Address> peers;
 
-    // BEP 42: top-level "ip" field (compact ip+port).
-    // On responses we SEND: the requester's external address, so they can learn how the
-    // network sees them and derive a compliant node ID.
-    // On responses we RECEIVE: our own external address as observed by the responder.
-    // Kept as a numeric IpAddress (not text): it comes off the wire as raw bytes and is
-    // consumed as raw bytes, so no round-trip through a string is needed.
+    // BEP 42: the top-level "ip" field. In a response we send, the requester's address as we
+    // see it; in one we receive, our own address as the responder sees it.
     IpAddress external_ip;
-    uint16_t  external_port = 0;
+    uint16_t external_port = 0;
 
-    // For errors
-    KrpcErrorCode error_code;
+    // Errors.
+    KrpcErrorCode error_code = KrpcErrorCode::GenericError;
     std::string error_message;
-
-    KrpcMessage() : type(KrpcMessageType::Query), query_type(KrpcQueryType::Ping), sender_id(), target_id(), info_hash(), port(0), implied_port(false), response_id(), error_code(KrpcErrorCode::GenericError) {}
 };
 
-/**
- * KRPC Protocol implementation
- */
 class KrpcProtocol {
 public:
-    KrpcProtocol();
-    ~KrpcProtocol();
-    
-    /**
-     * Create KRPC messages
-     */
-    static KrpcMessage create_ping_query(const std::string& transaction_id, const NodeId& sender_id);
-    static KrpcMessage create_find_node_query(const std::string& transaction_id, const NodeId& sender_id, const NodeId& target_id);
-    static KrpcMessage create_get_peers_query(const std::string& transaction_id, const NodeId& sender_id, const InfoHash& info_hash);
-    static KrpcMessage create_announce_peer_query(const std::string& transaction_id, const NodeId& sender_id, const InfoHash& info_hash, uint16_t port, const std::string& token, bool implied_port = false);
-    
-    static KrpcMessage create_ping_response(const std::string& transaction_id, const NodeId& response_id);
-    static KrpcMessage create_find_node_response(const std::string& transaction_id, const NodeId& response_id, const std::vector<KrpcNode>& nodes);
-    static KrpcMessage create_get_peers_response(const std::string& transaction_id, const NodeId& response_id, const std::vector<Address>& peers, const std::string& token);
-    static KrpcMessage create_get_peers_response_with_nodes(const std::string& transaction_id, const NodeId& response_id, const std::vector<KrpcNode>& nodes, const std::string& token);
-    static KrpcMessage create_announce_peer_response(const std::string& transaction_id, const NodeId& response_id);
-    
-    static KrpcMessage create_error(const std::string& transaction_id, KrpcErrorCode error_code, const std::string& error_message);
-    
-    /**
-     * Encode/decode KRPC messages
-     */
-    static std::vector<uint8_t> encode_message(const KrpcMessage& message);
-    static std::unique_ptr<KrpcMessage> decode_message(const std::vector<uint8_t>& data);
+    static KrpcMessage create_ping_query(const std::string& transaction_id,
+                                         const NodeId& sender_id);
+    static KrpcMessage create_find_node_query(const std::string& transaction_id,
+                                              const NodeId& sender_id, const NodeId& target_id);
+    static KrpcMessage create_get_peers_query(const std::string& transaction_id,
+                                              const NodeId& sender_id, const InfoHash& info_hash);
+    static KrpcMessage create_announce_peer_query(const std::string& transaction_id,
+                                                  const NodeId& sender_id,
+                                                  const InfoHash& info_hash, uint16_t port,
+                                                  const std::string& token,
+                                                  bool implied_port = false);
 
-    /**
-     * Utility functions
-     */
-    static std::string node_id_to_string(const NodeId& id);
-    static NodeId string_to_node_id(const std::string& str);
-    // The KRPC method name ("ping" / "find_node" / "get_peers" / "announce_peer"); used for logging.
-    static std::string query_type_to_string(KrpcQueryType type);
-    // Compact encodings auto-select IPv4 (6/26 bytes) or IPv6 (18/38 bytes) based on the address.
+    static KrpcMessage create_ping_response(const std::string& transaction_id,
+                                            const NodeId& response_id);
+    static KrpcMessage create_find_node_response(const std::string& transaction_id,
+                                                 const NodeId& response_id,
+                                                 const std::vector<KrpcNode>& nodes);
+    static KrpcMessage create_get_peers_response(const std::string& transaction_id,
+                                                 const NodeId& response_id,
+                                                 const std::vector<Address>& peers,
+                                                 const std::string& token);
+    static KrpcMessage create_get_peers_response_with_nodes(const std::string& transaction_id,
+                                                            const NodeId& response_id,
+                                                            const std::vector<KrpcNode>& nodes,
+                                                            const std::string& token);
+    static KrpcMessage create_announce_peer_response(const std::string& transaction_id,
+                                                     const NodeId& response_id);
+
+    static KrpcMessage create_error(const std::string& transaction_id, KrpcErrorCode error_code,
+                                    const std::string& error_message);
+
+    // Canonical bencode of `message`.
+    static std::vector<uint8_t> encode_message(const KrpcMessage& message);
+    // Decodes one datagram. Errc::parse_error says what is wrong with a malformed one.
+    static Result<KrpcMessage> decode_message(ByteView data);
+
+    // The method name ("ping", "find_node", "get_peers", "announce_peer").
+    static std::string_view query_type_to_string(KrpcQueryType type);
+
+    // Compact forms: 4 or 16 address bytes and a big-endian port (6 / 18 bytes) for a peer, the
+    // node id before that (26 / 38 bytes) for a node.
     static std::string compact_peer_info(const Address& peer);
     static std::string compact_node_info(const KrpcNode& node);
-    // parse_compact_peer_info detects the family from the string length (one peer per string).
-    static std::vector<Address> parse_compact_peer_info(const std::string& compact_info);
-    // parse_compact_node_info reads fixed-size records; pass ipv6=true for 38-byte ("nodes6") records.
-    static std::vector<KrpcNode> parse_compact_node_info(const std::string& compact_info, bool ipv6 = false);
-
-private:
-    static BencodeValue encode_query(const KrpcMessage& message);
-    static BencodeValue encode_response(const KrpcMessage& message);
-    static BencodeValue encode_error(const KrpcMessage& message);
-    
-    static std::unique_ptr<KrpcMessage> decode_query(const BencodeValue& data);
-    static std::unique_ptr<KrpcMessage> decode_response(const BencodeValue& data);
-    static std::unique_ptr<KrpcMessage> decode_error(const BencodeValue& data);
-    
-    static KrpcQueryType string_to_query_type(const std::string& str);
+    // One "values" entry: one IPv6 peer if it is 18 bytes long, else IPv4 peers 6 bytes each
+    // (some implementations concatenate them). Empty if the size fits neither.
+    static std::vector<Address> parse_compact_peer_info(std::string_view compact_info);
+    // "nodes" (26-byte records) or, with ipv6, "nodes6" (38). Empty if the size is not a
+    // multiple of the record.
+    static std::vector<KrpcNode> parse_compact_node_info(std::string_view compact_info,
+                                                         bool ipv6 = false);
 };
 
-} // namespace librats 
+} // namespace librats

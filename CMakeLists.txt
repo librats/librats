@@ -412,7 +412,7 @@ set(LIBRARY_SOURCES
     src/librats/subsystems/rendezvous.h
     src/librats/subsystems/rendezvous.cpp
 
-# dht/ — Kademlia DHT + KRPC (bencode is shared with bittorrent, always built)
+# dht/ — Kademlia DHT + KRPC
     src/librats/dht/dht.h
     src/librats/dht/dht.cpp
     src/librats/dht/krpc.h
@@ -446,8 +446,6 @@ set(LIBRARY_SOURCES
     src/librats/dht/dht_runner.cpp
     src/librats/dht/persistence.h
     src/librats/dht/persistence.cpp
-    src/librats/bittorrent/bencode.h
-    src/librats/bittorrent/bencode.cpp
 
 # mdns/ — local-network service discovery
     src/librats/mdns/mdns.h
@@ -602,7 +600,7 @@ target_link_libraries(rats PUBLIC Threads::Threads)
 # no more of libdegitx than it needs; the installed ratsConfig.cmake asks for the same
 # list. PUBLIC for the static library, whose consumers link libdegitx themselves;
 # PRIVATE for the shared one, which contains its copy.
-set(RATS_DEGITX_COMPONENTS core crypto json log sys)
+set(RATS_DEGITX_COMPONENTS bencode core crypto json log sys)
 list(TRANSFORM RATS_DEGITX_COMPONENTS PREPEND "degitx::" OUTPUT_VARIABLE _rats_degitx_targets)
 if(RATS_SHARED_LIBRARY)
     target_link_libraries(rats PRIVATE ${_rats_degitx_targets})
@@ -784,10 +782,10 @@ if(RATS_BUILD_TESTS)
     set(TEST_SOURCES
         tests/test_socket.cpp
         tests/test_ip_address.cpp
-        tests/test_bencode.cpp
         tests/test_network_utils.cpp
         tests/test_http.cpp
         tests/test_dht.cpp
+        tests/test_dht_krpc.cpp
         tests/test_dht_id.cpp
         tests/test_dht_bootstrap.cpp
         tests/test_dht_bep42.cpp

@@ -1,19 +1,22 @@
 #include "librats/bittorrent/tracker.h"
 
-#include "librats/bittorrent/bencode.h"
 #include "librats/bittorrent/byte_io.h"
 #include "librats/core/log.h"
 #include "librats/core/socket.h"
 #include "librats/util/http.h"
 #include "librats/util/network_utils.h"
 
+#include <degitx/bencode/bencode.hpp>
 #include <degitx/sys/random.hpp>
 
 #include <algorithm>
 #include <cctype>
 #include <cstring>
 #include <iomanip>
+#include <limits>
+#include <span>
 #include <sstream>
+#include <string_view>
 #include <thread>
 
 namespace librats::bittorrent {
@@ -78,7 +81,7 @@ std::string url_encode_binary(const std::uint8_t* data, std::size_t len) {
     return o.str();
 }
 
-std::vector<Address> parse_compact_peers(const std::string& data) {
+std::vector<Address> parse_compact_peers(std::string_view data) {
     std::vector<Address> peers;
     for (std::size_t i = 0; i + 6 <= data.size(); i += 6) {
         const auto* b = reinterpret_cast<const std::uint8_t*>(data.data() + i);
@@ -89,25 +92,24 @@ std::vector<Address> parse_compact_peers(const std::string& data) {
     return peers;
 }
 
-std::vector<Address> parse_dict_peers(const librats::BencodeValue& list) {
+std::vector<Address> parse_dict_peers(degitx::bencode::Node list) {
     std::vector<Address> peers;
-    for (std::size_t i = 0; i < list.size(); ++i) {
-        const auto& d = list[i];
-        if (!d.is_dict() || !d.has_key("ip") || !d.has_key("port")) continue;
-        const std::uint16_t port = std::uint16_t(d["port"].as_integer());
-        if (port == 0) continue;
+    for (const degitx::bencode::Node d : list.elements()) {
+        const auto host = d.find("ip").get_string();
+        const auto port = d.find("port").get_integer();
+        if (!host || !port || *port <= 0 || *port > 65535) continue;
         // BEP 3 dictionary model: "ip" may be a dotted-quad, an IPv6 literal, OR a
         // DNS name. Address is strictly numeric, so a name must be resolved here
         // (we already run on a blocking announce worker) — feeding it to the numeric
         // Address ctor would assert in debug and silently drop the peer in release.
-        const std::string& host = d["ip"].as_string();
-        auto ip = IpAddress::parse(host);
+        auto ip = IpAddress::parse(*host);
         if (!ip) {
-            std::string resolved = network_utils::resolve_hostname(host);
-            if (resolved.empty()) resolved = network_utils::resolve_hostname_v6(host);
+            const std::string name(*host);
+            std::string resolved = network_utils::resolve_hostname(name);
+            if (resolved.empty()) resolved = network_utils::resolve_hostname_v6(name);
             ip = IpAddress::parse(resolved);
         }
-        if (ip) peers.emplace_back(*ip, port);
+        if (ip) peers.emplace_back(*ip, std::uint16_t(*port));
     }
     return peers;
 }
@@ -265,23 +267,28 @@ std::string build_http_announce_url(const std::string& base, const TrackerReques
 
 TrackerResponse parse_http_response(const Bytes& body) {
     TrackerResponse out;
-    try {
-        librats::BencodeValue d = librats::BencodeDecoder::decode(body.data(), body.size());
-        if (!d.is_dict()) { out.failure_reason = "not a dict"; return out; }
-        if (d.has_key("failure reason")) { out.failure_reason = d["failure reason"].as_string(); return out; }
-        if (d.has_key("interval"))     out.interval     = std::uint32_t(d["interval"].as_integer());
-        if (d.has_key("min interval")) out.min_interval = std::uint32_t(d["min interval"].as_integer());
-        if (d.has_key("complete"))     out.complete     = std::uint32_t(d["complete"].as_integer());
-        if (d.has_key("incomplete"))   out.incomplete   = std::uint32_t(d["incomplete"].as_integer());
-        if (d.has_key("peers")) {
-            const auto& p = d["peers"];
-            if (p.is_string())    out.peers = parse_compact_peers(p.as_string());
-            else if (p.is_list()) out.peers = parse_dict_peers(p);
-        }
-        out.success = true;
-    } catch (const std::exception& e) {
-        out.failure_reason = e.what();
+    auto doc = degitx::bencode::decode(std::span<const std::uint8_t>(body));
+    if (!doc) { out.failure_reason = doc.error().message(); return out; }
+    const degitx::bencode::Node d = doc->root();
+    if (!d.is_dict()) { out.failure_reason = "not a dict"; return out; }
+    if (const auto failure = d.find("failure reason"); failure) {
+        out.failure_reason = std::string(failure.get_string().value_or("(not a string)"));
+        return out;
     }
+    // Counts and intervals are 32-bit; a value out of that range is not taken.
+    auto u32 = [&](const char* key, std::uint32_t& field) {
+        const auto v = d.find(key).get_integer();
+        if (v && *v >= 0 && *v <= std::int64_t((std::numeric_limits<std::uint32_t>::max)()))
+            field = std::uint32_t(*v);
+    };
+    u32("interval", out.interval);
+    u32("min interval", out.min_interval);
+    u32("complete", out.complete);
+    u32("incomplete", out.incomplete);
+    const degitx::bencode::Node p = d.find("peers");
+    if (const auto compact = p.get_string()) out.peers = parse_compact_peers(*compact);
+    else if (p.is_list())                     out.peers = parse_dict_peers(p);
+    out.success = true;
     return out;
 }
 

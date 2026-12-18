@@ -71,7 +71,11 @@ void Node::on_datagram(const std::vector<uint8_t>& data, const Address& from, Ti
     if (!dos_.allow(from.ip, now)) return;  // flooding source — ignore
 
     auto msg = KrpcProtocol::decode_message(data);
-    if (!msg) return;
+    if (!msg) {
+        DEGITX_LOG_DEBUG(kLogDhtKrpc, "Dropped a datagram from {}: {}", from.to_string(),
+                         msg.error().message());
+        return;
+    }
 
     // Contacts handed out that no one is reached at — the wildcard address, port 0 —
     // or that are the other family's network (an IPv6 node to an IPv4 node) are

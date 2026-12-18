@@ -18,10 +18,13 @@ bench/
 │   └── json_libs.h      one adapter per JSON library, shared by bench_json and bench_mem
 ├── baseline/         frozen copies of what we are measured against
 │   ├── stable_json.*        librats::Json, which degitx::json replaced in 1.6
+│   ├── stable_bencode.*     librats' BencodeValue, which degitx::bencode replaced in 1.8
+│   ├── stable_krpc.*        KRPC encode/decode over it, as shipped before 1.8
 │   └── legacy_buffers.*     receive/send buffers, pre-5d64343
 ├── suites/           the benchmarks themselves — one file, one executable
 │   ├── bench_json.cpp    degitx::json vs nlohmann vs RapidJSON vs librats::Json
 │   ├── bench_mem.cpp     heap a parsed DOM holds, and the allocations it took
+│   ├── bench_bencode.cpp KRPC and metainfo: degitx::bencode vs BencodeValue
 │   ├── bench_rx.cpp      receive path, current vs pre-5d64343
 │   ├── bench_tx.cpp      send path, current vs pre-5d64343
 │   ├── bench_poller.cpp  readiness notifications: how many, and what each costs
@@ -165,6 +168,22 @@ goes through `framework/alloc_track`, which overrides the global `operator new`;
 that costs a little per allocation, so it is a binary of its own and
 `bench_json`'s timings stay clean. RapidJSON is given an allocator that forwards to
 `operator new` (in both suites), so its arena is counted like everyone else's heap.
+
+## The bencode suite — `bench_bencode`
+
+`bench_bencode` measures bencode where librats spends it: the DHT's KRPC messages
+and BitTorrent metainfo. The variant `librats` is the code since step 1.8
+(`KrpcProtocol` over libdegitx's `degitx::bencode`); `stable` is what it replaced,
+the `BencodeValue` tree (`baseline/stable_bencode`) and the KRPC codec written over
+it (`baseline/stable_krpc`), both frozen as they shipped. KRPC is compared end to
+end — a datagram decoded into a `KrpcMessage`, a truncated one refused, a message
+encoded — for a `get_peers` query and a reply with a token, 8 contacts and 8 peers.
+The metainfo case (1000 files) decodes a .torrent and walks what `TorrentInfo`
+reads, at the bencode layer since the old `TorrentInfo` is not kept;
+`torrent_parse<librats>` times `TorrentInfo::from_bytes` itself, with nothing to
+compare against. Before timing, the suite checks that both encoders write the
+same bytes and both decoders read the same message back, and exits if not. It
+links the library, so it is built with the `BENCH_TRANSPORT` suites.
 
 ## The I/O suites — `bench_rx`, `bench_tx`
 

@@ -535,7 +535,7 @@ TEST_F(DhtTest, FindNodeResponseIPv6NodesRoundTrip) {
     ASSERT_FALSE(encoded.empty());
 
     auto decoded = KrpcProtocol::decode_message(encoded);
-    ASSERT_NE(decoded, nullptr);
+    ASSERT_OK(decoded);
     ASSERT_EQ(decoded->nodes.size(), 2u);
     EXPECT_EQ(decoded->nodes[0].ip.to_string(), "2001:db8::1");
     EXPECT_EQ(decoded->nodes[0].port, 100);
@@ -551,7 +551,7 @@ TEST_F(DhtTest, FindNodeResponseMixedFamilies) {
     };
     auto msg = KrpcProtocol::create_find_node_response("bb", create_test_node_id(0xFF), nodes);
     auto decoded = KrpcProtocol::decode_message(KrpcProtocol::encode_message(msg));
-    ASSERT_NE(decoded, nullptr);
+    ASSERT_OK(decoded);
     ASSERT_EQ(decoded->nodes.size(), 2u);
 
     bool has_v4 = false, has_v6 = false;
@@ -570,7 +570,7 @@ TEST_F(DhtTest, GetPeersQueryWantRoundTrip) {
     msg.want.push_back("n6");
 
     auto decoded = KrpcProtocol::decode_message(KrpcProtocol::encode_message(msg));
-    ASSERT_NE(decoded, nullptr);
+    ASSERT_OK(decoded);
     ASSERT_EQ(decoded->want.size(), 2u);
     EXPECT_EQ(decoded->want[0], "n4");
     EXPECT_EQ(decoded->want[1], "n6");

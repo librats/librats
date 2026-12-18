@@ -4,7 +4,7 @@
 #include "librats/bittorrent/torrent_info.h"
 #include "librats/bittorrent/extensions.h"
 #include "librats/bittorrent/types.h"
-#include "librats/bittorrent/bencode.h"
+#include "bt_test_torrent.h"
 #include "librats/crypto/digest.h"
 #include "librats/core/socket.h"
 
@@ -44,12 +44,8 @@ Bytes make_data(std::size_t n) {
 
 // A .torrent info dict with fully known metadata (single file).
 Bytes build_info(const Bytes& data, std::uint32_t plen) {
-    BencodeValue info = BencodeValue::create_dict();
-    info["name"]         = BencodeValue(std::string("f.bin"));
-    info["length"]       = BencodeValue(std::int64_t(data.size()));
-    info["piece length"] = BencodeValue(std::int64_t(plen));
-    info["pieces"]       = BencodeValue(piece_hashes_for(data, plen));
-    return info.encode();
+    return librats::test::single_file_info("f.bin", std::int64_t(data.size()), plen,
+                                           piece_hashes_for(data, plen));
 }
 
 // ---- raw BitTorrent wire helpers (this is a hand-rolled fake peer) ----

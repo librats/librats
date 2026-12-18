@@ -1,12 +1,23 @@
 #include "librats/bittorrent/extensions.h"
-#include "librats/bittorrent/bencode.h"
 #include "librats/bittorrent/byte_io.h"
 
+#include <degitx/bencode/bencode.hpp>
+#include <degitx/core/arena.hpp>
+
+#include <array>
+#include <cstddef>
 #include <cstdio>
+#include <limits>
+#include <span>
+#include <string_view>
 
 namespace librats::bittorrent::ext {
 
 namespace {
+
+using Writer = degitx::bencode::Writer<Bytes>;
+
+std::span<const std::uint8_t> as_span(ByteView v) { return {v.data(), v.size()}; }
 
 /// Parse "a.b.c.d" into 4 bytes. Returns false on anything that isn't dotted IPv4.
 bool ipv4_to_bytes(const std::string& ip, std::uint8_t out[4]) {
@@ -39,7 +50,7 @@ std::string compact(const std::vector<PexPeer>& peers) {
     return out;
 }
 
-std::vector<PexPeer> uncompact(const std::string& s) {
+std::vector<PexPeer> uncompact(std::string_view s) {
     std::vector<PexPeer> peers;
     for (std::size_t i = 0; i + 6 <= s.size(); i += 6) {
         const auto* b = reinterpret_cast<const std::uint8_t*>(s.data() + i);
@@ -48,147 +59,128 @@ std::vector<PexPeer> uncompact(const std::string& s) {
     return peers;
 }
 
-// Length of the first bencoded value at the start of `d` (0 on malformed input).
-// A small local scanner so we can split a ut_metadata header dict from the raw
-// metadata block that follows it.
-std::size_t bencode_value_length(const std::uint8_t* d, std::size_t n, std::size_t pos = 0) {
-    if (pos >= n) return 0;
-    const char c = char(d[pos]);
-    if (c == 'i') {
-        std::size_t e = pos + 1;
-        while (e < n && d[e] != 'e') ++e;
-        return e < n ? e + 1 - pos : 0;
-    }
-    if (c == 'l' || c == 'd') {
-        std::size_t p = pos + 1;
-        while (p < n && d[p] != 'e') {
-            const std::size_t len = bencode_value_length(d, n, p);
-            if (len == 0) return 0;
-            p += len;
-        }
-        return p < n ? p + 1 - pos : 0;
-    }
-    if (c >= '0' && c <= '9') {
-        std::size_t colon = pos;
-        while (colon < n && d[colon] != ':') ++colon;
-        if (colon >= n) return 0;
-        std::uint64_t len = 0;
-        for (std::size_t i = pos; i < colon; ++i) {
-            len = len * 10 + std::uint64_t(d[i] - '0');
-            if (len > n) return 0;  // longer than the whole buffer (and no overflow below)
-        }
-        const std::size_t total = (colon + 1 - pos) + static_cast<std::size_t>(len);
-        return (pos + total <= n) ? total : 0;
-    }
-    return 0;
-}
-
-const librats::BencodeValue* find(const librats::BencodeValue& dict, const char* key) {
-    return dict.find(key);
-}
-
-std::optional<std::int64_t> find_int(const librats::BencodeValue& dict, const char* key) {
-    const auto* v = find(dict, key);
-    if (v && v->is_integer()) return v->as_integer();
-    return std::nullopt;
+// A bencoded id, size or port: the value when it is positive and fits in T, nullopt
+// otherwise (absent, another type, out of range).
+template <class T>
+std::optional<T> positive(degitx::bencode::Node node) {
+    const std::optional<std::int64_t> v = node.get_integer();
+    constexpr auto kMax = static_cast<std::uint64_t>((std::numeric_limits<T>::max)());
+    if (!v || *v <= 0 || static_cast<std::uint64_t>(*v) > kMax) return std::nullopt;
+    return static_cast<T>(*v);
 }
 
 } // namespace
 
 Bytes encode_handshake(std::uint32_t metadata_size, std::uint16_t listen_port) {
-    librats::BencodeValue d = librats::BencodeValue::create_dict();
-    librats::BencodeValue m = librats::BencodeValue::create_dict();
-    m["ut_metadata"] = librats::BencodeValue(std::int64_t(kUtMetadataLocalId));
-    m["ut_pex"]      = librats::BencodeValue(std::int64_t(kUtPexLocalId));
-    d["m"]           = m;
-    if (metadata_size > 0) d["metadata_size"] = librats::BencodeValue(std::int64_t(metadata_size));
-    if (listen_port > 0)   d["p"]             = librats::BencodeValue(std::int64_t(listen_port));
-    d["v"] = librats::BencodeValue(std::string("librats"));
-    return d.encode();
+    Bytes out;
+    Writer w(out);
+    w.begin_dict();
+    w.key("m");
+    w.begin_dict();
+    w.key("ut_metadata"); w.value(kUtMetadataLocalId);
+    w.key("ut_pex");      w.value(kUtPexLocalId);
+    w.end_dict();
+    if (metadata_size > 0) { w.key("metadata_size"); w.value(metadata_size); }
+    if (listen_port > 0)   { w.key("p");             w.value(listen_port); }
+    w.key("v"); w.value("librats");
+    w.end_dict();
+    return out;
 }
 
 std::optional<PeerExtensions> decode_handshake(ByteView payload) {
-    try {
-        librats::BencodeValue d = librats::BencodeDecoder::decode(payload.data(), payload.size());
-        if (!d.is_dict()) return std::nullopt;
-        PeerExtensions ext;
-        if (const auto* m = find(d, "m"); m && m->is_dict()) {
-            if (auto v = find_int(*m, "ut_metadata")) ext.ut_metadata_id = std::uint8_t(*v);
-            if (auto v = find_int(*m, "ut_pex"))      ext.ut_pex_id      = std::uint8_t(*v);
-        }
-        if (auto v = find_int(d, "metadata_size"); v && *v > 0) ext.metadata_size = std::uint32_t(*v);
-        if (auto v = find_int(d, "p"); v && *v > 0)             ext.listen_port   = std::uint16_t(*v);
-        return ext;
-    } catch (const std::exception&) {
-        return std::nullopt;
-    }
+    std::array<std::byte, 1024> buffer;  // NOLINT(cppcoreguidelines-pro-type-member-init)
+    degitx::MonotonicArena arena(buffer);
+    degitx::bencode::Document doc(&arena);
+    if (!degitx::bencode::decode(as_span(payload), doc) || !doc.root().is_dict()) return std::nullopt;
+    const degitx::bencode::Node d = doc.root();
+    PeerExtensions ext;
+    // BEP 10: an extension id is 1-255; 0 (or anything else) means "not supported".
+    const degitx::bencode::Node m = d.find("m");
+    ext.ut_metadata_id = positive<std::uint8_t>(m.find("ut_metadata")).value_or(0);
+    ext.ut_pex_id      = positive<std::uint8_t>(m.find("ut_pex")).value_or(0);
+    ext.metadata_size  = positive<std::uint32_t>(d.find("metadata_size")).value_or(0);
+    ext.listen_port    = positive<std::uint16_t>(d.find("p")).value_or(0);
+    return ext;
 }
 
+namespace {
+
+Bytes encode_metadata_header(MetadataType type, std::uint32_t piece,
+                             std::optional<std::uint32_t> total_size = std::nullopt) {
+    Bytes out;
+    Writer w(out);
+    w.begin_dict();
+    w.key("msg_type"); w.value(static_cast<std::uint8_t>(type));
+    w.key("piece");    w.value(piece);
+    if (total_size) { w.key("total_size"); w.value(*total_size); }
+    w.end_dict();
+    return out;
+}
+
+} // namespace
+
 Bytes encode_metadata_request(std::uint32_t piece) {
-    librats::BencodeValue d = librats::BencodeValue::create_dict();
-    d["msg_type"] = librats::BencodeValue(std::int64_t(MetadataType::Request));
-    d["piece"]    = librats::BencodeValue(std::int64_t(piece));
-    return d.encode();
+    return encode_metadata_header(MetadataType::Request, piece);
 }
 
 Bytes encode_metadata_reject(std::uint32_t piece) {
-    librats::BencodeValue d = librats::BencodeValue::create_dict();
-    d["msg_type"] = librats::BencodeValue(std::int64_t(MetadataType::Reject));
-    d["piece"]    = librats::BencodeValue(std::int64_t(piece));
-    return d.encode();
+    return encode_metadata_header(MetadataType::Reject, piece);
 }
 
 Bytes encode_metadata_data(std::uint32_t piece, std::uint32_t total_size, ByteView block) {
-    librats::BencodeValue d = librats::BencodeValue::create_dict();
-    d["msg_type"]   = librats::BencodeValue(std::int64_t(MetadataType::Data));
-    d["piece"]      = librats::BencodeValue(std::int64_t(piece));
-    d["total_size"] = librats::BencodeValue(std::int64_t(total_size));
-    Bytes out = d.encode();
+    Bytes out = encode_metadata_header(MetadataType::Data, piece, total_size);
     out.insert(out.end(), block.begin(), block.end());
     return out;
 }
 
 std::optional<MetadataMessage> decode_metadata(ByteView payload) {
-    const std::size_t header_len = bencode_value_length(payload.data(), payload.size());
-    if (header_len == 0) return std::nullopt;
-    try {
-        librats::BencodeValue d = librats::BencodeDecoder::decode(payload.data(), header_len);
-        if (!d.is_dict()) return std::nullopt;
-        const auto type  = find_int(d, "msg_type");
-        const auto piece = find_int(d, "piece");
-        if (!type || !piece) return std::nullopt;
-
-        MetadataMessage msg;
-        msg.type  = MetadataType(*type);
-        msg.piece = std::uint32_t(*piece);
-        if (msg.type == MetadataType::Data) {
-            if (auto ts = find_int(d, "total_size")) msg.total_size = std::uint32_t(*ts);
-            msg.block.assign(payload.begin() + std::ptrdiff_t(header_len), payload.end());
-        }
-        return msg;
-    } catch (const std::exception&) {
+    // The header dictionary is followed by the raw block of a Data message.
+    degitx::bencode::DecodeOptions options;
+    options.allow_trailing_data = true;
+    std::array<std::byte, 1024> buffer;  // NOLINT(cppcoreguidelines-pro-type-member-init)
+    degitx::MonotonicArena arena(buffer);
+    degitx::bencode::Document doc(&arena);
+    if (!degitx::bencode::decode(as_span(payload), doc, options) || !doc.root().is_dict())
         return std::nullopt;
+    const degitx::bencode::Node d = doc.root();
+    const std::optional<std::int64_t> type  = d.find("msg_type").get_integer();
+    const std::optional<std::int64_t> piece = d.find("piece").get_integer();
+    if (!type || !piece || *piece < 0 || *piece > (std::numeric_limits<std::uint32_t>::max)())
+        return std::nullopt;
+    // BEP 9: a message type this side does not know is ignored.
+    if (*type != std::int64_t(MetadataType::Request) && *type != std::int64_t(MetadataType::Data) &&
+        *type != std::int64_t(MetadataType::Reject))
+        return std::nullopt;
+
+    MetadataMessage msg;
+    msg.type  = MetadataType(*type);
+    msg.piece = std::uint32_t(*piece);
+    if (msg.type == MetadataType::Data) {
+        msg.total_size = positive<std::uint32_t>(d.find("total_size")).value_or(0);
+        msg.block.assign(payload.begin() + std::ptrdiff_t(d.raw().size()), payload.end());
     }
+    return msg;
 }
 
 Bytes encode_pex(const std::vector<PexPeer>& added, const std::vector<PexPeer>& dropped) {
-    librats::BencodeValue d = librats::BencodeValue::create_dict();
-    d["added"]   = librats::BencodeValue(compact(added));
-    d["dropped"] = librats::BencodeValue(compact(dropped));
-    return d.encode();
+    Bytes out;
+    Writer w(out);
+    w.begin_dict();
+    w.key("added");   w.value(compact(added));
+    w.key("dropped"); w.value(compact(dropped));
+    w.end_dict();
+    return out;
 }
 
 std::optional<PexMessage> decode_pex(ByteView payload) {
-    try {
-        librats::BencodeValue d = librats::BencodeDecoder::decode(payload.data(), payload.size());
-        if (!d.is_dict()) return std::nullopt;
-        PexMessage msg;
-        if (const auto* a = find(d, "added");   a && a->is_string()) msg.added   = uncompact(a->as_string());
-        if (const auto* dr = find(d, "dropped"); dr && dr->is_string()) msg.dropped = uncompact(dr->as_string());
-        return msg;
-    } catch (const std::exception&) {
-        return std::nullopt;
-    }
+    std::array<std::byte, 1024> buffer;  // NOLINT(cppcoreguidelines-pro-type-member-init)
+    degitx::MonotonicArena arena(buffer);
+    degitx::bencode::Document doc(&arena);
+    if (!degitx::bencode::decode(as_span(payload), doc) || !doc.root().is_dict()) return std::nullopt;
+    PexMessage msg;
+    if (const auto added = doc.root().find("added").get_string()) msg.added = uncompact(*added);
+    if (const auto dropped = doc.root().find("dropped").get_string()) msg.dropped = uncompact(*dropped);
+    return msg;
 }
 
 } // namespace librats::bittorrent::ext

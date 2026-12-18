@@ -1,12 +1,10 @@
 #pragma once
 
 /**
- * @file bencode.h
- * @brief Bencode value tree, decoder and encoder (BEP 3).
- *
- * Bencode is the serialization format used by every part of BitTorrent and by
- * the DHT's KRPC protocol. This module is shared between both, so it is built
- * unconditionally (not behind RATS_BITTORRENT).
+ * @file stable_bencode.h
+ * @brief librats' bencode as it last shipped (src/librats/bittorrent/bencode, deleted in step
+ *        1.8 when the DHT and BitTorrent moved to degitx::bencode), renamed into
+ *        librats_stable and kept here unchanged as the benchmark reference.
  *
  * Design:
  *  - `BencodeValue` is an owning value tree: an integer, a (binary-safe) string,
@@ -48,7 +46,7 @@
 #include <memory>
 #endif
 
-namespace librats {
+namespace librats_stable {
 
 class BencodeValue;
 
@@ -173,4 +171,4 @@ namespace bencode {
     std::string               encode_string(const BencodeValue& value);
 }
 
-} // namespace librats
+} // namespace librats_stable

@@ -9,6 +9,8 @@ src/librats/core/log_output.cpp
 src/librats/core/log_output.h
 src/librats/core/result.h
 src/librats/crypto/digest.h
+src/librats/dht/krpc.cpp
+src/librats/dht/krpc.h
 src/librats/dht/persistence.cpp
 src/librats/dht/persistence.h
 src/librats/peer
@@ -16,6 +18,8 @@ src/librats/security
 src/librats/subsystems/message_json.cpp
 src/librats/subsystems/message_json.h
 src/librats/wire
+tests/bt_test_torrent.h
+tests/test_dht_krpc.cpp
 tests/test_frame.cpp
 tests/test_handshake.cpp
 tests/test_logging.cpp

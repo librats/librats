@@ -686,7 +686,7 @@ The directory tree mirrors the layers in this document:
 | `src/librats/peer` | self-certifying `PeerId`, `PeerTable`, `Peer` handle |
 | `src/librats/node` | the `Node` facade, `NodeContext`, `PeerNetwork`, the transport-choosing `Dialer`, identify, host events |
 | `src/librats/subsystems` | the opt-in plugins |
-| `src/librats/dht` | Kademlia + KRPC (bencode shared with BitTorrent) |
+| `src/librats/dht` | Kademlia + KRPC (over libdegitx's `degitx::bencode`) |
 | `src/librats/mdns` | multicast DNS |
 | `src/librats/nat` | STUN, UPnP, NAT-PMP |
 | `src/librats/crypto` | the Noise framework; every primitive (SHA, BLAKE2, ChaCha20-Poly1305, X25519, HMAC, HKDF, CRC) is libdegitx's (`digest.h` adapts the digests) |
