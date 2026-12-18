@@ -1,6 +1,7 @@
 #include "librats/bittorrent/tracker.h"
 
 #include "librats/bittorrent/byte_io.h"
+#include "librats/wire/address_codec.h"
 #include "librats/core/log.h"
 #include "librats/core/socket.h"
 #include "librats/util/http.h"
@@ -35,21 +36,6 @@ std::uint32_t random_u32() {
     return static_cast<std::uint32_t>(degitx::sys::secure_random_u64());
 }
 
-// Parse a TCP/UDP port out of an untrusted tracker URL. Returns 0 on anything
-// that is not a plain 1..65535 decimal number. std::stoi must NOT be used here:
-// a hostile ".torrent"/magnet `tr=udp://host:notaport` would throw
-// std::invalid_argument out of the detached announce worker → std::terminate.
-std::uint16_t parse_port(const std::string& s) {
-    if (s.empty()) return 0;
-    std::uint32_t v = 0;
-    for (const char c : s) {
-        if (c < '0' || c > '9') return 0;
-        v = v * 10 + std::uint32_t(c - '0');
-        if (v > 65535) return 0;
-    }
-    return std::uint16_t(v);
-}
-
 const char* http_event(TrackerEvent e) {
     switch (e) {
         case TrackerEvent::Started:   return "started";
@@ -81,17 +67,6 @@ std::string url_encode_binary(const std::uint8_t* data, std::size_t len) {
     return o.str();
 }
 
-std::vector<Address> parse_compact_peers(std::string_view data) {
-    std::vector<Address> peers;
-    for (std::size_t i = 0; i + 6 <= data.size(); i += 6) {
-        const auto* b = reinterpret_cast<const std::uint8_t*>(data.data() + i);
-        std::ostringstream ip;
-        ip << int(b[0]) << '.' << int(b[1]) << '.' << int(b[2]) << '.' << int(b[3]);
-        peers.emplace_back(ip.str(), read_u16_be(b + 4));
-    }
-    return peers;
-}
-
 std::vector<Address> parse_dict_peers(degitx::bencode::Node list) {
     std::vector<Address> peers;
     for (const degitx::bencode::Node d : list.elements()) {
@@ -99,9 +74,7 @@ std::vector<Address> parse_dict_peers(degitx::bencode::Node list) {
         const auto port = d.find("port").get_integer();
         if (!host || !port || *port <= 0 || *port > 65535) continue;
         // BEP 3 dictionary model: "ip" may be a dotted-quad, an IPv6 literal, OR a
-        // DNS name. Address is strictly numeric, so a name must be resolved here
-        // (we already run on a blocking announce worker) — feeding it to the numeric
-        // Address ctor would assert in debug and silently drop the peer in release.
+        // DNS name, resolved here: we already run on a blocking announce worker.
         auto ip = IpAddress::parse(*host);
         if (!ip) {
             const std::string name(*host);
@@ -109,7 +82,7 @@ std::vector<Address> parse_dict_peers(degitx::bencode::Node list) {
             if (resolved.empty()) resolved = network_utils::resolve_hostname_v6(name);
             ip = IpAddress::parse(resolved);
         }
-        if (ip) peers.emplace_back(*ip, std::uint16_t(*port));
+        if (ip) peers.push_back({*ip, std::uint16_t(*port)});
     }
     return peers;
 }
@@ -173,11 +146,11 @@ TrackerResponse announce_udp(const std::string& url, const TrackerRequest& req, 
     // Parse udp://host:port[/...]
     std::string rest = url.substr(6);
     if (const std::size_t slash = rest.find('/'); slash != std::string::npos) rest = rest.substr(0, slash);
-    const std::size_t colon = rest.find(':');
-    if (colon == std::string::npos) { out.failure_reason = "bad udp url"; return out; }
-    const std::string host = rest.substr(0, colon);
-    const std::uint16_t port = parse_port(rest.substr(colon + 1));
-    if (port == 0) { out.failure_reason = "bad udp port"; return out; }
+    // Without exceptions and without guessing: the URL comes from a .torrent or a magnet link.
+    const auto target = HostAddress::parse(rest);
+    if (!target) { out.failure_reason = "bad udp url"; return out; }
+    const std::string&  host = target->host;
+    const std::uint16_t port = target->port;
 
     socket_t sock = create_udp_socket(0, "", AddressFamily::IPv4);
     if (!is_valid_socket(sock)) { out.failure_reason = "socket"; return out; }
@@ -236,12 +209,8 @@ TrackerResponse announce_udp(const std::string& url, const TrackerRequest& req, 
     out.interval   = read_u32_be(resp.data() + 8);
     out.incomplete = read_u32_be(resp.data() + 12);
     out.complete   = read_u32_be(resp.data() + 16);
-    for (std::size_t off = 20; off + 6 <= resp.size(); off += 6) {
-        const std::uint8_t* b = resp.data() + off;
-        std::ostringstream ip;
-        ip << int(b[0]) << '.' << int(b[1]) << '.' << int(b[2]) << '.' << int(b[3]);
-        out.peers.emplace_back(ip.str(), read_u16_be(b + 4));
-    }
+    out.peers = read_compact_v4_addresses(
+        std::string_view(reinterpret_cast<const char*>(resp.data()) + 20, resp.size() - 20));
     out.success = true;
     return out;
 }
@@ -286,7 +255,7 @@ TrackerResponse parse_http_response(const Bytes& body) {
     u32("complete", out.complete);
     u32("incomplete", out.incomplete);
     const degitx::bencode::Node p = d.find("peers");
-    if (const auto compact = p.get_string()) out.peers = parse_compact_peers(*compact);
+    if (const auto compact = p.get_string()) out.peers = read_compact_v4_addresses(*compact);
     else if (p.is_list())                     out.peers = parse_dict_peers(p);
     out.success = true;
     return out;

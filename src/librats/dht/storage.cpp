@@ -32,10 +32,9 @@ std::string TokenManager::compute(const Address& querier, const InfoHash& info_h
                                   const std::array<uint8_t, 16>& secret) const {
     // Port is deliberately excluded — a NAT may show a different source port on the
     // follow-up announce, but the address stays the same.
-    const ByteView ip = querier.ip.bytes();
     degitx::crypto::Sha1 hash;
     hash.update(std::as_bytes(std::span{secret}));
-    hash.update(std::as_bytes(std::span{ip.data(), ip.size()}));
+    hash.update(querier.ip.bytes());
     hash.update(std::as_bytes(std::span{info_hash}));
     return degitx::hex_encode(hash.finish());
 }

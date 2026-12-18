@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include "test_status.h"
 #include "librats/dht/persistence.h"
+#include "test_address.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -24,9 +25,9 @@ const NodeEntry* find_id(const std::vector<NodeEntry>& v, const NodeId& id) {
 TEST(DhtPersistenceV2, RoundTripKeepsIdAndConfirmedContacts) {
     const NodeId self = nid(0xAB);
 
-    NodeEntry a(nid(0x10), Address("1.2.3.4", 100)); a.record_success(50);
-    NodeEntry b(nid(0x20), Address("5.6.7.8", 200)); b.record_success();   // rtt unknown
-    NodeEntry c(nid(0x30), Address("9.9.9.9", 300));                       // unpinged → not saved
+    NodeEntry a(nid(0x10), make_address("1.2.3.4", 100)); a.record_success(50);
+    NodeEntry b(nid(0x20), make_address("5.6.7.8", 200)); b.record_success();   // rtt unknown
+    NodeEntry c(nid(0x30), make_address("9.9.9.9", 300));                       // unpinged → not saved
     const std::vector<NodeEntry> contacts = {a, b, c};
 
     const std::string path = "test_dht_persist_v2_tmp.json";
@@ -41,7 +42,7 @@ TEST(DhtPersistenceV2, RoundTripKeepsIdAndConfirmedContacts) {
 
     const NodeEntry* la = find_id(loaded, nid(0x10));
     ASSERT_NE(la, nullptr);
-    EXPECT_EQ(la->endpoint, Address("1.2.3.4", 100));
+    EXPECT_EQ(la->endpoint, make_address("1.2.3.4", 100));
     EXPECT_EQ(la->rtt, 50);
     EXPECT_TRUE(la->confirmed());
 
@@ -89,7 +90,7 @@ TEST(DhtPersistenceV2, LoadsTheEarlierFormat) {
     EXPECT_EQ(self, nid(0xAA));
     ASSERT_EQ(contacts.size(), 1u);
     EXPECT_EQ(contacts[0].id, nid(0xBB));
-    EXPECT_EQ(contacts[0].endpoint, Address("1.2.3.4", 100));
+    EXPECT_EQ(contacts[0].endpoint, make_address("1.2.3.4", 100));
     EXPECT_EQ(contacts[0].rtt, 50);
     std::remove(path.c_str());
 }
@@ -115,7 +116,7 @@ TEST(DhtPersistenceV2, UnusableContactsAreSkipped) {
     ASSERT_OK(load_routing_table(path, self, contacts));
     EXPECT_EQ(self, nid(0x11));
     ASSERT_EQ(contacts.size(), 1u);
-    EXPECT_EQ(contacts[0].endpoint, Address("1.2.3.4", 100));
+    EXPECT_EQ(contacts[0].endpoint, make_address("1.2.3.4", 100));
     std::remove(path.c_str());
 }
 

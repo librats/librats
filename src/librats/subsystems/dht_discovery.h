@@ -94,7 +94,7 @@ public:
         /// The keys to announce and search, in place of discovery_key when not
         /// empty (set_keys() changes them as the node runs).
         std::vector<std::string>  keys;
-        std::vector<HostEndpoint>    bootstrap_nodes;       ///< empty → default internet nodes
+        std::vector<HostAddress>    bootstrap_nodes;       ///< empty → default internet nodes
         std::chrono::milliseconds search_interval{30000}; /// every 30 seconds
         /// Re-announce cadence. Kept at ~⅓ of the peer TTL (librats stores announced peers
         /// for 30 min, libtorrent ~45 min) so we stay findable with a comfortable margin
@@ -107,7 +107,7 @@ public:
         /// bootstrap under the wrong node id until then), and the port the NAT
         /// maps the shared datagram socket to is the one announced over IPv4.
         bool                      discover_external_ip = true;
-        std::vector<HostEndpoint> stun_servers;          ///< empty → built-in public defaults
+        std::vector<HostAddress> stun_servers;          ///< empty → built-in public defaults
         std::chrono::milliseconds stun_timeout{3000};
         /// STUN is asked again this often, on the search round it falls in —
         /// after a round with no answer, ten times as long. Shorter than a NAT

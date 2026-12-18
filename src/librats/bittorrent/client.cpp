@@ -177,12 +177,9 @@ void Client::on_accept() {
         // learned later from its extended handshake; this is the ephemeral source.
         std::string ip;
         std::uint16_t port = 0;
-        if (const std::string ep = get_peer_address(s); !ep.empty()) {
-            const std::size_t colon = ep.rfind(':');
-            if (colon != std::string::npos) {
-                ip   = ep.substr(0, colon);
-                port = std::uint16_t(std::atoi(ep.c_str() + colon + 1));
-            }
+        if (const auto from = get_peer_address(s)) {
+            ip   = from->ip.to_string();
+            port = from->port;
         }
 
         adopt_inbound(std::make_unique<TcpPeerLink>(reactor_, s), std::move(ip), port);
@@ -246,7 +243,7 @@ bool Client::resolve_mse_skey(const std::uint8_t* obfuscated, const std::uint8_t
     return false;
 }
 
-void Client::connect_peer(Torrent& torrent, const PeerList::Endpoint& peer) {
+void Client::connect_peer(Torrent& torrent, const PeerList::Address& peer) {
     if (connections_.size() >= kMaxConnections) {
         torrent.on_connect_failed(peer.ip, peer.port);
         return;
@@ -273,13 +270,10 @@ void Client::connect_peer(Torrent& torrent, const PeerList::Endpoint& peer) {
     connect_peer_tcp(torrent, peer, opts);
 }
 
-bool Client::connect_peer_utp(Torrent& torrent, const PeerList::Endpoint& peer, DialOptions opts) {
-    // IpAddress::parse rather than the Address(string, port) constructor: that one
-    // asserts on anything non-numeric, and while every peer source we have hands us
-    // numeric addresses, a dial is not the place to discover otherwise.
+bool Client::connect_peer_utp(Torrent& torrent, const PeerList::Address& peer, DialOptions opts) {
     const auto ip = IpAddress::parse(peer.ip);
     if (!ip) return false;
-    utp::Stream* stream = utp_.connect(Address(*ip, peer.port));
+    utp::Stream* stream = utp_.connect(Address{*ip, peer.port});
     if (stream == nullptr) return false;
 
     // No pending-connect bookkeeping, unlike TCP: the stream accepts the handshake
@@ -298,7 +292,7 @@ bool Client::connect_peer_utp(Torrent& torrent, const PeerList::Endpoint& peer, 
     return true;
 }
 
-void Client::connect_peer_tcp(Torrent& torrent, const PeerList::Endpoint& endpoint, DialOptions enc) {
+void Client::connect_peer_tcp(Torrent& torrent, const PeerList::Address& endpoint, DialOptions enc) {
     const std::string   ip   = endpoint.ip;
     const std::uint16_t port = endpoint.port;
     socket_t s = tcp_connect_start(ip, int(port));

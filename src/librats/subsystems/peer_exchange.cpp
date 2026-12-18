@@ -1,8 +1,11 @@
 #include "librats/subsystems/peer_exchange.h"
 #include "librats/node/node_context.h"
 #include "librats/subsystems/hole_punch_service.h"
+#include "librats/wire/address_codec.h"
 #include "librats/core/log.h"
 #include "librats/util/network_utils.h"
+
+#include <degitx/core/byte_io.hpp>
 
 #include <algorithm>
 #include <unordered_set>
@@ -17,21 +20,9 @@ constexpr uint8_t kResponse = 1;
 
 constexpr size_t kRequestSize = 4;  // ver + op + u16 max
 
-void put_u16(Bytes& out, uint16_t v) {
-    out.push_back(static_cast<uint8_t>(v >> 8));
-    out.push_back(static_cast<uint8_t>(v & 0xFF));
-}
-
-uint16_t get_u16(const uint8_t* p) {
-    return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8) | p[1]);
-}
-
 /// A response's entry: { [u8 ip_len][ip][u16 port][32B peer_id] }.
 void put_entry(Bytes& out, const Address& addr, const PeerId& id) {
-    const ByteView ip = addr.ip.bytes();  // 4 (v4) or 16 (v6) raw bytes
-    out.push_back(static_cast<uint8_t>(ip.size()));
-    out.insert(out.end(), ip.begin(), ip.end());
-    put_u16(out, addr.port);
+    append_address(out, addr);
     const auto& id_bytes = id.bytes();
     out.insert(out.end(), id_bytes.begin(), id_bytes.end());
 }
@@ -82,8 +73,8 @@ void PeerExchange::on_connected(const Peer& peer) {
     if (!running_.load() || !config_.request_on_connect) return;
     const uint16_t max = static_cast<uint16_t>(std::min<size_t>(config_.request_max, 0xFFFF));
 
-    uint8_t req[kRequestSize] = {kVersion, kRequest,
-                                 static_cast<uint8_t>(max >> 8), static_cast<uint8_t>(max & 0xFF)};
+    uint8_t req[kRequestSize] = {kVersion, kRequest};
+    degitx::store_be(req + 2, max);
     network_->send(peer.id(), MessageType::Pex, ByteView(req, kRequestSize));
 }
 
@@ -97,7 +88,7 @@ void PeerExchange::handle(const Peer& peer, ByteView payload) {
     const ByteView body(payload.data() + 2, payload.size() - 2);
     if (op == kRequest) {
         if (body.size() < 2) return;
-        handle_request(peer, get_u16(body.data()));
+        handle_request(peer, degitx::load_be<uint16_t>(body.data()));
     } else if (op == kResponse) {
         handle_response(body);
     }
@@ -113,7 +104,7 @@ void PeerExchange::handle_request(const Peer& requester, uint16_t max) {
     out.push_back(kVersion);
     out.push_back(kResponse);
     const size_t count_pos = out.size();
-    put_u16(out, 0);  // count placeholder, back-patched below
+    degitx::append_be(out, uint16_t{0});  // count placeholder, back-patched below
 
     std::vector<PeerId> listed;
     for (const PeerInfo& p : peers) {
@@ -127,9 +118,7 @@ void PeerExchange::handle_request(const Peer& requester, uint16_t max) {
     if (config_.introduce_requesters) introduce(requester.id(), peers, listed);
     if (listed.empty()) return;  // nothing worth sending
 
-    const auto count = static_cast<uint16_t>(listed.size());
-    out[count_pos]     = static_cast<uint8_t>(count >> 8);
-    out[count_pos + 1] = static_cast<uint8_t>(count & 0xFF);
+    degitx::store_be(out.data() + count_pos, static_cast<uint16_t>(listed.size()));
     network_->send(requester.id(), MessageType::Pex, ByteView(out));
 }
 
@@ -150,7 +139,7 @@ void PeerExchange::introduce(const PeerId& peer, const std::vector<PeerInfo>& pe
     Bytes out;
     out.push_back(kVersion);
     out.push_back(kResponse);
-    put_u16(out, 1);
+    degitx::append_be(out, uint16_t{1});
     put_entry(out, *addr, peer);
     for (const PeerInfo& p : peers) {
         // Those it was told of dial it themselves: told of it too, they would dial
@@ -162,19 +151,10 @@ void PeerExchange::introduce(const PeerId& peer, const std::vector<PeerInfo>& pe
 }
 
 void PeerExchange::handle_response(ByteView body) {
-    const uint8_t* p = body.data();
-    size_t         n = body.size();
-    // Bounds-checked forward reader: any short read aborts the whole response.
-    auto take = [&](size_t k) -> const uint8_t* {
-        if (n < k) return nullptr;
-        const uint8_t* at = p;
-        p += k; n -= k;
-        return at;
-    };
-
-    const uint8_t* hdr = take(2);
-    if (!hdr) return;
-    const uint16_t count = get_u16(hdr);
+    // Bounds-checked: any short read aborts the whole response.
+    degitx::ByteReader in(body.as_bytes());
+    const auto count = in.read_be<uint16_t>();
+    if (!count) return;
 
     const PeerId self = network_->local_id();
     std::unordered_set<PeerId, PeerId::Hash> connected;
@@ -185,32 +165,22 @@ void PeerExchange::handle_response(ByteView body) {
     if (config_.peer_target && connected.size() >= config_.peer_target) return;
 
     size_t dialed = 0;
-    for (uint16_t i = 0; i < count; ++i) {
+    for (uint16_t i = 0; i < *count; ++i) {
         if (dialed >= config_.max_addresses_per_response) break;  // bound receiver work
 
-        const uint8_t* len_p = take(1);
-        if (!len_p) return;
-        const uint8_t ip_len = *len_p;
-        if (ip_len != 4 && ip_len != 16) return;  // malformed
-        const uint8_t* ip_p = take(ip_len);
-        if (!ip_p) return;
-        const auto ip = IpAddress::from_bytes(ByteView(ip_p, ip_len));
-        const uint8_t* port_p = take(2);
-        if (!port_p) return;
-        const uint16_t port = get_u16(port_p);
-        const uint8_t* id_p = take(PeerId::kSize);
-        if (!id_p) return;
-        const auto id = PeerId::from_bytes(ByteView(id_p, PeerId::kSize));
+        const auto addr  = read_address(in);
+        const auto id_in = in.read_bytes(PeerId::kSize);
+        if (!addr || !id_in) return;  // malformed
+        const auto id = PeerId::from_bytes(to_uint8(*id_in));
 
         if (!id || *id == self || connected.count(*id)) continue;     // us / already linked
-        if (!ip || port == 0 || ip->is_any()) continue;               // not dialable
-        Address addr{*ip, port};
-        if (!should_dial(addr)) continue;                             // cooldown / dedup
+        if (!is_dialable(*addr)) continue;
+        if (!should_dial(*addr)) continue;                             // cooldown / dedup
 
         DEGITX_LOG_DEBUG(kLogPex, "Discovered peer {} at {}; dialing", id->short_hex(),
-                         addr.to_string());
-        remember_dial(addr, *id);   // before connect(): the verdict is asynchronous
-        network_->connect(addr);
+                         addr->to_string());
+        remember_dial(*addr, *id);   // before connect(): the verdict is asynchronous
+        network_->connect(*addr);
         ++dialed;
     }
 }
@@ -262,7 +232,7 @@ void PeerExchange::remember_dial(const Address& addr, const PeerId& id) {
 
 const Address* PeerExchange::pick_shareable(const std::vector<Address>& addrs) const {
     for (const Address& a : addrs) {
-        if (a.port == 0 || a.ip.is_any()) continue;
+        if (!is_dialable(a)) continue;
         if (config_.public_only && !network_utils::is_public_ip(a.ip)) continue;
         return &a;
     }

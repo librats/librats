@@ -185,7 +185,7 @@ public:
     DhtClient* get_dht_client() const noexcept { return dht_; }
 
     // ---- TorrentHost ----
-    void          connect_peer(Torrent& torrent, const PeerList::Endpoint& peer) override;
+    void          connect_peer(Torrent& torrent, const PeerList::Address& peer) override;
     const PeerId& peer_id() const override { return peer_id_; }
     void          find_peers_via_dht(const InfoHash& info_hash,
                                      std::function<void(const std::string& ip, std::uint16_t port)> on_peer) override;
@@ -208,8 +208,8 @@ private:
     void on_utp_accept(utp::Stream& stream);
     /// Dial @p peer over uTP. Returns false if uTP is unavailable, so the caller
     /// falls back to TCP.
-    bool connect_peer_utp(Torrent& torrent, const PeerList::Endpoint& peer, DialOptions opts);
-    void connect_peer_tcp(Torrent& torrent, const PeerList::Endpoint& peer, DialOptions opts);
+    bool connect_peer_utp(Torrent& torrent, const PeerList::Address& peer, DialOptions opts);
+    void connect_peer_tcp(Torrent& torrent, const PeerList::Address& peer, DialOptions opts);
     /// Should this dial be obfuscated? Policy decides outright unless it is
     /// Enabled, in which case the peer's own alternation does.
     bool dial_encrypted(bool prefer_encrypted) const noexcept;

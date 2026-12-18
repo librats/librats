@@ -242,7 +242,7 @@ uint16_t DhtClient::get_port() const {
     return impl_->transport ? impl_->transport->port() : 0;
 }
 
-bool DhtClient::bootstrap(const std::vector<HostEndpoint>& bootstrap_nodes) {
+bool DhtClient::bootstrap(const std::vector<HostAddress>& bootstrap_nodes) {
     const auto lock = impl_->lock_lifetime();
     if (!impl_->running.load()) {
         DEGITX_LOG_WARN(kLogDht, "bootstrap ignored — client not running");
@@ -356,18 +356,18 @@ void DhtClient::set_external_ip(const std::string& ip_str) {
     if (ip->is_v6() != impl_->ipv6) return;
     impl_->external_address = ip_str;
     if (dht::verify_node_id_for_ip(impl_->self, *ip)) return;
-    NodeId regenerated;
-    if (dht::generate_node_id_from_ip(*ip, regenerated)) {
-        impl_->self = regenerated;
-        DEGITX_LOG_INFO(kLogDht, "external IP {} set before start, node id → {}", ip_str,
-                        dht::short_hex(impl_->self));
-    }
+    impl_->self = dht::generate_node_id_from_ip(*ip);
+    DEGITX_LOG_INFO(kLogDht, "external IP {} set before start, node id → {}", ip_str,
+                    dht::short_hex(impl_->self));
 }
 
 std::string DhtClient::get_external_address() const {
     const auto lock = impl_->lock_lifetime();
     if (impl_->running.load())
-        return impl_->on_loop([this] { return impl_->node->external_address().to_string(); });
+        return impl_->on_loop([this] {
+            const auto& address = impl_->node->external_address();
+            return address ? address->to_string() : std::string();
+        });
     return impl_->external_address;
 }
 
@@ -375,7 +375,7 @@ bool DhtClient::verify_node_id_for_ip(const NodeId& id, const std::string& ip) {
     return dht::verify_node_id_for_ip(id, ip);
 }
 
-std::vector<HostEndpoint> DhtClient::get_default_bootstrap_nodes() {
+std::vector<HostAddress> DhtClient::get_default_bootstrap_nodes() {
     return dht::Node::default_bootstrap_nodes();
 }
 
@@ -502,7 +502,7 @@ void DhtClient::clear_spider_state() {
 }
 #endif // RATS_DHT_SPIDER
 
-std::vector<Address> resolve_bootstrap_nodes(const std::vector<HostEndpoint>& nodes, bool ipv6) {
+std::vector<Address> resolve_bootstrap_nodes(const std::vector<HostAddress>& nodes, bool ipv6) {
     std::vector<Address> out;
     out.reserve(nodes.size());
     for (const auto& n : nodes) {

@@ -1,78 +1,58 @@
 #pragma once
 
-/**
- * @file address.h
- * @brief A dialable transport endpoint: a numeric IP + port.
- *
- * The single ip+port endpoint type used throughout the library — by the node
- * layer (dialing, peer info, reconnection) and by the lower-level engines (DHT,
- * BitTorrent trackers, STUN/TURN). It lives in core/ because it is a foundational
- * transport primitive that every layer above depends on.
- *
- * `ip` is an IpAddress: a strictly numeric, resolved address stored as raw bytes
- * (see core/ip_address.h) — NOT a hostname and NOT a string. An unresolved
- * "host:port" a user typed is a HostEndpoint (core/host_endpoint.h) and only
- * becomes an Address once the resolver runs. This keeps Address a small,
- * allocation-free, trivially-copyable value that hashes and compares by its bytes.
- *
- * IPv4 endpoints serialise as `host:port`; IPv6 endpoints serialise in bracketed
- * `[ip]:port` form so the colons in the address are never confused with the port
- * separator. parse() accepts both forms and is the exact inverse of to_string().
- */
+// Addresses as librats names them: libdegitx's IpAddress and Address, and HostAddress for a
+// target that still has a host name.
+//
+//   IpAddress    a numeric IPv4 or IPv6 address; a default one is 0.0.0.0
+//   Address      an IpAddress (`ip`) and a port: what a socket sends to and a peer is dialed at
+//   HostAddress  a host name or a numeric address and a port, as a user or a config file gives
+//                them; becomes an Address once the name is resolved
+//
+// There is no "no address" value: where an address may be missing, say std::optional. An
+// Address taken from a peer or a user may still lead nowhere (0.0.0.0, port 0): ask
+// is_dialable() before using it as a target.
 
-#include "librats/util/rats_export.h"
-#include "librats/core/ip_address.h"
+#include <degitx/net/address.hpp>
+#include <degitx/net/ip_address.hpp>
 
 #include <cstdint>
-#include <functional>
+#include <format>
 #include <optional>
 #include <string>
 #include <string_view>
 
 namespace librats {
 
-struct RATS_API Address {
-    IpAddress ip;
-    uint16_t  port = 0;
+using degitx::net::Address;
+using degitx::net::IpAddress;
+using degitx::net::IpFamily;
 
-    Address() = default;
-    Address(IpAddress ip_address, uint16_t port_number) : ip(ip_address), port(port_number) {}
+// Whether `address` can be dialed at all: an IP other than the wildcard, and a port.
+[[nodiscard]] constexpr bool is_dialable(const Address& address) noexcept {
+    return address.port != 0 && !address.ip.is_unspecified();
+}
 
-    /// Build from a numeric IP literal + port. The literal MUST be a valid
-    /// IPv4/IPv6 address (hostnames belong in a HostEndpoint); an invalid literal
-    /// yields an unspecified ip (asserts in debug builds). Kept for the many call
-    /// sites of the form Address{"1.2.3.4", 80}.
-    Address(std::string_view numeric_ip, uint16_t port);
+struct HostAddress {
+    std::string host; // a name or a numeric address, without brackets
+    std::uint16_t port = 0;
 
-    /// Parse "host:port" or "[ipv6]:port". Returns nullopt if the port is
-    /// missing/invalid, if the host is not a numeric IP literal, or for a bare
-    /// (unbracketed) IPv6 literal whose own colons make the port ambiguous.
-    /// Exact inverse of to_string().
-    static std::optional<Address> parse(std::string_view text);
-
-    /// IPv6 endpoints serialise bracketed; everything else plain. "" ip → ":port".
-    std::string to_string() const;
-
-    /// A usable dial target: a specified ip and a non-zero port.
-    bool is_valid() const noexcept { return !ip.is_unspecified() && port != 0; }
-
-    bool operator==(const Address& o) const noexcept { return port == o.port && ip == o.ip; }
-    bool operator!=(const Address& o) const noexcept { return !(*this == o); }
-    bool operator<(const Address& o) const noexcept {
-        return ip != o.ip ? ip < o.ip : port < o.port;
+    // "host:port", "a.b.c.d:port" or "[v6]:port" with a port from 1 to 65535. The host is not
+    // looked at: whether it names anything is the resolver's to say.
+    [[nodiscard]] static std::optional<HostAddress> parse(std::string_view text) {
+        const auto parts = degitx::net::split_host_port(text);
+        if (!parts || parts->port == 0) {
+            return std::nullopt;
+        }
+        return HostAddress{.host = std::string(parts->host), .port = parts->port};
     }
+
+    // The inverse of parse(): brackets around a host that has a ':' (an IPv6 address).
+    [[nodiscard]] std::string to_string() const {
+        return host.find(':') != std::string::npos ? std::format("[{}]:{}", host, port)
+                                                   : std::format("{}:{}", host, port);
+    }
+
+    friend bool operator==(const HostAddress&, const HostAddress&) = default;
 };
 
 } // namespace librats
-
-namespace std {
-template <>
-struct hash<librats::Address> {
-    std::size_t operator()(const librats::Address& a) const noexcept {
-        // Fold the port into the ip hash (FNV-style) — no temporary string.
-        std::size_t h = a.ip.hash();
-        h ^= (static_cast<std::size_t>(a.port) + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2));
-        return h;
-    }
-};
-} // namespace std

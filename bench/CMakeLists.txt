@@ -252,9 +252,6 @@ add_bench(bench_poller
     SOURCES  suites/bench_poller.cpp
              ${LIBRATS_ROOT}/src/librats/core/io_poller.cpp
              ${LIBRATS_ROOT}/src/librats/core/socket.cpp        # + what socket.cpp pulls in
-             ${LIBRATS_ROOT}/src/librats/core/address.cpp
-             ${LIBRATS_ROOT}/src/librats/core/ip_address.cpp
-             ${LIBRATS_ROOT}/src/librats/core/endpoint_parse.cpp
              ${LIBRATS_ROOT}/src/librats/util/network_utils.cpp
     WIN_LIBS ws2_32 iphlpapi
 )

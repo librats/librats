@@ -91,7 +91,7 @@ void TcpLink::want_write(bool on) {
 }
 
 std::optional<Address> TcpLink::remote_endpoint() const {
-    return get_peer_endpoint(socket_);
+    return get_peer_address(socket_);
 }
 
 PathStats TcpLink::path_stats() const {

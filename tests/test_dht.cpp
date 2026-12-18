@@ -5,6 +5,7 @@
 #include "librats/dht/persistence.h"
 #include "librats/core/socket.h"
 #include "librats/util/fs.h"
+#include "test_address.h"
 #include <thread>
 #include <chrono>
 #include <vector>
@@ -105,7 +106,7 @@ TEST_F(DhtTest, DhtClientPortBindingTest) {
 
 // Test bootstrap nodes
 TEST_F(DhtTest, BootstrapNodesTest) {
-    std::vector<HostEndpoint> bootstrap_nodes = DhtClient::get_default_bootstrap_nodes();
+    std::vector<HostAddress> bootstrap_nodes = DhtClient::get_default_bootstrap_nodes();
 
     // Should have at least a few bootstrap nodes
     EXPECT_GT(bootstrap_nodes.size(), 0);
@@ -220,10 +221,10 @@ TEST_F(DhtTest, ErrorHandlingTest) {
 
 // Address equality (the endpoint type the facade exposes)
 TEST_F(DhtTest, PeerEqualityTest) {
-    Address peer1("127.0.0.1", 8080);
-    Address peer2("127.0.0.1", 8080);
-    Address peer3("127.0.0.1", 8081);
-    Address peer4("192.168.1.1", 8080);
+    Address peer1 = make_address("127.0.0.1", 8080);
+    Address peer2 = make_address("127.0.0.1", 8080);
+    Address peer3 = make_address("127.0.0.1", 8081);
+    Address peer4 = make_address("192.168.1.1", 8080);
 
     EXPECT_EQ(peer1, peer2);
     EXPECT_NE(peer1, peer3);
@@ -435,8 +436,8 @@ TEST_F(DhtTest, SeedDirectoryGivesContactsButNotTheNodeId) {
     for (uint8_t i = 1; i <= 3; ++i) {
         NodeId id{};
         id.fill(i);
-        contacts.emplace_back(id, Address(*IpAddress::parse("10.0.0." + std::to_string(i)),
-                                          static_cast<uint16_t>(6900 + i)));
+        contacts.emplace_back(id, Address{*IpAddress::parse("10.0.0." + std::to_string(i)),
+                                          static_cast<uint16_t>(6900 + i)});
         contacts.back().record_success(10);
     }
     create_directories(seed_dir.c_str());
@@ -481,33 +482,31 @@ TEST_F(DhtTest, DataDirectoryConfigurationTest) {
 
 // IPv4 compact node info round-trips through 26-byte records
 TEST_F(DhtTest, CompactNodeInfoIPv4RoundTrip) {
-    KrpcNode node(create_test_node_id(0x11), *IpAddress::parse("192.168.1.42"), 6881);
+    const KrpcNode node{create_test_node_id(0x11), make_address("192.168.1.42", 6881)};
     std::string compact = KrpcProtocol::compact_node_info(node);
     EXPECT_EQ(compact.size(), 26u);  // 20 id + 4 ip + 2 port
 
     auto parsed = KrpcProtocol::parse_compact_node_info(compact, /*ipv6=*/false);
     ASSERT_EQ(parsed.size(), 1u);
     EXPECT_EQ(parsed[0].id, node.id);
-    EXPECT_EQ(parsed[0].ip.to_string(), "192.168.1.42");
-    EXPECT_EQ(parsed[0].port, 6881);
+    EXPECT_EQ(parsed[0].endpoint, node.endpoint);
 }
 
 // IPv6 compact node info round-trips through 38-byte records (BEP 32)
 TEST_F(DhtTest, CompactNodeInfoIPv6RoundTrip) {
-    KrpcNode node(create_test_node_id(0x22), *IpAddress::parse("2001:db8::1"), 51413);
+    const KrpcNode node{create_test_node_id(0x22), make_address("2001:db8::1", 51413)};
     std::string compact = KrpcProtocol::compact_node_info(node);
     EXPECT_EQ(compact.size(), 38u);  // 20 id + 16 ip + 2 port
 
     auto parsed = KrpcProtocol::parse_compact_node_info(compact, /*ipv6=*/true);
     ASSERT_EQ(parsed.size(), 1u);
     EXPECT_EQ(parsed[0].id, node.id);
-    EXPECT_EQ(parsed[0].ip.to_string(), "2001:db8::1");
-    EXPECT_EQ(parsed[0].port, 51413);
+    EXPECT_EQ(parsed[0].endpoint, node.endpoint);
 }
 
 // Compact peer info encodes 6 bytes for IPv4 and 18 bytes for IPv6 (BEP 7)
 TEST_F(DhtTest, CompactPeerInfoFamilies) {
-    Address v4("10.0.0.5", 1234);
+    Address v4 = make_address("10.0.0.5", 1234);
     std::string c4 = KrpcProtocol::compact_peer_info(v4);
     EXPECT_EQ(c4.size(), 6u);
     auto p4 = KrpcProtocol::parse_compact_peer_info(c4);
@@ -515,7 +514,7 @@ TEST_F(DhtTest, CompactPeerInfoFamilies) {
     EXPECT_EQ(p4[0].ip.to_string(), "10.0.0.5");
     EXPECT_EQ(p4[0].port, 1234);
 
-    Address v6("2001:db8::dead:beef", 4321);
+    Address v6 = make_address("2001:db8::dead:beef", 4321);
     std::string c6 = KrpcProtocol::compact_peer_info(v6);
     EXPECT_EQ(c6.size(), 18u);
     auto p6 = KrpcProtocol::parse_compact_peer_info(c6);
@@ -527,8 +526,8 @@ TEST_F(DhtTest, CompactPeerInfoFamilies) {
 // A find_node response carrying IPv6 nodes encodes them under "nodes6" and decodes back
 TEST_F(DhtTest, FindNodeResponseIPv6NodesRoundTrip) {
     std::vector<KrpcNode> nodes = {
-        KrpcNode(create_test_node_id(0x01), *IpAddress::parse("2001:db8::1"), 100),
-        KrpcNode(create_test_node_id(0x02), *IpAddress::parse("fe80::abcd"), 200),
+        KrpcNode{create_test_node_id(0x01), {*IpAddress::parse("2001:db8::1"), 100}},
+        KrpcNode{create_test_node_id(0x02), {*IpAddress::parse("fe80::abcd"), 200}},
     };
     auto msg = KrpcProtocol::create_find_node_response("aa", create_test_node_id(0xFF), nodes);
     auto encoded = KrpcProtocol::encode_message(msg);
@@ -537,17 +536,17 @@ TEST_F(DhtTest, FindNodeResponseIPv6NodesRoundTrip) {
     auto decoded = KrpcProtocol::decode_message(encoded);
     ASSERT_OK(decoded);
     ASSERT_EQ(decoded->nodes.size(), 2u);
-    EXPECT_EQ(decoded->nodes[0].ip.to_string(), "2001:db8::1");
-    EXPECT_EQ(decoded->nodes[0].port, 100);
-    EXPECT_EQ(decoded->nodes[1].ip.to_string(), "fe80::abcd");
-    EXPECT_EQ(decoded->nodes[1].port, 200);
+    EXPECT_EQ(decoded->nodes[0].endpoint.ip.to_string(), "2001:db8::1");
+    EXPECT_EQ(decoded->nodes[0].endpoint.port, 100);
+    EXPECT_EQ(decoded->nodes[1].endpoint.ip.to_string(), "fe80::abcd");
+    EXPECT_EQ(decoded->nodes[1].endpoint.port, 200);
 }
 
 // A response mixing IPv4 and IPv6 nodes splits them into nodes/nodes6 and recombines on decode
 TEST_F(DhtTest, FindNodeResponseMixedFamilies) {
     std::vector<KrpcNode> nodes = {
-        KrpcNode(create_test_node_id(0x01), *IpAddress::parse("192.168.0.1"), 100),
-        KrpcNode(create_test_node_id(0x02), *IpAddress::parse("2001:db8::2"), 200),
+        KrpcNode{create_test_node_id(0x01), {*IpAddress::parse("192.168.0.1"), 100}},
+        KrpcNode{create_test_node_id(0x02), {*IpAddress::parse("2001:db8::2"), 200}},
     };
     auto msg = KrpcProtocol::create_find_node_response("bb", create_test_node_id(0xFF), nodes);
     auto decoded = KrpcProtocol::decode_message(KrpcProtocol::encode_message(msg));
@@ -556,8 +555,8 @@ TEST_F(DhtTest, FindNodeResponseMixedFamilies) {
 
     bool has_v4 = false, has_v6 = false;
     for (const auto& n : decoded->nodes) {
-        if (n.ip.to_string() == "192.168.0.1" && n.port == 100) has_v4 = true;
-        if (n.ip.to_string() == "2001:db8::2" && n.port == 200) has_v6 = true;
+        if (n.endpoint == make_address("192.168.0.1", 100)) has_v4 = true;
+        if (n.endpoint == make_address("2001:db8::2", 200)) has_v6 = true;
     }
     EXPECT_TRUE(has_v4);
     EXPECT_TRUE(has_v6);

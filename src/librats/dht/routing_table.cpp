@@ -99,7 +99,7 @@ bool RoutingTable::node_seen(const NodeId& id, const Address& endpoint,
 bool RoutingTable::add_node(NodeEntry e) {
     if (e.id == self_) return false;
     // Nowhere to send to (a contact saved or told that never was one).
-    if (e.endpoint.port == 0 || e.endpoint.ip.is_any()) return false;
+    if (!is_dialable(e.endpoint)) return false;
     const int idx = bucket_index(e.id);
     Bucket& b = bucket_at(idx);
 

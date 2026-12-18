@@ -55,7 +55,7 @@ std::optional<NodeEntry> to_entry(const SavedContact& saved) {
     if (id == NodeId{} || !ip || saved.port == 0) {
         return std::nullopt;
     }
-    NodeEntry entry(id, Address(*ip, saved.port));
+    NodeEntry entry(id, Address{.ip = *ip, .port = saved.port});
     entry.record_success(saved.rtt.value_or(NodeEntry::kRttUnknown)); // saved = confirmed
     return entry;
 }

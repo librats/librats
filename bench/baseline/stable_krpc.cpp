@@ -16,6 +16,7 @@ using librats::KrpcMessageType;
 using librats::KrpcNode;
 using librats::KrpcQueryType;
 using librats::NodeId;
+using librats::to_uint8;
 
 namespace {
 
@@ -53,18 +54,14 @@ KrpcQueryType string_to_query_type(const std::string& str) {
 }
 
 size_t append_compact_address(const IpAddress& ip, std::string& out) {
-    const ByteView b = ip.bytes();
-    if (b.empty()) {  // unspecified — emit 0.0.0.0 to keep the record length valid
-        out.append(4, '\x00');
-        return 4;
-    }
+    const ByteView b = to_uint8(ip.bytes());
     out.append(reinterpret_cast<const char*>(b.data()), b.size());
     return b.size();
 }
 
 IpAddress read_compact_ip(const std::string& compact_info, size_t offset, size_t addr_len) {
     const auto* p = reinterpret_cast<const uint8_t*>(compact_info.data()) + offset;
-    return IpAddress::from_bytes(ByteView(p, addr_len)).value_or(IpAddress{});
+    return IpAddress::from_bytes(ByteView(p, addr_len).as_bytes()).value_or(IpAddress{});
 }
 
 std::string compact_peer_info(const Address& peer) {
@@ -80,9 +77,9 @@ std::string compact_node_info(const KrpcNode& node) {
     std::string result;
     result.reserve(38);
     result += node_id_to_string(node.id);
-    append_compact_address(node.ip, result);
-    result += static_cast<char>((node.port >> 8) & 0xFF);
-    result += static_cast<char>(node.port & 0xFF);
+    append_compact_address(node.endpoint.ip, result);
+    result += static_cast<char>((node.endpoint.port >> 8) & 0xFF);
+    result += static_cast<char>(node.endpoint.port & 0xFF);
     return result;
 }
 
@@ -120,7 +117,7 @@ std::vector<KrpcNode> parse_compact_node_info(const std::string& compact_info, b
         const auto port = static_cast<uint16_t>(
             (static_cast<uint8_t>(compact_info[i + 20 + addr_len]) << 8) |
             static_cast<uint8_t>(compact_info[i + 20 + addr_len + 1]));
-        nodes.emplace_back(node_id, ip, port);
+        nodes.push_back({node_id, {ip, port}});
     }
     return nodes;
 }
@@ -171,7 +168,7 @@ BencodeValue encode_response(const KrpcMessage& message) {
         std::string compact_nodes_v4;
         std::string compact_nodes_v6;
         for (const auto& node : message.nodes) {
-            if (node.ip.is_v6()) {
+            if (node.endpoint.ip.is_v6()) {
                 compact_nodes_v6 += compact_node_info(node);
             } else {
                 compact_nodes_v4 += compact_node_info(node);
@@ -195,8 +192,8 @@ BencodeValue encode_response(const KrpcMessage& message) {
         response["token"] = BencodeValue(message.token);
     }
     root["r"] = response;
-    if (!message.external_ip.is_unspecified()) {
-        std::string compact = compact_peer_info(Address(message.external_ip, message.external_port));
+    if (message.external) {
+        std::string compact = compact_peer_info(*message.external);
         if (!compact.empty()) {
             root["ip"] = BencodeValue(compact);
         }
@@ -305,8 +302,7 @@ std::unique_ptr<KrpcMessage> decode_response(const BencodeValue& data) {
     if (data.has_key("ip")) {
         auto endpoints = parse_compact_peer_info(data["ip"].as_string());
         if (!endpoints.empty()) {
-            message->external_ip = endpoints[0].ip;
-            message->external_port = endpoints[0].port;
+            message->external = endpoints[0];
         }
     }
     return message;

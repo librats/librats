@@ -13,6 +13,7 @@
 #include "librats/dht/rpc_manager.h"
 #include "librats/dht/transport.h"
 #include "librats/dht/krpc.h"
+#include "test_address.h"
 
 #include <random>
 #include <string>
@@ -42,10 +43,10 @@ NodeId id_in_bucket(int bucket, uint8_t salt) {
 // A public IPv4 endpoint. 11.0.0.0/8 is globally routable, so these are all constrained
 // by the IP-diversity rules (unlike the 10.x the other routing-table tests use).
 Address pub(uint8_t b, uint8_t c, uint8_t d, uint16_t port = 6881) {
-    return Address("11." + std::to_string(b) + "." + std::to_string(c) + "." + std::to_string(d), port);
+    return make_address("11." + std::to_string(b) + "." + std::to_string(c) + "." + std::to_string(d), port);
 }
 
-Address priv(uint8_t d, uint16_t port = 6881) { return Address("10.0.0." + std::to_string(d), port); }
+Address priv(uint8_t d, uint16_t port = 6881) { return make_address("10.0.0." + std::to_string(d), port); }
 
 } // namespace
 
@@ -138,11 +139,11 @@ TEST(DhtIpDiversity, SameIdRoamingToNewIpKeepsIndexBalanced) {
 
 TEST(DhtIpDiversity, Ipv6SameSlash64LimitedWithinBucket) {
     RoutingTable rt(kZeroSelf);
-    EXPECT_TRUE(rt.node_seen(id_in_bucket(40, 1), Address("2001:db8::1", 6881), 20));
+    EXPECT_TRUE(rt.node_seen(id_in_bucket(40, 1), make_address("2001:db8::1", 6881), 20));
     // Same /64 (first 8 bytes equal), same bucket -> rejected.
-    EXPECT_FALSE(rt.node_seen(id_in_bucket(40, 2), Address("2001:db8::2", 6881), 20));
+    EXPECT_FALSE(rt.node_seen(id_in_bucket(40, 2), make_address("2001:db8::2", 6881), 20));
     // A different /64 is fine.
-    EXPECT_TRUE(rt.node_seen(id_in_bucket(40, 3), Address("2001:dead::1", 6881), 20));
+    EXPECT_TRUE(rt.node_seen(id_in_bucket(40, 3), make_address("2001:dead::1", 6881), 20));
     EXPECT_EQ(rt.size(), 2u);
     EXPECT_TRUE(rt.ip_index_consistent());
 }
@@ -218,9 +219,9 @@ TEST(DhtIpDiversity, LookupIgnoresFloodedSubnet) {
 
     // The seed points us at two nodes in one public /24 plus one in a different /24.
     const Address a1 = pub(8, 8, 1), a2 = pub(8, 8, 2), b1 = pub(9, 9, 9);
-    std::vector<KrpcNode> nodes = {KrpcNode(nid(0x50), a1.ip, a1.port),
-                                   KrpcNode(nid(0x51), a2.ip, a2.port),
-                                   KrpcNode(nid(0x52), b1.ip, b1.port)};
+    std::vector<KrpcNode> nodes = {KrpcNode{nid(0x50), a1},
+                                   KrpcNode{nid(0x51), a2},
+                                   KrpcNode{nid(0x52), b1}};
     KrpcMessage r = KrpcProtocol::create_get_peers_response_with_nodes(
         txn_to(tp, seed), nid(0xF0), nodes, "tok");
     ASSERT_TRUE(rpc.handle_response(r, seed, librats::dht::TimePoint{}));
@@ -247,10 +248,10 @@ TEST(DhtIpDiversity, LookupIgnoresFloodedSubnetIpv6) {
     fp.start(librats::dht::TimePoint{});
 
     // Two nodes in one public /64 (first 8 bytes equal) plus one in a different /64.
-    const Address a1("2001:db8::1", 6881), a2("2001:db8::2", 6881), b1("2001:dead::1", 6881);
-    std::vector<KrpcNode> nodes = {KrpcNode(nid(0x50), a1.ip, a1.port),
-                                   KrpcNode(nid(0x51), a2.ip, a2.port),
-                                   KrpcNode(nid(0x52), b1.ip, b1.port)};
+    const Address a1 = make_address("2001:db8::1", 6881), a2 = make_address("2001:db8::2", 6881), b1 = make_address("2001:dead::1", 6881);
+    std::vector<KrpcNode> nodes = {KrpcNode{nid(0x50), a1},
+                                   KrpcNode{nid(0x51), a2},
+                                   KrpcNode{nid(0x52), b1}};
     KrpcMessage r = KrpcProtocol::create_get_peers_response_with_nodes(
         txn_to(tp, seed), nid(0xF0), nodes, "tok");
     ASSERT_TRUE(rpc.handle_response(r, seed, librats::dht::TimePoint{}));
@@ -279,9 +280,9 @@ TEST(DhtIpDiversity, LookupDoesNotRestrictPrivateSubnets) {
 
     // Three nodes all in 10.0.0.0/24 — the same private /24 — must all be queried.
     const Address a1 = priv(11), a2 = priv(12), a3 = priv(13);
-    std::vector<KrpcNode> nodes = {KrpcNode(nid(0x50), a1.ip, a1.port),
-                                   KrpcNode(nid(0x51), a2.ip, a2.port),
-                                   KrpcNode(nid(0x52), a3.ip, a3.port)};
+    std::vector<KrpcNode> nodes = {KrpcNode{nid(0x50), a1},
+                                   KrpcNode{nid(0x51), a2},
+                                   KrpcNode{nid(0x52), a3}};
     KrpcMessage r = KrpcProtocol::create_get_peers_response_with_nodes(
         txn_to(tp, seed), nid(0xF0), nodes, "tok");
     ASSERT_TRUE(rpc.handle_response(r, seed, librats::dht::TimePoint{}));

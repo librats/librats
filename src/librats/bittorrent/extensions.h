@@ -21,6 +21,7 @@
  */
 
 #include "librats/bittorrent/types.h"
+#include "librats/core/address.h"
 #include "librats/core/bytes.h"
 
 #include <cstdint>
@@ -75,17 +76,13 @@ std::optional<MetadataMessage> decode_metadata(ByteView payload);
 
 // ---- ut_pex (BEP 11) ----
 
-struct PexPeer {
-    std::string   ip;
-    std::uint16_t port = 0;
-};
-
-/// Encode an IPv4 peer-exchange message (`added`/`dropped` compact lists).
-Bytes encode_pex(const std::vector<PexPeer>& added, const std::vector<PexPeer>& dropped);
+/// Encode an IPv4 peer-exchange message (`added`/`dropped` compact lists). IPv6
+/// peers are left out: they belong in `added6`, which is not implemented.
+Bytes encode_pex(const std::vector<Address>& added, const std::vector<Address>& dropped);
 
 struct PexMessage {
-    std::vector<PexPeer> added;
-    std::vector<PexPeer> dropped;
+    std::vector<Address> added;
+    std::vector<Address> dropped;
 };
 
 /// Parse a ut_pex message. nullopt if malformed. (IPv4 `added`/`dropped` only.)

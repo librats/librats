@@ -15,6 +15,7 @@
 
 #include "librats/core/address.h"
 #include "librats/core/socket.h"
+#include "test_address.h"
 
 #include <atomic>
 #include <chrono>
@@ -28,7 +29,7 @@ namespace librats_test {
 class UdpForwarder {
 public:
     explicit UdpForwarder(uint16_t to)
-        : to_("127.0.0.1", to), front_(open()), back_(open()), thread_([this] { run(); }) {}
+        : to_(make_address("127.0.0.1", to)), front_(open()), back_(open()), thread_([this] { run(); }) {}
     ~UdpForwarder() {
         running_ = false;
         thread_.join();
@@ -44,7 +45,7 @@ public:
     /// Where the far end sees whoever dialed through it.
     librats::Address seen_at() const {
         std::lock_guard<std::mutex> lock(mutex_);
-        return librats::Address("127.0.0.1", static_cast<uint16_t>(librats::get_bound_port(back_)));
+        return make_address("127.0.0.1", static_cast<uint16_t>(librats::get_bound_port(back_)));
     }
 
     /// Go on from another port: the far end hears the dialer from somewhere new.

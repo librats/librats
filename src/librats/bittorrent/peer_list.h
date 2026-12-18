@@ -40,7 +40,7 @@ class PeerList {
 public:
     using Clock = std::chrono::steady_clock;
 
-    struct Endpoint {
+    struct Address {
         std::string   ip;
         std::uint16_t port;
         /// Whether to open this attempt with an MSE handshake. Only consulted when
@@ -108,7 +108,7 @@ public:
     /// the failure limit, and past their reconnect backoff at @p now), best first.
     /// The returned peers are marked `connecting` so they aren't handed out again
     /// until the attempt resolves.
-    std::vector<Endpoint> connect_candidates(std::size_t max, Clock::time_point now);
+    std::vector<Address> connect_candidates(std::size_t max, Clock::time_point now);
 
     /// The peer completed its handshake: it is a live connection, and whatever
     /// failures it accumulated getting here no longer count against it.

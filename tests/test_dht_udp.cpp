@@ -3,6 +3,7 @@
 #include "librats/dht/udp_transport.h"
 #include "librats/dht/dht_runner.h"
 #include "librats/core/socket.h"
+#include "test_address.h"
 
 #include <atomic>
 #include <chrono>
@@ -58,7 +59,7 @@ TEST(DhtUdp, TwoNodesAnnounceAndFind) {
     ra.start();
     rb.start();
 
-    const Address a_addr("127.0.0.1", ta.port());
+    const Address a_addr = make_address("127.0.0.1", ta.port());
     const auto now = [] { return std::chrono::steady_clock::now(); };
 
     // B bootstraps off A; after the round trip each should know the other.

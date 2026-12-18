@@ -3,6 +3,7 @@
 #include "librats/transport/udp_transport.h"
 #include "librats/core/log.h"
 
+#include <degitx/core/endian.hpp>
 #include <degitx/crypto/blake2.hpp>
 #include <degitx/sys/random.hpp>
 
@@ -250,15 +251,13 @@ void UdpMux::token_for(const Address& from, Cid dcid, const Secret& secret, uint
     // A keyed hash of everything the token is tied to. BLAKE2 is a MAC in this
     // prefix form. The port binds it to the one socket that asked, the id to the
     // one connection; nothing binds a time — the secret's rotation expires it.
-    const ByteView ip = from.ip.bytes();
     uint8_t tail[2 + kCidSize];
-    tail[0] = static_cast<uint8_t>(from.port >> 8);
-    tail[1] = static_cast<uint8_t>(from.port);
+    degitx::store_be(tail, from.port);
     put_cid(tail + 2, dcid);
 
     degitx::crypto::Blake2s hash;
     hash.update(std::as_bytes(std::span{secret}));
-    hash.update(std::as_bytes(std::span{ip.data(), ip.size()}));
+    hash.update(from.ip.bytes());
     hash.update(std::as_bytes(std::span{tail}));
     const degitx::crypto::Blake2s::Digest digest = hash.finish();
     std::memcpy(out, digest.data(), kTokenSize);

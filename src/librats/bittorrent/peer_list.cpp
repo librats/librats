@@ -13,7 +13,7 @@ bool PeerList::add(const std::string& ip, std::uint16_t port, PeerSource source)
     return inserted;
 }
 
-std::vector<PeerList::Endpoint> PeerList::connect_candidates(std::size_t max, Clock::time_point now) {
+std::vector<PeerList::Address> PeerList::connect_candidates(std::size_t max, Clock::time_point now) {
     std::vector<Peer*> eligible_peers;
     for (auto& [k, p] : peers_)
         if (ready(p, now)) eligible_peers.push_back(&p);
@@ -25,7 +25,7 @@ std::vector<PeerList::Endpoint> PeerList::connect_candidates(std::size_t max, Cl
         return a->sources > b->sources;
     });
 
-    std::vector<Endpoint> out;
+    std::vector<Address> out;
     const std::size_t take = (std::min)(max, eligible_peers.size());
     out.reserve(take);
     // Only `connecting` is set here — the backoff clock is started when the attempt
@@ -43,7 +43,7 @@ std::vector<PeerList::Endpoint> PeerList::connect_candidates(std::size_t max, Cl
         // form this is a latch, not an alternation: one failed uTP dial settles the
         // question, and re-asking it every other attempt would spend a wasted round
         // trip on a peer we already know the answer for.
-        out.push_back(Endpoint{p.ip, p.port, p.prefer_encrypted,
+        out.push_back(Address{p.ip, p.port, p.prefer_encrypted,
                                p.supports_utp || p.confirmed_supports_utp});
         // Flip now, not on failure: this attempt has claimed the current mode, so
         // whatever happens to it the *next* one should try the other. A success

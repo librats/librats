@@ -10,6 +10,7 @@
 #include "librats/subsystems/relay_service.h"
 #include "librats/subsystems/rendezvous.h"
 #include "librats/wire/frame.h"
+#include "test_address.h"
 
 #include <algorithm>
 #include <atomic>
@@ -56,7 +57,7 @@ Rendezvous::Config serving() {
 Rendezvous::Config meeting(const std::string& key, uint16_t server_port) {
     Rendezvous::Config c;
     c.keys = {key};
-    if (server_port != 0) c.servers = {HostEndpoint("127.0.0.1", server_port)};
+    if (server_port != 0) c.servers = {HostAddress{"127.0.0.1", server_port}};
     c.redial = 200ms;
     return c;
 }
@@ -220,8 +221,8 @@ std::pair<PeerId, Address> first_named(const Bytes& message) {
     const uint8_t* id = message.data() + 3;
     const uint8_t* ip = id + PeerId::kSize + 2;
     const auto peer = PeerId::from_bytes(ByteView(id, PeerId::kSize));
-    const auto address = IpAddress::from_bytes(ByteView(ip, 4));
-    return {*peer, Address{*address, static_cast<uint16_t>((ip[4] << 8) | ip[5])}};
+    const auto address = IpAddress::v4(ip[0], ip[1], ip[2], ip[3]);
+    return {*peer, Address{address, static_cast<uint16_t>((ip[4] << 8) | ip[5])}};
 }
 
 socket_t loopback_socket() {
@@ -789,8 +790,8 @@ TEST(Rendezvous, AServerTellsAPeerOfTheServersOnceAndNeverOfItself) {
 // their order; the keys spread over the servers; a host is one server however
 // many ports it has.
 TEST(Rendezvous, ChoosesTheSameServersOfThoseKnownWhateverTheirOrder) {
-    const std::vector<Address> servers{Address("192.0.2.1", 7700), Address("192.0.2.2", 7700),
-                                       Address("192.0.2.3", 7700), Address("2001:db8::4", 7700)};
+    const std::vector<Address> servers{make_address("192.0.2.1", 7700), make_address("192.0.2.2", 7700),
+                                       make_address("192.0.2.3", 7700), make_address("2001:db8::4", 7700)};
     std::vector<Address> reversed(servers.rbegin(), servers.rend());
     std::map<std::string, int> first;
     for (int i = 0; i < 200; ++i) {
@@ -807,7 +808,7 @@ TEST(Rendezvous, ChoosesTheSameServersOfThoseKnownWhateverTheirOrder) {
         EXPECT_TRUE(times > 20 && times < 80) << server << " first " << times << " of 200";
 
     const Rendezvous::Key key = Rendezvous::key_of("room");
-    const std::vector<Address> one_host{Address("192.0.2.9", 7700), Address("192.0.2.9", 7701)};
+    const std::vector<Address> one_host{make_address("192.0.2.9", 7700), make_address("192.0.2.9", 7701)};
     EXPECT_EQ(Rendezvous::choose(key, one_host, 2), std::vector<Address>{one_host.front()});
     EXPECT_TRUE(Rendezvous::choose(key, {}, 2).empty());
 }
@@ -815,8 +816,8 @@ TEST(Rendezvous, ChoosesTheSameServersOfThoseKnownWhateverTheirOrder) {
 // Two whose lists differ in fewer servers each than they choose share the
 // first of those both know: every key, they meet.
 TEST(Rendezvous, TwoWhoseListsDifferInPartChooseOneServerAlike) {
-    const Address only_a("192.0.2.1", 7700), only_b("192.0.2.4", 7700);
-    const std::vector<Address> both{Address("192.0.2.2", 7700), Address("192.0.2.3", 7700)};
+    const Address only_a = make_address("192.0.2.1", 7700), only_b = make_address("192.0.2.4", 7700);
+    const std::vector<Address> both{make_address("192.0.2.2", 7700), make_address("192.0.2.3", 7700)};
     std::vector<Address> a{only_a}, b{only_b};
     a.insert(a.end(), both.begin(), both.end());
     b.insert(b.end(), both.begin(), both.end());
@@ -836,14 +837,14 @@ TEST(Rendezvous, TwoWhoseListsDifferInPartChooseOneServerAlike) {
 TEST(Rendezvous, NodesMeetAtTheServersTheyChoseOfThoseTheyKnow) {
     std::vector<std::unique_ptr<Node>> servers;
     std::vector<Rendezvous*> serving_at;
-    std::vector<HostEndpoint> at;
+    std::vector<HostAddress> at;
     for (int i = 0; i < 3; ++i) {
         servers.push_back(std::make_unique<Node>(node_config()));
         serving_at.push_back(servers.back()->add_subsystem(std::make_unique<Rendezvous>(serving())));
         ASSERT_OK(servers.back()->start());
         at.emplace_back("127.0.0.1", servers.back()->listen_port());
     }
-    const auto knowing = [&](std::vector<HostEndpoint> candidates) {
+    const auto knowing = [&](std::vector<HostAddress> candidates) {
         Rendezvous::Config config = meeting("room", 0);
         config.candidates = std::move(candidates);
         config.choose = 2;
@@ -854,7 +855,7 @@ TEST(Rendezvous, NodesMeetAtTheServersTheyChoseOfThoseTheyKnow) {
     b.add_subsystem(std::make_unique<Rendezvous>(knowing({at[1], at[2]})));
     ASSERT_TRUE(a.start() && b.start());
     EXPECT_TRUE(wait_for([&] { return connected(a, b); }));
-    EXPECT_EQ(at_a->chosen(), std::vector<Address>{Address("127.0.0.1", at[1].port)});
+    EXPECT_EQ(at_a->chosen(), std::vector<Address>{make_address("127.0.0.1", at[1].port)});
     EXPECT_EQ(at_a->servers(), std::vector<PeerId>{servers[1]->local_id()});
     EXPECT_EQ(serving_at[1]->registrations(), 2u);
     EXPECT_EQ(servers[0]->peer_count() + servers[2]->peer_count(), 0u) << "dialed one not chosen";

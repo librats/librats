@@ -63,7 +63,7 @@ std::optional<PeerRecord> to_record(const StoredPeer& stored) {
         return std::nullopt; // need a valid numeric ip + port
     }
     PeerRecord r;
-    r.address = Address{*ip, stored.port};
+    r.address = Address{.ip = *ip, .port = stored.port};
     if (stored.id) {
         if (auto id = PeerId::from_hex(*stored.id)) {
             r.id = *id;

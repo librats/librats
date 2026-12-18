@@ -9,6 +9,7 @@
 #include "librats/nat/stun.h"
 #include "librats/core/socket.h"
 #include "librats/util/fs.h"
+#include "test_address.h"
 
 #include <atomic>
 #include <chrono>
@@ -73,7 +74,7 @@ private:
             StunMessage resp;
             resp.type = StunMessageType::BindingSuccessResponse;
             resp.transaction_id = req->transaction_id;
-            resp.add_xor_mapped_address(StunMappedAddress(StunAddressFamily::IPv4, public_ip_, public_port_));
+            resp.add_xor_mapped_address(make_address(public_ip_, public_port_));
             resp.add_software("FixedStunServer/1.0");
             auto out = resp.serialize();
             send_udp_data(socket_, out, sender.ip.to_string(), sender.port);
@@ -140,7 +141,7 @@ NodeConfig listening_config() {
     NodeConfig c; c.bind_address = "127.0.0.1"; c.security = NodeConfig::Security::Noise; c.protocol = librats_test::test_protocol(); return c;
 }
 
-DhtDiscovery::Config disc_config(const std::vector<HostEndpoint>& bootstrap) {
+DhtDiscovery::Config disc_config(const std::vector<HostAddress>& bootstrap) {
     DhtDiscovery::Config c;
     c.discovery_key = "librats-test-net";
     c.bind_address = "127.0.0.1";
@@ -185,8 +186,8 @@ TEST(DhtDiscoveryTest, RedialsWhatItFindsForAWhile) {
     using Dial = DhtDiscovery::Redials::Dial;
     using Clock = DhtDiscovery::Redials::Clock;
     DhtDiscovery::Redials redials(5s, 20s, 25s);
-    const Address a("203.0.113.1", 4000);
-    const Address b("203.0.113.2", 4000);
+    const Address a = make_address("203.0.113.1", 4000);
+    const Address b = make_address("203.0.113.2", 4000);
     const Clock::time_point t0{};
 
     EXPECT_EQ(redials.found(a, t0), Dial::First);
@@ -212,7 +213,7 @@ TEST(DhtDiscoveryTest, RedialsPunchOnTheirOwnTimeInTheFirstStretch) {
     using Clock = DhtDiscovery::Redials::Clock;
     using Addresses = std::vector<Address>;
     DhtDiscovery::Redials redials(5s, 20s, 25s);
-    const Address a("203.0.113.1", 4000);
+    const Address a = make_address("203.0.113.1", 4000);
     const Clock::time_point t0{};
 
     EXPECT_FALSE(redials.next_due().has_value());  // none found
@@ -230,7 +231,7 @@ TEST(DhtDiscoveryTest, RedialsPunchOnTheirOwnTimeInTheFirstStretch) {
     EXPECT_TRUE(redials.due(t0 + 22s).empty());
 
     // Found connected: nothing left to punch.
-    const Address b("203.0.113.2", 4000);
+    const Address b = make_address("203.0.113.2", 4000);
     EXPECT_EQ(redials.found(b, t0 + 30s), Dial::First);
     EXPECT_EQ(redials.next_due(), t0 + 35s);
     redials.connected(b);
@@ -247,7 +248,7 @@ TEST(DhtDiscoveryTest, RedialsAPeerFoundForAsLongAsItIsFound) {
     using Dial = DhtDiscovery::Redials::Dial;
     using Clock = DhtDiscovery::Redials::Clock;
     DhtDiscovery::Redials redials(5s, 20s, 25s);
-    const Address a("203.0.113.1", 4000);
+    const Address a = make_address("203.0.113.1", 4000);
     const Clock::time_point t0{};
 
     EXPECT_EQ(redials.found(a, t0), Dial::First);
@@ -267,7 +268,7 @@ TEST(DhtDiscoveryTest, RedialsAPeerFoundConnectedOnceItsLinkIsGone) {
     using Dial = DhtDiscovery::Redials::Dial;
     using Clock = DhtDiscovery::Redials::Clock;
     DhtDiscovery::Redials redials(5s, 20s, 25s);
-    const Address a("203.0.113.1", 4000);
+    const Address a = make_address("203.0.113.1", 4000);
     const Clock::time_point t0{};
 
     EXPECT_EQ(redials.found(a, t0), Dial::First);
@@ -299,7 +300,7 @@ TEST(DhtDiscoveryTest, SeedsNodeIdFromStun) {
     Node node(listening_config());
     auto cfg = disc_config({});  // offline, no bootstrap
     cfg.discover_external_ip = true;
-    cfg.stun_servers = { HostEndpoint("127.0.0.1", stun.port()) };
+    cfg.stun_servers = { HostAddress{"127.0.0.1", stun.port()} };
     cfg.stun_timeout = 2000ms;
     auto disc = std::make_unique<DhtDiscovery>(cfg);
     DhtDiscovery* d = disc.get();
@@ -319,7 +320,7 @@ TEST(DhtDiscoveryTest, StartsCleanlyWhenStunUnreachable) {
     Node node(listening_config());
     auto cfg = disc_config({});
     cfg.discover_external_ip = true;
-    cfg.stun_servers = { HostEndpoint("127.0.0.1", 1) };  // nothing is listening there
+    cfg.stun_servers = { HostAddress{"127.0.0.1", 1} };  // nothing is listening there
     cfg.stun_timeout = 300ms;
     auto disc = std::make_unique<DhtDiscovery>(cfg);
     DhtDiscovery* d = disc.get();
@@ -345,7 +346,7 @@ TEST(DhtDiscoveryTest, TwoNodesDiscoverViaDht) {
 
     // b bootstraps from a's DHT node.
     Node b(listening_config());
-    std::vector<HostEndpoint> bootstrap{ HostEndpoint("127.0.0.1", da->dht_port()) };
+    std::vector<HostAddress> bootstrap{ HostAddress{"127.0.0.1", da->dht_port()} };
     b.add_subsystem(std::make_unique<DhtDiscovery>(disc_config(bootstrap)));
     ASSERT_OK(b.start());
 
@@ -391,7 +392,7 @@ TEST(DhtDiscoveryTest, AKeySetAsItRunsIsSearchedAtOnce) {
     seed.add_subsystem(std::move(disc_seed));
     ASSERT_OK(seed.start());
     ASSERT_TRUE(wait_for([&] { return ds->dht_port() != 0; }, 5s));
-    const std::vector<HostEndpoint> bootstrap{HostEndpoint("127.0.0.1", ds->dht_port())};
+    const std::vector<HostAddress> bootstrap{HostAddress{"127.0.0.1", ds->dht_port()}};
 
     Node a(listening_config());
     auto cfg_a = disc_config(bootstrap);
@@ -438,7 +439,7 @@ TEST(DhtDiscoveryTest, AKeyAnnouncedAloneDialsNobody) {
     seed.add_subsystem(std::move(disc_seed));
     ASSERT_OK(seed.start());
     ASSERT_TRUE(wait_for([&] { return ds->dht_port() != 0; }, 5s));
-    const std::vector<HostEndpoint> bootstrap{HostEndpoint("127.0.0.1", ds->dht_port())};
+    const std::vector<HostAddress> bootstrap{HostAddress{"127.0.0.1", ds->dht_port()}};
 
     // b announces the port the router forwards to it, where nothing answers.
     Node b(listening_config());
@@ -474,7 +475,7 @@ TEST(DhtDiscoveryTest, AKeyAnnouncedAloneDialsNobody) {
 TEST(DhtDiscoveryTest, AnAnnounceWaitsForTheDhtToKnowANode) {
     // a knows no node (nothing answers where it bootstraps) until b asks it.
     Node a(listening_config());
-    auto cfg_a = disc_config({HostEndpoint("127.0.0.1", 9)});
+    auto cfg_a = disc_config({HostAddress{"127.0.0.1", 9}});
     cfg_a.search_interval = 60s;
     cfg_a.announce_interval = 60s;
     auto disc_a = std::make_unique<DhtDiscovery>(cfg_a);
@@ -487,7 +488,7 @@ TEST(DhtDiscoveryTest, AnAnnounceWaitsForTheDhtToKnowANode) {
 
     // b keeps what a announces once a knows it; c asks b.
     Node b(listening_config());
-    auto disc_b = std::make_unique<DhtDiscovery>(disc_config({HostEndpoint("127.0.0.1", da->dht_port())}));
+    auto disc_b = std::make_unique<DhtDiscovery>(disc_config({HostAddress{"127.0.0.1", da->dht_port()}}));
     DhtDiscovery* db = disc_b.get();
     db->set_keys(std::vector<std::string>{});
     b.add_subsystem(std::move(disc_b));
@@ -496,7 +497,7 @@ TEST(DhtDiscoveryTest, AnAnnounceWaitsForTheDhtToKnowANode) {
     std::this_thread::sleep_for(2s);
 
     Node c(listening_config());
-    auto disc_c = std::make_unique<DhtDiscovery>(disc_config({HostEndpoint("127.0.0.1", db->dht_port())}));
+    auto disc_c = std::make_unique<DhtDiscovery>(disc_config({HostAddress{"127.0.0.1", db->dht_port()}}));
     disc_c->set_keys(std::vector<DhtDiscovery::Key>{{"meet-here", DhtDiscovery::Use::Search}});
     c.add_subsystem(std::move(disc_c));
     ASSERT_OK(c.start());
@@ -532,7 +533,7 @@ TEST(DhtDiscoveryTest, AnnouncesThePortTheRouterForwards) {
     // announced.
     b.add_subsystem(std::make_unique<FakePortMapping>(mapped.port()));
     b.add_subsystem(std::make_unique<DhtDiscovery>(
-        disc_config({HostEndpoint("127.0.0.1", da->dht_port())})));
+        disc_config({HostAddress{"127.0.0.1", da->dht_port()}})));
     ASSERT_OK(b.start());
 
     EXPECT_TRUE(wait_for([&] { return mapped.initials() > 0; }, 30s));
@@ -561,9 +562,9 @@ TEST(DhtDiscoveryTest, AnnouncesThePortStunSeesTheSharedSocketAt) {
     ASSERT_TRUE(wait_for([&] { return da->dht_port() != 0; }, 5s));
 
     Node b(listening_config());
-    auto cfg = disc_config({HostEndpoint("127.0.0.1", da->dht_port())});
+    auto cfg = disc_config({HostAddress{"127.0.0.1", da->dht_port()}});
     cfg.discover_external_ip = true;
-    cfg.stun_servers = {HostEndpoint("127.0.0.1", stun.port())};
+    cfg.stun_servers = {HostAddress{"127.0.0.1", stun.port()}};
     b.add_subsystem(std::make_unique<DhtDiscovery>(cfg));
     ASSERT_OK(b.start());
 
@@ -586,7 +587,7 @@ TEST(DhtDiscoveryTest, ItsOwnAddressesAreToldFromOthers) {
     a.add_subsystem(std::make_unique<FakePortMapping>(uint16_t{40001}));  // the router's 1.2.3.4:40001
     auto cfg = disc_config({});
     cfg.discover_external_ip = true;
-    cfg.stun_servers = {HostEndpoint("127.0.0.1", stun.port())};
+    cfg.stun_servers = {HostAddress{"127.0.0.1", stun.port()}};
     auto disc = std::make_unique<DhtDiscovery>(cfg);
     DhtDiscovery* d = disc.get();
     a.add_subsystem(std::move(disc));
@@ -628,7 +629,7 @@ TEST(DhtDiscoveryTest, PunchesAPeerFoundAndNotReached) {
     Node b(listening_config());
     b.add_subsystem(std::make_unique<FakePortMapping>(mapped.port()));
     b.add_subsystem(std::make_unique<DhtDiscovery>(
-        disc_config({HostEndpoint("127.0.0.1", da->dht_port())})));
+        disc_config({HostAddress{"127.0.0.1", da->dht_port()}})));
     ASSERT_OK(b.start());
 
     // The first dial's three Initials, then a punch's eight.
@@ -652,7 +653,7 @@ TEST(DhtDiscoveryTest, PunchesAPeerFoundOnceOnItsOwnTime) {
     seed.add_subsystem(std::move(disc_seed));
     ASSERT_OK(seed.start());
     ASSERT_TRUE(wait_for([&] { return ds->dht_port() != 0; }, 5s));
-    const std::vector<HostEndpoint> bootstrap{HostEndpoint("127.0.0.1", ds->dht_port())};
+    const std::vector<HostAddress> bootstrap{HostAddress{"127.0.0.1", ds->dht_port()}};
 
     // b announces the port the router forwards to it, where nothing answers.
     Node b(listening_config());
@@ -758,7 +759,7 @@ TEST(DhtDiscoveryTest, TwoNodesDiscoverViaIPv6Dht) {
         c.protocol = librats_test::test_protocol();
         return c;
     };
-    auto v6_disc_config = [](const std::vector<HostEndpoint>& bootstrap) {
+    auto v6_disc_config = [](const std::vector<HostAddress>& bootstrap) {
         auto c = disc_config(bootstrap);
         c.bind_address = "";    // wildcard
         c.enable_ipv4 = false;  // IPv6-only DHT
@@ -773,7 +774,7 @@ TEST(DhtDiscoveryTest, TwoNodesDiscoverViaIPv6Dht) {
     ASSERT_TRUE(wait_for([&] { return da->dht_port_v6() != 0; }, 5s));
 
     Node b(v6_node_config());
-    std::vector<HostEndpoint> bootstrap{ HostEndpoint("::1", da->dht_port_v6()) };
+    std::vector<HostAddress> bootstrap{ HostAddress{"::1", da->dht_port_v6()} };
     b.add_subsystem(std::make_unique<DhtDiscovery>(v6_disc_config(bootstrap)));
     ASSERT_OK(b.start());
 

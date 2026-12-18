@@ -218,8 +218,7 @@ size_t UdpSendBatch::flush(socket_t socket, AddressFamily af) {
         size_t r = run, f = first;
         while (n < kChunk && r < runs_.size()) {
             const Run& cur = runs_[r];
-            socklen_t  addr_len = 0;
-            if (!to_sockaddr(cur.to, af, addrs[n], addr_len)) { ++r; f = 0; continue; }
+            const socklen_t addr_len = to_sockaddr(cur.to, af, addrs[n]);
 
             std::memset(&msgs[n], 0, sizeof(msgs[n]));
             msghdr& m      = msgs[n].msg_hdr;
@@ -343,8 +342,7 @@ size_t UdpSendBatch::flush(socket_t socket, AddressFamily af) {
 #ifdef _WIN32
         if (max_segments_ > 1 && run.count > 1) {
             sockaddr_storage addr;
-            socklen_t        addr_len = 0;
-            if (!to_sockaddr(run.to, af, addr, addr_len)) continue;
+            const socklen_t  addr_len = to_sockaddr(run.to, af, addr);
             const int error = send_segmented(socket, addr, addr_len,
                                              buffer_.get() + run.offset, run.bytes, run.segment);
             if (error == 0) { sent += run.count; continue; }
@@ -420,7 +418,7 @@ std::ptrdiff_t UdpRecvBatch::receive(socket_t socket, size_t count) {
             const msghdr& m = msgs[i].msg_hdr;
             b.len     = msgs[i].msg_len;
             b.segment = b.len;
-            b.from    = address_from_sockaddr(addrs[i]);
+            b.from    = address_from_sockaddr(addrs[i]).value_or(Address{});
             if (coalesced_) {
                 for (cmsghdr* c = CMSG_FIRSTHDR(&m); c != nullptr;
                      c = CMSG_NXTHDR(const_cast<msghdr*>(&m), c)) {
@@ -475,7 +473,7 @@ std::ptrdiff_t UdpRecvBatch::receive(socket_t socket, size_t count) {
             if (wsa_recvmsg(socket)(socket, &msg, &bytes, nullptr, nullptr) == 0) {
                 b.len     = bytes;
                 b.segment = bytes;
-                b.from    = address_from_sockaddr(addr);
+                b.from    = address_from_sockaddr(addr).value_or(Address{});
                 for (WSACMSGHDR* c = WSA_CMSG_FIRSTHDR(&msg); c != nullptr;
                      c = WSA_CMSG_NXTHDR(&msg, c)) {
                     if (c->cmsg_level != IPPROTO_UDP || c->cmsg_type != UDP_COALESCED_INFO)

@@ -1,12 +1,11 @@
 #include "librats/bittorrent/extensions.h"
-#include "librats/bittorrent/byte_io.h"
+#include "librats/wire/address_codec.h"
 
 #include <degitx/bencode/bencode.hpp>
 #include <degitx/core/arena.hpp>
 
 #include <array>
 #include <cstddef>
-#include <cstdio>
 #include <limits>
 #include <span>
 #include <string_view>
@@ -19,44 +18,13 @@ using Writer = degitx::bencode::Writer<Bytes>;
 
 std::span<const std::uint8_t> as_span(ByteView v) { return {v.data(), v.size()}; }
 
-/// Parse "a.b.c.d" into 4 bytes. Returns false on anything that isn't dotted IPv4.
-bool ipv4_to_bytes(const std::string& ip, std::uint8_t out[4]) {
-    unsigned a, b, c, d;
-    char extra;
-    if (std::sscanf(ip.c_str(), "%u.%u.%u.%u%c", &a, &b, &c, &d, &extra) != 4) return false;
-    if (a > 255 || b > 255 || c > 255 || d > 255) return false;
-    out[0] = std::uint8_t(a); out[1] = std::uint8_t(b);
-    out[2] = std::uint8_t(c); out[3] = std::uint8_t(d);
-    return true;
-}
-
-std::string ipv4_to_string(const std::uint8_t* b) {
-    char buf[16];
-    std::snprintf(buf, sizeof(buf), "%u.%u.%u.%u", b[0], b[1], b[2], b[3]);
-    return buf;
-}
-
 /// Pack peers into the 6-bytes-each compact form (4 IPv4 + 2 port BE).
-std::string compact(const std::vector<PexPeer>& peers) {
+std::string compact(const std::vector<Address>& peers) {
     std::string out;
-    for (const auto& p : peers) {
-        std::uint8_t ip[4];
-        if (!ipv4_to_bytes(p.ip, ip)) continue;
-        out.append(reinterpret_cast<const char*>(ip), 4);
-        std::uint8_t port[2];
-        write_u16_be(port, p.port);
-        out.append(reinterpret_cast<const char*>(port), 2);
+    for (const Address& peer : peers) {
+        if (peer.ip.is_v4()) append_compact_address(out, peer);
     }
     return out;
-}
-
-std::vector<PexPeer> uncompact(std::string_view s) {
-    std::vector<PexPeer> peers;
-    for (std::size_t i = 0; i + 6 <= s.size(); i += 6) {
-        const auto* b = reinterpret_cast<const std::uint8_t*>(s.data() + i);
-        peers.push_back(PexPeer{ipv4_to_string(b), read_u16_be(b + 4)});
-    }
-    return peers;
 }
 
 // A bencoded id, size or port: the value when it is positive and fits in T, nullopt
@@ -162,7 +130,7 @@ std::optional<MetadataMessage> decode_metadata(ByteView payload) {
     return msg;
 }
 
-Bytes encode_pex(const std::vector<PexPeer>& added, const std::vector<PexPeer>& dropped) {
+Bytes encode_pex(const std::vector<Address>& added, const std::vector<Address>& dropped) {
     Bytes out;
     Writer w(out);
     w.begin_dict();
@@ -178,8 +146,8 @@ std::optional<PexMessage> decode_pex(ByteView payload) {
     degitx::bencode::Document doc(&arena);
     if (!degitx::bencode::decode(as_span(payload), doc) || !doc.root().is_dict()) return std::nullopt;
     PexMessage msg;
-    if (const auto added = doc.root().find("added").get_string()) msg.added = uncompact(*added);
-    if (const auto dropped = doc.root().find("dropped").get_string()) msg.dropped = uncompact(*dropped);
+    if (const auto added = doc.root().find("added").get_string()) msg.added = read_compact_v4_addresses(*added);
+    if (const auto dropped = doc.root().find("dropped").get_string()) msg.dropped = read_compact_v4_addresses(*dropped);
     return msg;
 }
 

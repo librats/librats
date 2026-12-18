@@ -7,6 +7,7 @@
 #include <gmock/gmock.h>
 #include "librats/nat/stun.h"
 #include "librats/core/socket.h"
+#include "test_address.h"
 #include <thread>
 #include <chrono>
 #include <atomic>
@@ -129,7 +130,7 @@ TEST_F(StunTest, IsStunMessage) {
 TEST_F(StunTest, XorMappedAddressIPv4) {
     StunMessage msg(StunMessageType::BindingSuccessResponse);
     
-    StunMappedAddress addr(StunAddressFamily::IPv4, "192.168.1.100", 12345);
+    const Address addr = make_address("192.168.1.100", 12345);
     msg.add_xor_mapped_address(addr);
     
     // Serialize and deserialize
@@ -140,15 +141,13 @@ TEST_F(StunTest, XorMappedAddressIPv4) {
     auto result = parsed->get_xor_mapped_address();
     
     ASSERT_TRUE(result.has_value());
-    EXPECT_EQ(result->family, StunAddressFamily::IPv4);
-    EXPECT_EQ(result->address, "192.168.1.100");
-    EXPECT_EQ(result->port, 12345);
+    EXPECT_EQ(*result, addr);
 }
 
 TEST_F(StunTest, XorMappedAddressIPv6) {
     StunMessage msg(StunMessageType::BindingSuccessResponse);
     
-    StunMappedAddress addr(StunAddressFamily::IPv6, "2001:db8::1", 8080);
+    const Address addr = make_address("2001:db8::1", 8080);
     msg.add_xor_mapped_address(addr);
     
     auto data = msg.serialize();
@@ -158,10 +157,52 @@ TEST_F(StunTest, XorMappedAddressIPv6) {
     auto result = parsed->get_xor_mapped_address();
     
     ASSERT_TRUE(result.has_value());
-    EXPECT_EQ(result->family, StunAddressFamily::IPv6);
-    EXPECT_EQ(result->port, 8080);
-    // IPv6 address format may vary, so just check it's valid
-    EXPECT_FALSE(result->address.empty());
+    EXPECT_EQ(*result, addr);
+}
+
+// The relayed and peer addresses of TURN have the same form; an IPv6 peer address used to be
+// written without its address bytes.
+TEST_F(StunTest, XorRelayedAndPeerAddressesCarryBothFamilies) {
+    for (const Address& addr : {make_address("203.0.113.9", 49152), make_address("2001:db8::9", 49153)}) {
+        StunMessage msg(StunMessageType::BindingSuccessResponse);
+        msg.add_xor_relayed_address(addr);
+        msg.add_xor_peer_address(addr);
+        const auto parsed = StunMessage::deserialize(msg.serialize());
+        ASSERT_TRUE(parsed.has_value());
+        EXPECT_EQ(parsed->get_xor_relayed_address(), addr);
+        EXPECT_EQ(parsed->get_xor_peer_address(), addr);
+        EXPECT_FALSE(parsed->get_xor_mapped_address());
+    }
+}
+
+// MAPPED-ADDRESS is the plain form old servers send; its IPv6 form used to be lost.
+TEST_F(StunTest, MappedAddressIsReadInBothFamilies) {
+    StunMessage msg(StunMessageType::BindingSuccessResponse);
+    msg.add_attribute(StunAttributeType::MappedAddress, {0, 1, 0x1F, 0x90, 192, 0, 2, 7});
+    EXPECT_EQ(msg.get_mapped_address(), make_address("192.0.2.7", 8080));
+
+    msg.attributes.clear();
+    msg.add_attribute(StunAttributeType::MappedAddress,
+                      {0, 2, 0x1F, 0x90, 0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1});
+    EXPECT_EQ(msg.get_mapped_address(), make_address("2001:db8::1", 8080));
+}
+
+TEST_F(StunTest, MalformedAddressesAreRefused) {
+    const std::vector<std::vector<uint8_t>> malformed = {
+        {},
+        {0, 1},
+        {0, 1, 0x1F, 0x90},                           // no address
+        {0, 1, 0x1F, 0x90, 192, 0, 2},                // a byte short
+        {0, 2, 0x1F, 0x90, 0x20, 0x01, 0x0d, 0xb8},   // IPv6 cut to 4 bytes
+        {0, 3, 0x1F, 0x90, 192, 0, 2, 7},             // no such family
+    };
+    for (const auto& value : malformed) {
+        StunMessage msg(StunMessageType::BindingSuccessResponse);
+        msg.add_attribute(StunAttributeType::MappedAddress, value);
+        msg.add_attribute(StunAttributeType::XorMappedAddress, value);
+        EXPECT_FALSE(msg.get_mapped_address()) << value.size() << " bytes";
+        EXPECT_FALSE(msg.get_xor_mapped_address()) << value.size() << " bytes";
+    }
 }
 
 // stun_xor_address() on its own: RFC 5389 section 15.2. The vectors were computed by hand
@@ -170,27 +211,15 @@ TEST_F(StunTest, XorAddressHelperMatchesTheRfcAndIsItsOwnInverse) {
     std::array<uint8_t, STUN_TRANSACTION_ID_SIZE> tid{};
     for (size_t i = 0; i < tid.size(); ++i) tid[i] = static_cast<uint8_t>(i + 1);
 
-    const StunMappedAddress v4(StunAddressFamily::IPv4, "192.168.1.100", 8080);
-    const StunMappedAddress x4 = stun_xor_address(v4, tid);
-    EXPECT_EQ(x4.address, "225.186.165.38");
-    EXPECT_EQ(x4.port, 16002);
-    EXPECT_EQ(stun_xor_address(x4, tid).address, v4.address);
+    const Address v4 = make_address("192.168.1.100", 8080);
+    const Address x4 = stun_xor_address(v4, tid);
+    EXPECT_EQ(x4, make_address("225.186.165.38", 16002));
+    EXPECT_EQ(stun_xor_address(x4, tid), v4);
 
-    const StunMappedAddress v6(StunAddressFamily::IPv6, "2001:db8::1", 8080);
-    const StunMappedAddress x6 = stun_xor_address(v6, tid);
-    EXPECT_EQ(x6.address, "113:a9fa:102:304:506:708:90a:b0d");
-    EXPECT_EQ(x6.port, 16002);
-    const StunMappedAddress back = stun_xor_address(x6, tid);
-    EXPECT_EQ(back.address, "2001:db8::1");
-    EXPECT_EQ(back.port, 8080);
-}
-
-TEST_F(StunTest, MappedAddressToString) {
-    StunMappedAddress ipv4(StunAddressFamily::IPv4, "1.2.3.4", 5678);
-    EXPECT_EQ(ipv4.to_string(), "1.2.3.4:5678");
-    
-    StunMappedAddress ipv6(StunAddressFamily::IPv6, "::1", 9999);
-    EXPECT_EQ(ipv6.to_string(), "[::1]:9999");
+    const Address v6 = make_address("2001:db8::1", 8080);
+    const Address x6 = stun_xor_address(v6, tid);
+    EXPECT_EQ(x6, make_address("113:a9fa:102:304:506:708:90a:b0d", 16002));
+    EXPECT_EQ(stun_xor_address(x6, tid), v6);
 }
 
 // ============================================================================
@@ -472,8 +501,7 @@ private:
             response.transaction_id = request->transaction_id;
             
             // Add XOR-MAPPED-ADDRESS with sender's address
-            StunMappedAddress mapped_addr(StunAddressFamily::IPv4, sender.ip.to_string(), sender.port);
-            response.add_xor_mapped_address(mapped_addr);
+            response.add_xor_mapped_address(sender);
             response.add_software("MockStunServer/1.0");
             
             auto response_data = response.serialize();
@@ -499,8 +527,7 @@ TEST_F(StunTest, BindingRequestToMockServer) {
     
     EXPECT_TRUE(result.success);
     ASSERT_TRUE(result.mapped_address.has_value());
-    EXPECT_EQ(result.mapped_address->family, StunAddressFamily::IPv4);
-    EXPECT_EQ(result.mapped_address->address, "127.0.0.1");
+    EXPECT_EQ(result.mapped_address->ip, IpAddress::v4(127, 0, 0, 1));
     EXPECT_GT(result.mapped_address->port, 0);
     EXPECT_GE(result.rtt_ms, 0);  // RTT can be 0 on localhost
 }

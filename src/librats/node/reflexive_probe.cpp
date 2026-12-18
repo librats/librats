@@ -42,16 +42,14 @@ void ReflexiveProbe::on_datagram(ByteView datagram, const Address& /*from*/) {
 
     const std::optional<StunMessage> message = StunMessage::deserialize(datagram.to_bytes());
     if (!message || !message->is_success_response()) return;
-    std::optional<StunMappedAddress> mapped = message->get_xor_mapped_address();
+    std::optional<Address> mapped = message->get_xor_mapped_address();
     if (!mapped) mapped = message->get_mapped_address();
-    if (!mapped || !mapped->is_valid()) return;
-    const std::optional<IpAddress> ip = IpAddress::parse(mapped->address);
-    if (!ip) return;
+    if (!mapped || !is_dialable(*mapped)) return;
 
     std::lock_guard<std::mutex> lock(mutex_);
     const auto it = waiting_.find(message->transaction_id);
     if (it == waiting_.end() || it->second) return;
-    it->second = Address{*ip, mapped->port};
+    it->second = mapped;
     answered_.notify_all();
 }
 

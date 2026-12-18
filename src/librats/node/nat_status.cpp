@@ -16,7 +16,7 @@ const char* to_string(NatMapping m) noexcept {
 
 void NatStatus::record_udp_observation(const PeerId& reporter, const Address& external,
                                        bool is_own_address) {
-    if (!external.is_valid()) return;
+    if (!is_dialable(external)) return;
 
     std::lock_guard<std::mutex> lock(mutex_);
 

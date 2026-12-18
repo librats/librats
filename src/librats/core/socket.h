@@ -88,7 +88,7 @@ enum class UdpPortMode {
  * first cannot tell "unreachable" from "not answering yet" — it only finds out
  * once the retransmissions run out.
  *
- * This is the exact inverse of the sockaddr build_udp_dest_addr() produces, and
+ * This is the exact inverse of the sockaddr to_sockaddr() produces, and
  * lives next to the family it switches on so the two cannot drift apart.
  */
 constexpr bool family_can_reach(AddressFamily af, bool dest_is_v6) noexcept {
@@ -178,19 +178,10 @@ socket_t accept_client(socket_t server_socket);
 void suppress_sigpipe(socket_t socket);
 
 /**
- * Get the peer address (IP:port) from a connected socket
- * @param socket The connected socket handle
- * @return Peer address string in format "IP:port", or empty string on error
+ * Who a connected socket is connected to. nullopt on error. Note the port is the
+ * peer's ephemeral SOURCE port, not its listen port.
  */
-std::string get_peer_address(socket_t socket);
-
-/**
- * Get the peer endpoint as a numeric Address, straight from getpeername() with no
- * textual round-trip (IpAddress::from_sockaddr). Returns nullopt on error or an
- * unsupported address family. Note the port is the peer's ephemeral SOURCE port,
- * not its listen port.
- */
-std::optional<Address> get_peer_endpoint(socket_t socket);
+std::optional<Address> get_peer_address(socket_t socket);
 
 /**
  * Send data through a TCP socket
@@ -318,7 +309,7 @@ int send_udp_data(socket_t socket, const std::vector<uint8_t>& data, const std::
                   AddressFamily af = AddressFamily::DualStack);
 
 /**
- * Send UDP data to a numeric Address. Unlike the host-string overload this does no
+ * Send UDP data to an Address. Unlike the host-string overload this does no
  * hostname resolution and no inet_pton — the destination sockaddr is filled straight
  * from the address bytes (an IPv4 address is mapped to ::ffff:x.x.x.x on a
  * DualStack/IPv6 socket). This is the hot path for engines like the DHT that already
@@ -397,7 +388,7 @@ std::ptrdiff_t send_udp_to(socket_t socket, const void* data, size_t len,
  * The counterpart of send_udp_to() for a socket driven by an IOPoller: it never
  * waits, so the caller loops until it reports "nothing left".
  *
- * @param from Filled with the sender's endpoint on success.
+ * @param from Filled with the sender's address on success.
  * @return Bytes received (0 is a legal empty datagram), -1 when nothing is pending
  *         (would-block) and -2 on a socket error.
  */
@@ -406,15 +397,15 @@ constexpr std::ptrdiff_t kUdpRecvError      = -2;
 std::ptrdiff_t recv_udp_from(socket_t socket, void* buffer, size_t len, Address& from);
 
 /**
- * The socket address a datagram socket of family `af` sends to `to` with: an IPv4
- * address is written IPv4-mapped on an IPv6 or dual-stack socket. Numeric only —
- * no resolution. False for an unspecified address, which has nowhere to go.
+ * The socket address a socket of family `af` sends or connects to `to` with: an
+ * IPv4 address is written IPv4-mapped on an IPv6 or dual-stack socket.
+ * @return The length used in `addr`.
  */
-bool to_sockaddr(const Address& to, AddressFamily af, sockaddr_storage& addr, socklen_t& len);
+socklen_t to_sockaddr(const Address& to, AddressFamily af, sockaddr_storage& addr);
 
-/// The inverse of to_sockaddr(): who a received datagram came from, IPv4-mapped
-/// addresses unwrapped. An unknown family yields an unspecified Address.
-Address address_from_sockaddr(const sockaddr_storage& addr);
+/// The inverse of to_sockaddr(): who a datagram or a connection came from, IPv4-mapped
+/// addresses unwrapped. nullopt for a socket address that is not an IP one.
+std::optional<Address> address_from_sockaddr(const sockaddr_storage& addr);
 
 // Batched and offloaded datagram I/O lives in librats/core/udp_io.h.
 

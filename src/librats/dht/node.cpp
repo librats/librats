@@ -22,7 +22,7 @@ namespace {
 std::vector<KrpcNode> to_krpc(const std::vector<NodeEntry>& nodes) {
     std::vector<KrpcNode> out;
     out.reserve(nodes.size());
-    for (const auto& n : nodes) out.emplace_back(n.id, n.endpoint.ip, n.endpoint.port);
+    for (const auto& n : nodes) out.push_back({n.id, n.endpoint});
     return out;
 }
 
@@ -83,7 +83,7 @@ void Node::on_datagram(const std::vector<uint8_t>& data, const Address& from, Ti
     // send every lookup.
     auto& nodes = msg->nodes;
     nodes.erase(std::remove_if(nodes.begin(), nodes.end(), [this](const KrpcNode& n) {
-                    return n.port == 0 || n.ip.is_any() || n.ip.is_v6() != ipv6_;
+                    return !is_dialable(n.endpoint) || n.endpoint.ip.is_v6() != ipv6_;
                 }),
                 nodes.end());
 
@@ -168,7 +168,7 @@ void Node::handle_query(const KrpcMessage& msg, const Address& from, TimePoint n
             }
             learn(msg.sender_id);
             const uint16_t port = msg.implied_port ? from.port : msg.port;
-            const Address peer(from.ip, port);
+            const Address peer{from.ip, port};
             peers_.store(msg.info_hash, peer, now);
 #ifdef RATS_DHT_SPIDER
             if (spider && spider_announce_) spider_announce_(msg.info_hash, peer);
@@ -180,7 +180,7 @@ void Node::handle_query(const KrpcMessage& msg, const Address& from, TimePoint n
 }
 
 void Node::handle_response(const KrpcMessage& msg, const Address& from, TimePoint now) {
-    if (!msg.external_ip.is_unspecified()) maybe_update_external_ip(msg.external_ip, from);
+    if (msg.external) maybe_update_external_ip(msg.external->ip, from);
     // The matching observer (a lookup or a ping) feeds the routing table and drives
     // its lookup; anti-spoofing and timeouts live in the RpcManager.
     rpc_.handle_response(msg, from, now);
@@ -190,9 +190,8 @@ void Node::send_message(const KrpcMessage& msg, const Address& to) {
     KrpcMessage out = msg;
     // BEP 42: tell the requester the address we see them at, so they can derive a
     // compliant node id (and so we learn our own address from their replies).
-    if (out.type == KrpcMessageType::Response && out.external_ip.is_unspecified()) {
-        out.external_ip = to.ip;  // already numeric bytes — no string round-trip
-        out.external_port = to.port;
+    if (out.type == KrpcMessageType::Response && !out.external) {
+        out.external = to;
     }
     const auto data = KrpcProtocol::encode_message(out);
     if (!data.empty()) transport_.send(to, data);
@@ -369,15 +368,13 @@ void Node::set_external_ip(const IpAddress& ip) {
         return;
     }
 
-    NodeId new_id;
-    if (!generate_node_id_from_ip(ip, new_id)) return;
-    self_ = new_id;
-    table_.set_self(new_id);  // re-bucket everything against the new id
+    self_ = generate_node_id_from_ip(ip);
+    table_.set_self(self_);  // re-bucket everything against the new id
     DEGITX_LOG_INFO(kLogDht, "external address is {}, regenerated node id {} (BEP 42)",
                     ip.to_string(), short_hex(self_));
 }
 
-std::vector<HostEndpoint> Node::default_bootstrap_nodes() {
+std::vector<HostAddress> Node::default_bootstrap_nodes() {
     // Hostnames resolve per-family at send time; dht.libtorrent.org also has an AAAA
     // record, giving IPv6 a reliable entry point.
     return {
@@ -435,7 +432,7 @@ bool Node::spider_contacted(const IpAddress& ip) const {
 
 void Node::spider_absorb(const KrpcMessage& msg, const Address& from) {
     add_spider_node(NodeEntry(msg.response_id, from));
-    for (const auto& n : msg.nodes) add_spider_node(NodeEntry(n.id, Address(n.ip, n.port)));
+    for (const auto& n : msg.nodes) add_spider_node(NodeEntry(n.id, n.endpoint));
 }
 
 void Node::clear_spider_state() {

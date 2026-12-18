@@ -770,19 +770,20 @@ void Torrent::handle_pex(PeerConnection& /*pc*/, ByteView payload) {
     auto msg = ext::decode_pex(payload);
     if (!msg) return;
     bool added_any = false;
-    for (const auto& p : msg->added)
-        if (peer_list_.add(p.ip, p.port, PeerSource::Pex)) added_any = true;
+    for (const Address& p : msg->added)
+        if (peer_list_.add(p.ip.to_string(), p.port, PeerSource::Pex)) added_any = true;
     if (added_any) try_connect();
 }
 
-std::optional<ext::PexPeer> Torrent::dialable(PeerConnection& pc) const {
-    if (pc.remote_ip().empty()) return std::nullopt;
+std::optional<Address> Torrent::dialable(PeerConnection& pc) const {
+    const auto ip = IpAddress::parse(pc.remote_ip());
+    if (!ip) return std::nullopt;
     if (pc.outgoing())  // we dialed its listen port directly
-        return ext::PexPeer{pc.remote_ip(), pc.remote_port()};
+        return Address{*ip, pc.remote_port()};
     // Incoming: the source port is ephemeral; use the listen port it advertised.
     auto it = peer_ext_.find(const_cast<PeerConnection*>(&pc));
     if (it == peer_ext_.end() || it->second.listen_port == 0) return std::nullopt;
-    return ext::PexPeer{pc.remote_ip(), it->second.listen_port};
+    return Address{*ip, it->second.listen_port};
 }
 
 void Torrent::send_pex() {
@@ -799,32 +800,25 @@ void Torrent::send_pex() {
 
         // Diff the set of dialable peers we've told this one about against the
         // current set: newly-seen peers go in `added`, departed ones in `dropped`.
-        std::unordered_map<std::string, ext::PexPeer> current;
+        std::unordered_set<Address> current;
         for (PeerConnection* other : peers_) {
             if (other == pc) continue;
-            if (auto ep = dialable(*other))
-                current.emplace(ep->ip + ":" + std::to_string(ep->port), *ep);
+            if (const auto ep = dialable(*other)) current.insert(*ep);
         }
 
         auto& sent = pex_sent_[pc];
-        std::vector<ext::PexPeer> added, dropped;
-        for (const auto& [key, ep] : current)
-            if (!sent.count(key)) added.push_back(ep);
-        for (const std::string& key : sent) {
-            if (current.count(key)) continue;
-            const std::size_t c = key.rfind(':');  // reconstruct the departed peer's endpoint
-            if (c != std::string::npos)
-                dropped.push_back(ext::PexPeer{key.substr(0, c),
-                                               std::uint16_t(std::atoi(key.c_str() + c + 1))});
-        }
+        std::vector<Address> added, dropped;
+        for (const Address& ep : current)
+            if (!sent.count(ep)) added.push_back(ep);
+        for (const Address& ep : sent)
+            if (!current.count(ep)) dropped.push_back(ep);
 
         if (!added.empty() || !dropped.empty()) {
             pc->send_extended(ext_it->second.ut_pex_id, ByteView(ext::encode_pex(added, dropped)));
             pex_last_tick_[pc] = tick_count_;
         }
 
-        sent.clear();
-        for (const auto& [key, ep] : current) sent.insert(key);
+        sent = std::move(current);
     }
 }
 

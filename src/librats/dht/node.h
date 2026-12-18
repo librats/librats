@@ -15,7 +15,6 @@
  */
 
 #include "librats/core/address.h"
-#include "librats/core/host_endpoint.h"
 #include "librats/dht/dos_blocker.h"
 #include "librats/dht/find_peers.h"
 #include "librats/dht/id.h"
@@ -88,12 +87,12 @@ public:
     const NodeId& self() const noexcept { return self_; }
     bool is_ipv6() const noexcept { return ipv6_; }
     void set_external_ip(const IpAddress& ip);            // BEP 42: re-derive our id
-    const IpAddress& external_address() const noexcept { return external_address_; }
+    const std::optional<IpAddress>& external_address() const noexcept { return external_address_; }
     RoutingTable& routing_table() noexcept { return table_; }
     const RoutingTable& routing_table() const noexcept { return table_; }
     std::size_t active_lookups() const noexcept { return lookups_.size(); }
 
-    static std::vector<HostEndpoint> default_bootstrap_nodes();
+    static std::vector<HostAddress> default_bootstrap_nodes();
 
 private:
     // incoming query handlers (server side)
@@ -121,7 +120,7 @@ private:
     // BEP 42: learn our external address from the "ip" nodes echo back, but require a
     // consensus of distinct responders before trusting it (one node can't poison us).
     static constexpr int kExternalIpVoteThreshold = 5;
-    IpAddress               external_address_;
+    std::optional<IpAddress> external_address_;
     std::map<IpAddress, int> ip_votes_;
     std::set<IpAddress>      ip_voters_;
 

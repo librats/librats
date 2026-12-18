@@ -141,15 +141,6 @@ enum class StunAttributeType : uint16_t {
 };
 
 // ============================================================================
-// STUN Address Family
-// ============================================================================
-
-enum class StunAddressFamily : uint8_t {
-    IPv4 = 0x01,
-    IPv6 = 0x02
-};
-
-// ============================================================================
 // STUN Error Codes (RFC 5389 Section 15.6)
 // ============================================================================
 
@@ -173,28 +164,6 @@ enum class StunErrorCode : uint16_t {
 // ============================================================================
 // STUN Data Structures
 // ============================================================================
-
-/**
- * STUN mapped address (result of binding request)
- */
-struct StunMappedAddress {
-    StunAddressFamily family;
-    std::string address;
-    uint16_t port;
-    
-    StunMappedAddress() : family(StunAddressFamily::IPv4), port(0) {}
-    StunMappedAddress(StunAddressFamily f, const std::string& addr, uint16_t p)
-        : family(f), address(addr), port(p) {}
-    
-    bool is_valid() const { return !address.empty() && port > 0; }
-    
-    std::string to_string() const {
-        if (family == StunAddressFamily::IPv6) {
-            return "[" + address + "]:" + std::to_string(port);
-        }
-        return address + ":" + std::to_string(port);
-    }
-};
 
 /**
  * STUN error information
@@ -264,10 +233,10 @@ struct StunMessage {
     void add_attribute(StunAttributeType attr_type, const std::vector<uint8_t>& value);
     
     /// Add XOR-MAPPED-ADDRESS attribute
-    void add_xor_mapped_address(const StunMappedAddress& addr);
+    void add_xor_mapped_address(const Address& addr);
     
     /// Add XOR-RELAYED-ADDRESS attribute (TURN)
-    void add_xor_relayed_address(const StunMappedAddress& addr);
+    void add_xor_relayed_address(const Address& addr);
     
     /// Add ERROR-CODE attribute
     void add_error_code(StunErrorCode code, const std::string& reason = "");
@@ -291,7 +260,7 @@ struct StunMessage {
     void add_requested_transport(uint8_t protocol);
     
     /// Add XOR-PEER-ADDRESS attribute (TURN)
-    void add_xor_peer_address(const StunMappedAddress& addr);
+    void add_xor_peer_address(const Address& addr);
     
     /// Add DATA attribute (TURN)
     void add_data(const std::vector<uint8_t>& data);
@@ -300,16 +269,16 @@ struct StunMessage {
     void add_channel_number(uint16_t channel);
     
     /// Parse XOR-MAPPED-ADDRESS from attributes
-    std::optional<StunMappedAddress> get_xor_mapped_address() const;
+    std::optional<Address> get_xor_mapped_address() const;
     
     /// Parse MAPPED-ADDRESS from attributes (legacy)
-    std::optional<StunMappedAddress> get_mapped_address() const;
+    std::optional<Address> get_mapped_address() const;
     
     /// Parse XOR-RELAYED-ADDRESS from attributes (TURN)
-    std::optional<StunMappedAddress> get_xor_relayed_address() const;
+    std::optional<Address> get_xor_relayed_address() const;
     
     /// Parse XOR-PEER-ADDRESS from attributes (TURN)
-    std::optional<StunMappedAddress> get_xor_peer_address() const;
+    std::optional<Address> get_xor_peer_address() const;
     
     /// Parse ERROR-CODE from attributes
     std::optional<StunError> get_error() const;
@@ -360,7 +329,7 @@ struct StunClientConfig {
  */
 struct StunResult {
     bool success;
-    std::optional<StunMappedAddress> mapped_address;
+    std::optional<Address> mapped_address;
     std::optional<StunError> error;
     int rtt_ms;  // Round-trip time in milliseconds
     
@@ -460,7 +429,7 @@ std::vector<uint8_t> stun_compute_long_term_key(const std::string& username,
  * XOR an address with the magic cookie and transaction ID
  * Used for XOR-MAPPED-ADDRESS encoding/decoding
  */
-StunMappedAddress stun_xor_address(const StunMappedAddress& addr,
+Address stun_xor_address(const Address& addr,
                                    const std::array<uint8_t, STUN_TRANSACTION_ID_SIZE>& transaction_id);
 
 /**

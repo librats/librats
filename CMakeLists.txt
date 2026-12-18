@@ -260,12 +260,6 @@ set(LIBRARY_SOURCES
     src/librats/core/io_poller.cpp
     src/librats/core/bytes.h
     src/librats/core/address.h
-    src/librats/core/address.cpp
-    src/librats/core/ip_address.h
-    src/librats/core/ip_address.cpp
-    src/librats/core/host_endpoint.h
-    src/librats/core/endpoint_parse.h
-    src/librats/core/endpoint_parse.cpp
     src/librats/core/types.h
     src/librats/core/types.cpp
     src/librats/core/mpsc_queue.h
@@ -294,6 +288,8 @@ set(LIBRARY_SOURCES
     ${PROJECT_BINARY_DIR}/src/librats/util/features.h
 
 # wire/ — length-prefixed frame format + type-routed dispatch
+    src/librats/wire/address_codec.h
+    src/librats/wire/address_codec.cpp
     src/librats/wire/frame.h
     src/librats/wire/frame.cpp
     src/librats/wire/message_router.h
@@ -776,7 +772,8 @@ if(RATS_BUILD_TESTS)
     # Create test source list
     set(TEST_SOURCES
         tests/test_socket.cpp
-        tests/test_ip_address.cpp
+        tests/test_address.cpp
+        tests/test_address_codec.cpp
         tests/test_network_utils.cpp
         tests/test_http.cpp
         tests/test_dht.cpp

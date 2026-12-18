@@ -1,7 +1,7 @@
 #pragma once
 
 #include "librats/util/rats_export.h"
-#include "librats/core/ip_address.h"
+#include "librats/core/address.h"
 
 #include <string>
 #include <vector>

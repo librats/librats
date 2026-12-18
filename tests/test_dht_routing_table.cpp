@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include "librats/dht/routing_table.h"
+#include "test_address.h"
 
 #include <algorithm>
 #include <random>
@@ -35,7 +36,7 @@ NodeId id_in_slot(uint8_t slot, uint8_t salt) {
     return id;
 }
 
-Address ep(uint8_t salt) { return Address("10.0.0." + std::to_string(salt), 6881); }
+Address ep(uint8_t salt) { return make_address("10.0.0." + std::to_string(salt), 6881); }
 
 bool contains_id(const std::vector<NodeEntry>& v, const NodeId& id) {
     for (const auto& n : v) if (n.id == id) return true;
@@ -77,9 +78,9 @@ TEST(DhtRoutingTable, HeardAboutIsUnconfirmed) {
 
 TEST(DhtRoutingTable, AContactWithNowhereToSendToIsNeverStored) {
     RoutingTable rt(kZeroSelf);
-    EXPECT_FALSE(rt.node_seen(id_in_bucket(3, 1), Address("0.0.0.0", 6881), 10));
-    EXPECT_FALSE(rt.node_seen(id_in_bucket(3, 2), Address("10.0.0.1", 0), 10));
-    rt.heard_about(id_in_bucket(3, 3), Address("::", 6881));
+    EXPECT_FALSE(rt.node_seen(id_in_bucket(3, 1), make_address("0.0.0.0", 6881), 10));
+    EXPECT_FALSE(rt.node_seen(id_in_bucket(3, 2), make_address("10.0.0.1", 0), 10));
+    rt.heard_about(id_in_bucket(3, 3), make_address("::", 6881));
     EXPECT_EQ(rt.size(), 0u);
     EXPECT_TRUE(rt.find_closest(id_in_bucket(3, 1), 8, /*include_unconfirmed=*/true).empty());
 }

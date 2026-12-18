@@ -16,8 +16,8 @@ namespace librats {
 namespace {
 // A couple of well-known public STUN servers, tried in order. Kept short so a
 // total-outage startup costs at most a few timeouts before we fall back to voting.
-std::vector<HostEndpoint> default_stun_servers() {
-    return { HostEndpoint("stun.l.google.com", 19302), HostEndpoint("stun1.l.google.com", 19302) };
+std::vector<HostAddress> default_stun_servers() {
+    return { HostAddress{"stun.l.google.com", 19302}, HostAddress{"stun1.l.google.com", 19302} };
 }
 
 // What has not been found for this long is forgotten (the DHT keeps an
@@ -129,7 +129,7 @@ void DhtDiscovery::attach(NodeContext& ctx) {
         if ((mapped.protocol == PortMapProtocol::UDP) != udp) return;
         const uint16_t before = announced_port();
         mapped_port_.store(mapped.external_port);
-        if (const std::optional<IpAddress> ip = IpAddress::parse(mapped.external_ip)) {
+        if (const auto ip = IpAddress::parse(mapped.external_ip)) {
             std::lock_guard<std::mutex> lock(own_mutex_);
             own_mapped_ = *ip;
         }
@@ -162,7 +162,7 @@ Result<std::unique_ptr<DhtClient>> DhtDiscovery::make_client(AddressFamily famil
 }
 
 void DhtDiscovery::bootstrap_clients() {
-    const std::vector<HostEndpoint> nodes =
+    const std::vector<HostAddress> nodes =
         config_.bootstrap_nodes.empty() ? DhtClient::get_default_bootstrap_nodes() : config_.bootstrap_nodes;
     if (nodes.empty()) return;
     for (DhtClient* client : {dht_.get(), dht6_.get()}) {
@@ -284,11 +284,9 @@ void DhtDiscovery::wake() {
 }
 
 void DhtDiscovery::refresh_own_ips() {
-    std::vector<IpAddress> ips;
-    for (const char* loopback : {"127.0.0.1", "::1"})
-        if (const std::optional<IpAddress> ip = IpAddress::parse(loopback)) ips.push_back(*ip);
+    std::vector<IpAddress> ips{IpAddress::loopback(IpFamily::v4), IpAddress::loopback(IpFamily::v6)};
     for (const std::string& text : network_utils::get_local_interface_addresses())
-        if (const std::optional<IpAddress> ip = IpAddress::parse(text)) ips.push_back(*ip);
+        if (const auto ip = IpAddress::parse(text)) ips.push_back(*ip);
     std::lock_guard<std::mutex> lock(own_mutex_);
     own_local_ = std::move(ips);
 }
@@ -334,22 +332,20 @@ std::string DhtDiscovery::external_address() const {
 // Runs on the loop thread; stop() joins that thread before resetting dht_, so the
 // dht_ access here can never touch a freed client.
 bool DhtDiscovery::probe_external_ip() {
-    std::vector<HostEndpoint> servers = config_.stun_servers.empty() ? default_stun_servers()
+    std::vector<HostAddress> servers = config_.stun_servers.empty() ? default_stun_servers()
                                                                       : config_.stun_servers;
     const bool shared = reflexive_ && (network_->transports() & PeerTransportUdp) != 0;
     StunClient stun;
     std::optional<Address> first;
-    for (const HostEndpoint& s : servers) {
+    for (const HostAddress& s : servers) {
         if (!running_.load()) return false;  // stopping; don't keep probing
         std::optional<Address> seen;
         if (shared) {
-            const std::optional<IpAddress> ip = IpAddress::parse(network_utils::resolve_hostname(s.host));
+            const auto ip = IpAddress::parse(network_utils::resolve_hostname(s.host));
             if (ip && ip->is_v4()) seen = reflexive_->udp_endpoint(Address{*ip, s.port}, config_.stun_timeout);
         } else {
             const StunResult r = stun.binding_request(s.host, s.port, static_cast<int>(config_.stun_timeout.count()));
-            if (r.success && r.mapped_address)
-                if (const std::optional<IpAddress> ip = IpAddress::parse(r.mapped_address->address))
-                    seen = Address{*ip, 0};
+            if (r.success && r.mapped_address) seen = Address{r.mapped_address->ip, 0};
         }
         if (!seen) continue;
 
@@ -560,7 +556,7 @@ void DhtDiscovery::on_peers(const std::vector<Address>& peers, const InfoHash& i
 
     const auto now = Redials::Clock::now();
     for (const Address& peer : peers) {
-        if (peer.ip.is_any() || peer.port == 0 || is_own(peer)) continue;
+        if (!is_dialable(peer) || is_own(peer)) continue;
         const bool is_connected =
             std::find(connected.begin(), connected.end(), peer) != connected.end();
         Redials::Dial dial = Redials::Dial::None;

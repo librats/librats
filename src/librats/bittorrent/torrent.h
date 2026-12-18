@@ -56,7 +56,7 @@ public:
     /// Dial a peer for @p torrent. The endpoint carries the PeerList's per-peer
     /// preferences (MSE alternation, uTP-or-TCP); the host combines them with the
     /// session's own policy, which may override either.
-    virtual void          connect_peer(Torrent& torrent, const PeerList::Endpoint& peer) = 0;
+    virtual void          connect_peer(Torrent& torrent, const PeerList::Address& peer) = 0;
     virtual const PeerId& peer_id() const = 0;
     virtual std::uint16_t listen_port() const = 0;
     /// Discover peers for @p info_hash via the DHT (if the host has one); each
@@ -189,7 +189,7 @@ private:
     void rotate_optimistic();
     void handle_pex(PeerConnection& pc, ByteView payload);
     void send_pex();
-    std::optional<ext::PexPeer> dialable(PeerConnection& pc) const;
+    std::optional<Address> dialable(PeerConnection& pc) const;
     void           announce_trackers(TrackerEvent event);
     TrackerRequest make_tracker_request(TrackerEvent event) const;
     std::string    default_resume_path() const;
@@ -250,7 +250,7 @@ private:
     PeerConnection*                                         optimistic_ = nullptr;  // current optimistic-unchoke peer
     std::unordered_set<PeerConnection*>                     seed_peers_;   // counted via the picker's O(1) seed counter
     std::unordered_map<PeerConnection*, ext::PeerExtensions>           peer_ext_;
-    std::unordered_map<PeerConnection*, std::unordered_set<std::string>> pex_sent_;
+    std::unordered_map<PeerConnection*, std::unordered_set<Address>> pex_sent_;
     std::unordered_map<PeerConnection*, int>                             pex_last_tick_;  ///< tick of last PEX to peer (BEP11 ≥60 s gap)
     PeerList                                                          peer_list_;
     int                                                               tick_count_ = 0;

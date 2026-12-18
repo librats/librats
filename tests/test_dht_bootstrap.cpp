@@ -3,6 +3,7 @@
 #include "librats/core/socket.h"  // init_socket_library (winsock needs WSAStartup before resolving)
 #include "librats/dht/dht.h"
 #include "librats/util/network_utils.h"
+#include "test_address.h"
 
 using namespace librats;
 
@@ -16,27 +17,27 @@ struct SocketLibrary {
 const SocketLibrary g_socket_library;
 }  // namespace
 
-// resolve_bootstrap_nodes() takes unresolved HostEndpoint seeds and must hand the DHT
+// resolve_bootstrap_nodes() takes unresolved HostAddress seeds and must hand the DHT
 // engine only numeric Addresses of the right family. The engine matches a reply's source
 // address verbatim against the address it queried (anti-spoofing), so a seed left as a
 // hostname would have every reply dropped and the node would never bootstrap.
 
 TEST(DhtBootstrap, KeepsNumericIPv4ForIPv4Family) {
-    const std::vector<HostEndpoint> in{{"1.2.3.4", 6881}};
+    const std::vector<HostAddress> in{{"1.2.3.4", 6881}};
     const auto out = resolve_bootstrap_nodes(in, /*ipv6=*/false);
     ASSERT_EQ(out.size(), 1u);
-    EXPECT_EQ(out[0], Address("1.2.3.4", 6881));  // passed through unchanged
+    EXPECT_EQ(out[0], make_address("1.2.3.4", 6881));  // passed through unchanged
 }
 
 TEST(DhtBootstrap, KeepsNumericIPv6ForIPv6Family) {
-    const std::vector<HostEndpoint> in{{"2001:db8::1", 6881}};
+    const std::vector<HostAddress> in{{"2001:db8::1", 6881}};
     const auto out = resolve_bootstrap_nodes(in, /*ipv6=*/true);
     ASSERT_EQ(out.size(), 1u);
-    EXPECT_EQ(out[0], Address("2001:db8::1", 6881));
+    EXPECT_EQ(out[0], make_address("2001:db8::1", 6881));
 }
 
 TEST(DhtBootstrap, DropsWrongFamilyLiterals) {
-    const std::vector<HostEndpoint> in{{"1.2.3.4", 6881}, {"2001:db8::1", 6881}};
+    const std::vector<HostAddress> in{{"1.2.3.4", 6881}, {"2001:db8::1", 6881}};
 
     const auto v4 = resolve_bootstrap_nodes(in, /*ipv6=*/false);
     ASSERT_EQ(v4.size(), 1u);
@@ -50,7 +51,7 @@ TEST(DhtBootstrap, DropsWrongFamilyLiterals) {
 TEST(DhtBootstrap, ResolvesHostnameToNumericIPv4) {
     // localhost resolves from the hosts file on every supported platform, so this is
     // deterministic and offline. The point: the hostname must NOT pass through verbatim.
-    const std::vector<HostEndpoint> in{{"localhost", 6881}};
+    const std::vector<HostAddress> in{{"localhost", 6881}};
     const auto out = resolve_bootstrap_nodes(in, /*ipv6=*/false);
     if (out.empty()) GTEST_SKIP() << "localhost did not resolve to IPv4 in this environment";
 
@@ -60,12 +61,12 @@ TEST(DhtBootstrap, ResolvesHostnameToNumericIPv4) {
 }
 
 TEST(DhtBootstrap, DropsEmptyHostAndZeroPort) {
-    const std::vector<HostEndpoint> in{{"", 6881}, {"1.2.3.4", 0}};
+    const std::vector<HostAddress> in{{"", 6881}, {"1.2.3.4", 0}};
     EXPECT_TRUE(resolve_bootstrap_nodes(in, /*ipv6=*/false).empty());
 }
 
 TEST(DhtBootstrap, DropsUnresolvableHostname) {
-    const std::vector<HostEndpoint> in{{"nonexistent.invalid.", 6881}};
+    const std::vector<HostAddress> in{{"nonexistent.invalid.", 6881}};
     // .invalid is reserved (RFC 2606) and must never resolve — it is filtered out, not
     // forwarded as an unmatchable hostname seed.
     EXPECT_TRUE(resolve_bootstrap_nodes(in, /*ipv6=*/false).empty());

@@ -5,6 +5,7 @@
 #include "librats/dht/rpc_manager.h"
 #include "librats/dht/transport.h"
 #include "librats/dht/krpc.h"
+#include "test_address.h"
 
 #include <chrono>
 #include <optional>
@@ -59,7 +60,7 @@ TEST(DhtTraversal, FindPeersDiscoversAndCollects) {
     const NodeId info_hash = nid(0x55);
     RoutingTable table(self);
 
-    const Address s0("10.0.0.1", 1), n1("10.0.0.2", 2), n2("10.0.0.3", 3);
+    const Address s0 = make_address("10.0.0.1", 1), n1 = make_address("10.0.0.2", 2), n2 = make_address("10.0.0.3", 3);
     table.node_seen(nid(0xF0), s0, 20);  // one known seed
 
     std::vector<Address> incremental;
@@ -78,8 +79,8 @@ TEST(DhtTraversal, FindPeersDiscoversAndCollects) {
     EXPECT_EQ(q->info_hash, info_hash);
 
     // Seed replies with two closer nodes and a token, no peers yet.
-    std::vector<KrpcNode> nodes = {KrpcNode(nid(0x50), n1.ip, n1.port),
-                                   KrpcNode(nid(0x51), n2.ip, n2.port)};
+    std::vector<KrpcNode> nodes = {KrpcNode{nid(0x50), n1},
+                                   KrpcNode{nid(0x51), n2}};
     KrpcMessage r0 = KrpcProtocol::create_get_peers_response_with_nodes(txn_to(tp, s0), nid(0xF0), nodes, "tokS0");
     ASSERT_TRUE(rpc.handle_response(r0, s0, at(0)));
     EXPECT_FALSE(done);
@@ -89,7 +90,7 @@ TEST(DhtTraversal, FindPeersDiscoversAndCollects) {
     ASSERT_TRUE(has_query_to(tp, n2));
 
     // Each of them returns a peer.
-    const Address p1("5.5.5.1", 100), p2("5.5.5.2", 200);
+    const Address p1 = make_address("5.5.5.1", 100), p2 = make_address("5.5.5.2", 200);
     KrpcMessage r1 = KrpcProtocol::create_get_peers_response(txn_to(tp, n1), nid(0x50), {p1}, "t1");
     KrpcMessage r2 = KrpcProtocol::create_get_peers_response(txn_to(tp, n2), nid(0x51), {p2}, "t2");
     ASSERT_TRUE(rpc.handle_response(r1, n1, at(0)));
@@ -113,7 +114,7 @@ TEST(DhtTraversal, TimeoutDoesNotStall) {
     const NodeId info_hash = nid(0x55);
     RoutingTable table(self);
 
-    const Address s0("10.0.0.1", 1), s1("10.0.0.2", 2);
+    const Address s0 = make_address("10.0.0.1", 1), s1 = make_address("10.0.0.2", 2);
     table.node_seen(nid(0xF0), s0, 20);
     table.node_seen(nid(0xF1), s1, 20);
 
@@ -127,7 +128,7 @@ TEST(DhtTraversal, TimeoutDoesNotStall) {
     ASSERT_TRUE(has_query_to(tp, s1));
 
     // s0 answers with a peer; s1 stays silent.
-    const Address p1("5.5.5.1", 100);
+    const Address p1 = make_address("5.5.5.1", 100);
     KrpcMessage r0 = KrpcProtocol::create_get_peers_response(txn_to(tp, s0), nid(0xF0), {p1}, "tok");
     ASSERT_TRUE(rpc.handle_response(r0, s0, at(0)));
     EXPECT_FALSE(done);             // still waiting on s1
@@ -149,7 +150,7 @@ TEST(DhtTraversal, StaleQueryCompletesAtShortTimeout) {
     const NodeId info_hash = nid(0x55);
     RoutingTable table(self);
 
-    const Address s0("10.0.0.1", 1), s1("10.0.0.2", 2);
+    const Address s0 = make_address("10.0.0.1", 1), s1 = make_address("10.0.0.2", 2);
     table.node_seen(nid(0xF0), s0, 20);
     table.node_seen(nid(0xF1), s1, 20);
 
@@ -163,7 +164,7 @@ TEST(DhtTraversal, StaleQueryCompletesAtShortTimeout) {
     ASSERT_TRUE(has_query_to(tp, s1));
 
     // s0 answers with a peer; s1 stays silent.
-    const Address p1("5.5.5.1", 100);
+    const Address p1 = make_address("5.5.5.1", 100);
     KrpcMessage r0 = KrpcProtocol::create_get_peers_response(txn_to(tp, s0), nid(0xF0), {p1}, "tok");
     ASSERT_TRUE(rpc.handle_response(r0, s0, at(0)));
     EXPECT_FALSE(done);           // s1 is still a fresh in-flight query — must keep waiting
@@ -187,7 +188,7 @@ TEST(DhtTraversal, SeedIsResortedOnceItsIdIsKnown) {
     const NodeId info_hash = nid(0x55);
     RoutingTable table(self);  // empty: the lookup must rely on the seed alone
 
-    const Address router("10.0.0.1", 1);
+    const Address router = make_address("10.0.0.1", 1);
 
     bool done = false;
     Announce ann(table, rpc, self, info_hash, /*port=*/6881, /*implied_port=*/false, {},
@@ -220,7 +221,7 @@ TEST(DhtTraversal, AnnounceSendsToTokenHolders) {
     const NodeId info_hash = nid(0x55);
     RoutingTable table(self);
 
-    const Address s0("10.0.0.1", 1);
+    const Address s0 = make_address("10.0.0.1", 1);
     table.node_seen(nid(0xF0), s0, 20);
 
     bool done = false;

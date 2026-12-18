@@ -3,6 +3,7 @@
 #include "librats/dht/observer.h"
 #include "librats/dht/transport.h"
 #include "librats/dht/krpc.h"
+#include "test_address.h"
 
 #include <chrono>
 #include <utility>
@@ -48,7 +49,7 @@ std::string sent_txn(RecordingTransport& t, std::size_t i) {
 TEST(DhtRpcManager, InvokeSendsAndTracks) {
     RecordingTransport tp;
     RpcManager rpc(tp);
-    const Address to("1.2.3.4", 6881);
+    const Address to = make_address("1.2.3.4", 6881);
 
     auto obs = std::make_shared<TestObserver>(nid(1), to);
     KrpcMessage q = KrpcProtocol::create_ping_query("", nid(0));
@@ -62,7 +63,7 @@ TEST(DhtRpcManager, InvokeSendsAndTracks) {
 TEST(DhtRpcManager, ResponseDispatchesToObserver) {
     RecordingTransport tp;
     RpcManager rpc(tp);
-    const Address to("1.2.3.4", 6881);
+    const Address to = make_address("1.2.3.4", 6881);
 
     auto obs = std::make_shared<TestObserver>(nid(1), to);
     KrpcMessage q = KrpcProtocol::create_ping_query("", nid(0));
@@ -78,8 +79,8 @@ TEST(DhtRpcManager, ResponseDispatchesToObserver) {
 TEST(DhtRpcManager, AntiSpoofRejectsWrongSource) {
     RecordingTransport tp;
     RpcManager rpc(tp);
-    const Address to("1.2.3.4", 6881);
-    const Address impostor("9.9.9.9", 6881);
+    const Address to = make_address("1.2.3.4", 6881);
+    const Address impostor = make_address("9.9.9.9", 6881);
 
     auto obs = std::make_shared<TestObserver>(nid(1), to);
     KrpcMessage q = KrpcProtocol::create_ping_query("", nid(0));
@@ -94,7 +95,7 @@ TEST(DhtRpcManager, AntiSpoofRejectsWrongSource) {
 TEST(DhtRpcManager, UnknownTransactionIgnored) {
     RecordingTransport tp;
     RpcManager rpc(tp);
-    const Address to("1.2.3.4", 6881);
+    const Address to = make_address("1.2.3.4", 6881);
 
     KrpcMessage reply = KrpcProtocol::create_ping_response(std::string("\x12\x34", 2), nid(1));
     EXPECT_FALSE(rpc.handle_response(reply, to, at(0)));
@@ -103,7 +104,7 @@ TEST(DhtRpcManager, UnknownTransactionIgnored) {
 TEST(DhtRpcManager, ErrorReplyCountsAsTimeout) {
     RecordingTransport tp;
     RpcManager rpc(tp);
-    const Address to("1.2.3.4", 6881);
+    const Address to = make_address("1.2.3.4", 6881);
 
     auto obs = std::make_shared<TestObserver>(nid(1), to);
     KrpcMessage q = KrpcProtocol::create_ping_query("", nid(0));
@@ -119,7 +120,7 @@ TEST(DhtRpcManager, ErrorReplyCountsAsTimeout) {
 TEST(DhtRpcManager, ShortThenFullTimeout) {
     RecordingTransport tp;
     RpcManager rpc(tp);
-    const Address to("1.2.3.4", 6881);
+    const Address to = make_address("1.2.3.4", 6881);
 
     auto obs = std::make_shared<TestObserver>(nid(1), to);
     KrpcMessage q = KrpcProtocol::create_ping_query("", nid(0));

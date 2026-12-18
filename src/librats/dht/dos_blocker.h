@@ -13,7 +13,7 @@
  * queries together would cross a threshold meant for one peer.
  */
 
-#include "librats/core/ip_address.h"
+#include "librats/core/address.h"
 #include "librats/dht/observer.h"  // for TimePoint
 
 #include <chrono>

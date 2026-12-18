@@ -265,7 +265,7 @@ std::unique_ptr<Node> make_node(bool full, const Options& opt) {
 
     const std::string dir = scratch_dir().string();
     // A port nothing listens on: every attempt to leave the host lands here.
-    const HostEndpoint nowhere{"127.0.0.1", 9};
+    const HostAddress nowhere{"127.0.0.1", 9};
 
     node->add_subsystem(std::make_unique<PubSub>());
     node->add_subsystem(std::make_unique<MessageJson>());

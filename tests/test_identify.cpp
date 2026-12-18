@@ -6,6 +6,7 @@
 #include "librats/node/node.h"
 #include "librats/core/address.h"
 #include "librats/peer/peer.h"
+#include "test_address.h"
 
 #include <algorithm>
 #include <chrono>
@@ -22,17 +23,17 @@ using namespace std::chrono_literals;
 TEST(IdentifyCodec, RoundTripFull) {
     IdentifyMessage msg;
     msg.listen_port = 51820;
-    msg.addresses = {Address{"192.168.0.5", 4242}, Address{"fe80::1", 9000}};
-    msg.observed = Address{"203.0.113.7", 6881};
+    msg.addresses = {make_address("192.168.0.5", 4242), make_address("fe80::1", 9000)};
+    msg.observed = make_address("203.0.113.7", 6881);
 
     const auto decoded = IdentifyMessage::decode(ByteView(msg.encode()));
     ASSERT_TRUE(decoded.has_value());
     EXPECT_EQ(decoded->listen_port, 51820);
     ASSERT_EQ(decoded->addresses.size(), 2u);
-    EXPECT_EQ(decoded->addresses[0], (Address{"192.168.0.5", 4242}));
-    EXPECT_EQ(decoded->addresses[1], (Address{"fe80::1", 9000}));
+    EXPECT_EQ(decoded->addresses[0], (make_address("192.168.0.5", 4242)));
+    EXPECT_EQ(decoded->addresses[1], (make_address("fe80::1", 9000)));
     ASSERT_TRUE(decoded->observed.has_value());
-    EXPECT_EQ(*decoded->observed, (Address{"203.0.113.7", 6881}));
+    EXPECT_EQ(*decoded->observed, (make_address("203.0.113.7", 6881)));
 }
 
 TEST(IdentifyCodec, RoundTripEmpty) {
@@ -47,7 +48,7 @@ TEST(IdentifyCodec, RoundTripEmpty) {
 TEST(IdentifyCodec, ObservedAbsentIsNullopt) {
     IdentifyMessage msg;
     msg.listen_port = 1234;
-    msg.addresses = {Address{"10.0.0.1", 5000}};
+    msg.addresses = {make_address("10.0.0.1", 5000)};
     // observed left unset
     const auto decoded = IdentifyMessage::decode(ByteView(msg.encode()));
     ASSERT_TRUE(decoded.has_value());
@@ -58,20 +59,20 @@ TEST(IdentifyCodec, EncodeSkipsInvalidAddresses) {
     IdentifyMessage msg;
     msg.listen_port = 80;
     msg.addresses = {
-        Address{"1.2.3.4", 0},        // zero port        → skipped
+        make_address("1.2.3.4", 0),        // zero port        → skipped
         Address{IpAddress{}, 5000},   // unspecified ip    → skipped
-        Address{"5.6.7.8", 90},       // valid             → kept
+        make_address("5.6.7.8", 90),       // valid             → kept
     };
     const auto decoded = IdentifyMessage::decode(ByteView(msg.encode()));
     ASSERT_TRUE(decoded.has_value());
     ASSERT_EQ(decoded->addresses.size(), 1u);
-    EXPECT_EQ(decoded->addresses[0], (Address{"5.6.7.8", 90}));
+    EXPECT_EQ(decoded->addresses[0], (make_address("5.6.7.8", 90)));
 }
 
 TEST(IdentifyCodec, EncodeCapsAddressCount) {
     IdentifyMessage msg;
     msg.listen_port = 1;
-    for (int i = 0; i < 50; ++i) msg.addresses.push_back(Address{"10.0.0." + std::to_string(i % 200 + 1), 7000});
+    for (int i = 0; i < 50; ++i) msg.addresses.push_back(make_address("10.0.0." + std::to_string(i % 200 + 1), 7000));
     const auto decoded = IdentifyMessage::decode(ByteView(msg.encode()));
     ASSERT_TRUE(decoded.has_value());
     EXPECT_EQ(decoded->addresses.size(), IdentifyMessage::kMaxAddresses);
@@ -92,8 +93,8 @@ TEST(IdentifyCodec, RejectsOverlargeCount) {
 TEST(IdentifyCodec, RejectsTruncation) {
     IdentifyMessage msg;
     msg.listen_port = 4040;
-    msg.addresses = {Address{"172.16.0.9", 1111}};
-    msg.observed = Address{"8.8.8.8", 53};
+    msg.addresses = {make_address("172.16.0.9", 1111)};
+    msg.observed = make_address("8.8.8.8", 53);
     const Bytes full = msg.encode();
 
     // Every strict prefix shorter than the whole must fail to decode (each cut
@@ -171,8 +172,8 @@ TEST(IdentifyE2E, InboundPeerBecomesDialable) {
     client.connect("127.0.0.1", server.listen_port());
     ASSERT_TRUE(wait_for([&] { return client.peer_count() == 1 && server.peer_count() == 1; }));
 
-    const Address client_dialable{"127.0.0.1", client.listen_port()};
-    const Address server_dialable{"127.0.0.1", server.listen_port()};
+    const Address client_dialable = make_address("127.0.0.1", client.listen_port());
+    const Address server_dialable = make_address("127.0.0.1", server.listen_port());
 
     // The server's view of the client is an INBOUND connection: without identify it
     // would have no dialable address at all. After identify it must know one.
@@ -200,7 +201,7 @@ TEST(IdentifyE2E, LearnsOwnObservedAddress) {
 
     // The client told the server "I see you at 127.0.0.1"; the server pairs that
     // with its own listen port to learn its publicly-observed address.
-    const Address server_self{"127.0.0.1", server.listen_port()};
+    const Address server_self = make_address("127.0.0.1", server.listen_port());
     ASSERT_TRUE(wait_for([&] {
         const auto obs = server.observed_addresses();
         return std::find(obs.begin(), obs.end(), server_self) != obs.end();
@@ -233,7 +234,7 @@ TEST(IdentifyE2E, DatagramPeersReportTheObservedPortToo) {
     // With no NAT between them the mapping is the identity, so each side is
     // observed at exactly the port it listens on — which is also what tells the
     // node there is nothing in the path to punch through.
-    const Address client_endpoint{"127.0.0.1", client.listen_port()};
+    const Address client_endpoint = make_address("127.0.0.1", client.listen_port());
     ASSERT_TRUE(wait_for([&] {
         const auto endpoints = client.nat_status().external_udp_endpoints();
         return std::find(endpoints.begin(), endpoints.end(), client_endpoint) != endpoints.end();
@@ -262,7 +263,7 @@ TEST(IdentifyE2E, TcpPeersReportNoObservedPort) {
     // Give identify time to have arrived — the observed-address path below fires
     // from the same message, so once it is there the datagram half has had its
     // chance too.
-    const Address client_self{"127.0.0.1", client.listen_port()};
+    const Address client_self = make_address("127.0.0.1", client.listen_port());
     ASSERT_TRUE(wait_for([&] {
         const auto obs = client.observed_addresses();
         return std::find(obs.begin(), obs.end(), client_self) != obs.end();

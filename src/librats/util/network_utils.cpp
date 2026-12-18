@@ -419,38 +419,17 @@ bool is_hostname(const std::string& str) {
     return true;
 }
 
-bool is_public_ip(const IpAddress& ip) {
-    const ByteView bytes = ip.bytes();
+bool is_public_ip(const IpAddress& address) {
+    const IpAddress ip = address.unmapped();  // ::ffff:10.0.0.1 is as private as 10.0.0.1
+    if (ip.is_unspecified() || ip.is_loopback() || ip.is_private() || ip.is_link_local() ||
+        ip.is_multicast())
+        return false;
+    if (ip.is_v6()) return true;
 
-    if (ip.is_v6()) {
-        const uint8_t* b = bytes.data();
-        bool all_zero = true;
-        for (int i = 0; i < 16; ++i) { if (b[i]) { all_zero = false; break; } }
-        if (all_zero) return false;                              // ::  (unspecified)
-        bool loopback = (b[15] == 1);
-        for (int i = 0; i < 15; ++i) { if (b[i]) { loopback = false; break; } }
-        if (loopback) return false;                              // ::1
-        if ((b[0] & 0xfe) == 0xfc) return false;                 // fc00::/7  unique local
-        if (b[0] == 0xfe && (b[1] & 0xc0) == 0x80) return false; // fe80::/10 link-local
-        if (b[0] == 0xff) return false;                          // ff00::/8  multicast
-        return true;
-    }
-
-    if (ip.is_v4()) {
-        const uint8_t* b = bytes.data();
-        const uint8_t o1 = b[0], o2 = b[1];
-        if (o1 == 0) return false;                                   // 0.0.0.0/8
-        if (o1 == 127) return false;                                 // loopback
-        if (o1 == 10) return false;                                  // 10.0.0.0/8
-        if (o1 == 172 && o2 >= 16 && o2 <= 31) return false;         // 172.16.0.0/12
-        if (o1 == 192 && o2 == 168) return false;                    // 192.168.0.0/16
-        if (o1 == 169 && o2 == 254) return false;                    // 169.254.0.0/16 link-local
-        if (o1 == 100 && o2 >= 64 && o2 <= 127) return false;        // 100.64.0.0/10 CGNAT
-        if (o1 >= 224) return false;                                 // multicast / reserved
-        return true;
-    }
-
-    return false;  // unspecified
+    const uint32_t v4 = ip.v4_value();
+    if ((v4 >> 24) == 0) return false;                // 0.0.0.0/8
+    if ((v4 >> 22) == (0x64400000u >> 22)) return false;  // 100.64.0.0/10 CGNAT
+    return (v4 >> 28) != 0xF;                         // 240.0.0.0/4 reserved, broadcast
 }
 
 bool is_public_ip(const std::string& ip) {

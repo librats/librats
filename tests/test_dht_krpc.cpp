@@ -11,6 +11,7 @@
 #include <string_view>
 #include <vector>
 
+#include "test_address.h"
 #include "test_status.h"
 
 namespace librats {
@@ -50,7 +51,7 @@ std::string id_text(char fill) {
 
 // A numeric address literal.
 IpAddress ip_of(std::string_view literal) {
-    return Address(literal, 0).ip;
+    return make_address(literal, 0).ip;
 }
 
 TEST(Krpc, EncodesPingQueryCanonically) {
@@ -68,10 +69,9 @@ TEST(Krpc, EncodesAnnounceKeysInOrder) {
 }
 
 TEST(Krpc, EncodesResponseAndError) {
-    KrpcMessage reply = KrpcProtocol::create_get_peers_response("cc", id_of('B'),
-                                                                {Address("1.2.3.4", 0x0102)}, "tk");
-    reply.external_ip = ip_of("5.6.7.8");
-    reply.external_port = 0x0304;
+    KrpcMessage reply = KrpcProtocol::create_get_peers_response(
+        "cc", id_of('B'), {make_address("1.2.3.4", 0x0102)}, "tk");
+    reply.external = make_address("5.6.7.8", 0x0304);
     EXPECT_EQ(text_of(KrpcProtocol::encode_message(reply)),
               std::string("d2:ip6:\x05\x06\x07\x08\x03\x04"
                           "1:rd2:id20:") +
@@ -112,12 +112,11 @@ TEST(Krpc, RoundTripsEveryQuery) {
 TEST(Krpc, RoundTripsResponseAndError) {
     KrpcMessage reply = KrpcProtocol::create_get_peers_response_with_nodes(
         std::string("\x00\xff", 2), id_of('R'),
-        {KrpcNode(id_of('1'), ip_of("10.0.0.1"), 6881),
-         KrpcNode(id_of('2'), ip_of("2001:db8::2"), 6882)},
+        {KrpcNode{id_of('1'), {ip_of("10.0.0.1"), 6881}},
+         KrpcNode{id_of('2'), {ip_of("2001:db8::2"), 6882}}},
         "token");
-    reply.peers = {Address("10.0.0.9", 1000), Address("2001:db8::9", 2000)};
-    reply.external_ip = ip_of("2001:db8::77");
-    reply.external_port = 7777;
+    reply.peers = {make_address("10.0.0.9", 1000), make_address("2001:db8::9", 2000)};
+    reply.external = make_address("2001:db8::77", 7777);
 
     const Result<KrpcMessage> back =
         KrpcProtocol::decode_message(KrpcProtocol::encode_message(reply));
@@ -127,13 +126,12 @@ TEST(Krpc, RoundTripsResponseAndError) {
     EXPECT_EQ(back->response_id, id_of('R'));
     ASSERT_EQ(back->nodes.size(), 2U);
     EXPECT_EQ(back->nodes[0].id, id_of('1'));
-    EXPECT_EQ(back->nodes[1].ip.to_string(), "2001:db8::2");
+    EXPECT_EQ(back->nodes[1].endpoint.ip.to_string(), "2001:db8::2");
     ASSERT_EQ(back->peers.size(), 2U);
     EXPECT_EQ(back->peers[1].ip.to_string(), "2001:db8::9");
     EXPECT_EQ(back->peers[1].port, 2000);
     EXPECT_EQ(back->token, "token");
-    EXPECT_EQ(back->external_ip.to_string(), "2001:db8::77");
-    EXPECT_EQ(back->external_port, 7777);
+    EXPECT_EQ(back->external, make_address("2001:db8::77", 7777));
 
     const Result<KrpcMessage> error = KrpcProtocol::decode_message(KrpcProtocol::encode_message(
         KrpcProtocol::create_error("ee", KrpcErrorCode::MethodUnknown, "no such method")));
@@ -214,7 +212,7 @@ TEST(Krpc, SkipsMalformedOptionalFields) {
     ASSERT_OK(reply);
     EXPECT_TRUE(reply->nodes.empty());
     EXPECT_TRUE(reply->token.empty());
-    EXPECT_TRUE(reply->external_ip.is_unspecified());
+    EXPECT_FALSE(reply->external);
     ASSERT_EQ(reply->peers.size(), 1U);
     EXPECT_EQ(reply->peers[0].ip.to_string(), "1.2.3.4");
     EXPECT_EQ(reply->peers[0].port, 80);
@@ -233,8 +231,8 @@ TEST(Krpc, SkipsMalformedOptionalFields) {
 // Every proper prefix of a valid datagram is refused, and nothing throws.
 TEST(Krpc, RefusesEveryTruncation) {
     KrpcMessage reply = KrpcProtocol::create_find_node_response(
-        "tt", id_of('R'), {KrpcNode(id_of('1'), ip_of("10.0.0.1"), 6881)});
-    reply.peers = {Address("10.0.0.9", 1000)};
+        "tt", id_of('R'), {KrpcNode{id_of('1'), {ip_of("10.0.0.1"), 6881}}});
+    reply.peers = {make_address("10.0.0.9", 1000)};
     const std::vector<std::uint8_t> full = KrpcProtocol::encode_message(reply);
     ASSERT_OK(KrpcProtocol::decode_message(full));
     for (std::size_t size = 0; size < full.size(); ++size) {

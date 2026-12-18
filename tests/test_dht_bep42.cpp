@@ -1,5 +1,5 @@
 #include <gtest/gtest.h>
-#include "librats/core/ip_address.h"
+#include "librats/core/address.h"
 #include "librats/dht/bep42.h"
 #include "librats/dht/id.h"
 
@@ -29,8 +29,7 @@ TEST(DhtBep42, OfficialTestVectors) {
 TEST(DhtBep42, GenerateVerifyRoundTrip) {
     for (const char* ip : {"1.2.3.4", "198.51.100.7", "2606:4700:4700::1111"}) {
         for (int round = 0; round < 64; ++round) {  // every seed value is likely among them
-            NodeId id;
-            ASSERT_TRUE(generate_node_id_from_ip(*IpAddress::parse(ip), id)) << ip;
+            const NodeId id = generate_node_id_from_ip(*IpAddress::parse(ip));
             EXPECT_TRUE(verify_node_id_for_ip(id, ip)) << ip << " seed " << int(id[19]);
         }
     }
@@ -38,19 +37,9 @@ TEST(DhtBep42, GenerateVerifyRoundTrip) {
 
 TEST(DhtBep42, GeneratedIdsAreRandomBeyondThePrefix) {
     const IpAddress ip = *IpAddress::parse("1.2.3.4");
-    NodeId a;
-    NodeId b;
-    ASSERT_TRUE(generate_node_id_from_ip(ip, a));
-    ASSERT_TRUE(generate_node_id_from_ip(ip, b));
+    const NodeId a = generate_node_id_from_ip(ip);
+    const NodeId b = generate_node_id_from_ip(ip);
     EXPECT_NE(a, b);  // 2^-128 to fail by chance
-}
-
-TEST(DhtBep42, GenerateRejectsUnspecifiedIp) {
-    NodeId id;
-    id.fill(0xAB);
-    const NodeId before = id;
-    EXPECT_FALSE(generate_node_id_from_ip(IpAddress{}, id));
-    EXPECT_EQ(id, before);  // left untouched on failure
 }
 
 // Non-public addresses can't be verified, so verify must accept any id for them.

@@ -4,6 +4,7 @@
 #include "librats/bittorrent/torrent_info.h"
 #include "bt_test_torrent.h"
 #include "librats/crypto/digest.h"
+#include "test_address.h"
 
 #include <chrono>
 #include <filesystem>
@@ -443,7 +444,7 @@ TEST_F(BtUtpWire, OpeningAClientDoesNotStealDatagramsFromThePortsOwner) {
     // the two ends opened first.
     librats::socket_t sender = librats::create_udp_socket(0, "", librats::AddressFamily::IPv4);
     ASSERT_TRUE(librats::is_valid_socket(sender));
-    const librats::Address dest("127.0.0.1", port);
+    const librats::Address dest = make_address("127.0.0.1", port);
 
     constexpr int kDatagrams = 32;
     for (int i = 0; i < kDatagrams; ++i) {

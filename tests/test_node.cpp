@@ -677,43 +677,27 @@ TEST(NodeTest, RobustAgainstBadInputs) {
     node.stop();
 }
 
-// Address serialises IPv6 bracketed and round-trips exactly through parse().
-TEST(AddressTest, RoundTripsIPv4AndIPv6) {
-    auto v4 = Address::parse("127.0.0.1:8080");
-    ASSERT_TRUE(v4);
-    EXPECT_EQ(v4->ip.to_string(), "127.0.0.1");
-    EXPECT_EQ(v4->port, 8080);
-    EXPECT_EQ(v4->to_string(), "127.0.0.1:8080");
+// A datagram port another socket already serves is not this node's to listen on. Sharing it
+// would succeed and leave the node deaf: on Windows the more specific bind, here another
+// program's 127.0.0.1, gets every datagram that comes over loopback.
+TEST(NodeTest, MovesOffAUdpPortSomebodyElseServes) {
+    ASSERT_TRUE(init_socket_library());
+    socket_t other = create_udp_socket(0, "127.0.0.1", AddressFamily::IPv4);
+    ASSERT_TRUE(is_valid_socket(other));
+    const auto taken = static_cast<uint16_t>(get_bound_port(other));
 
-    auto v6 = Address::parse("[::1]:9000");
-    ASSERT_TRUE(v6);
-    EXPECT_EQ(v6->ip.to_string(), "::1");     // stored bare, no brackets
-    EXPECT_EQ(v6->port, 9000);
-    EXPECT_EQ(v6->to_string(), "[::1]:9000"); // rendered bracketed
+    NodeConfig config = client_config();
+    config.enable_listen = true;
+    config.enable_tcp    = false;
+    config.enable_udp    = true;
+    config.listen_port   = taken;
+    config.bind_address  = "";  // every interface, so not the same address as `other`
+    Node node(config);
+    ASSERT_OK(node.start());
+    EXPECT_NE(node.listen_port(), taken);
 
-    auto v6full = Address::parse("[2001:db8::ff00:42:8329]:443");
-    ASSERT_TRUE(v6full);
-    EXPECT_EQ(v6full->ip.to_string(), "2001:db8::ff00:42:8329");
-    EXPECT_EQ(v6full->port, 443);
-
-    // to_string() is the exact inverse of parse() for a constructed IPv6 endpoint
-    // (this is the path PeerTable persistence relies on).
-    Address a{"fe80::1", 1234};
-    EXPECT_EQ(a.to_string(), "[fe80::1]:1234");
-    auto reparsed = Address::parse(a.to_string());
-    ASSERT_TRUE(reparsed);
-    EXPECT_EQ(*reparsed, a);
-}
-
-TEST(AddressTest, RejectsMalformed) {
-    EXPECT_FALSE(Address::parse("127.0.0.1"));        // no port
-    EXPECT_FALSE(Address::parse("127.0.0.1:"));       // empty port
-    EXPECT_FALSE(Address::parse("127.0.0.1:0"));      // zero port
-    EXPECT_FALSE(Address::parse("127.0.0.1:70000"));  // out of range
-    EXPECT_FALSE(Address::parse("::1"));              // bare IPv6 — ambiguous port
-    EXPECT_FALSE(Address::parse("[::1]"));            // bracketed, no port
-    EXPECT_FALSE(Address::parse("[::1]:"));           // bracketed, empty port
-    EXPECT_FALSE(Address::parse(""));                 // empty
+    node.stop();
+    close_socket(other);
 }
 
 // A dual-stack listener ("::") is reachable over BOTH IPv4 and IPv6 loopback on

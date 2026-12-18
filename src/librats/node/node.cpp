@@ -44,11 +44,6 @@ AddressFamily family_for_bind(const std::string& bind_address) {
     return AddressFamily::IPv4;
 }
 
-// A wildcard/empty IP is never a dialable endpoint; filter it out of identify.
-bool is_unspecified_ip(const std::string& ip) {
-    return ip.empty() || ip == "0.0.0.0" || ip == "::";
-}
-
 std::unique_ptr<SecurityProvider> make_security(const NodeConfig& cfg, const Identity& id) {
     if (cfg.security == NodeConfig::Security::Noise)
         return std::make_unique<NoiseSecurity>(id, cfg.protocol);
@@ -171,6 +166,12 @@ Status Node::open_listeners() {
     const AddressFamily family = family_for_bind(config_.bind_address);
     const bool listen_tcp = config_.enable_listen && config_.enable_tcp;
     const bool listen_udp = config_.enable_listen && config_.enable_udp;
+    // Exclusive: every peer's datagrams come to this one socket. On a port another
+    // socket already serves, a shared bind succeeds and the node hears nothing, with
+    // no error anywhere; refused, it moves to a port of its own below.
+    const auto open_udp = [&](int port) {
+        return create_udp_socket(port, config_.bind_address, family, UdpPortMode::Exclusive);
+    };
 
     if (config_.enable_listen && !listen_tcp && !listen_udp)
         return Error{Errc::invalid_argument, "enable_listen is set but neither TCP nor UDP is enabled"};
@@ -181,7 +182,7 @@ Status Node::open_listeners() {
         // every peer one NAT mapping instead of one each. It just does not need a
         // predictable port, since nobody dials us.
         if (!config_.enable_udp) return {};
-        udp_socket_ = create_udp_socket(0, config_.bind_address, family);
+        udp_socket_ = open_udp(0);
         if (!is_valid_socket(udp_socket_))
             DEGITX_LOG_WARN(kLogNode, "Could not open a UDP socket; dials will fall back to TCP");
         else
@@ -230,7 +231,7 @@ Status Node::open_listeners() {
         const bool udp_names_port = listen_tcp && listen_udp && port == 0
                                     && attempt % 2 == 1 && attempt + 1 < kBindAttempts;
         if (udp_names_port) {
-            udp = create_udp_socket(0, config_.bind_address, family);
+            udp = open_udp(0);
             // Failing on a port the kernel picked itself is not a failure another
             // port would fix, so there is nothing to walk to: leave the datagram
             // socket to the usual path below and let TCP name the port after all.
@@ -264,7 +265,7 @@ Status Node::open_listeners() {
 
         // Skipped when the datagram socket already has the port: it named it.
         if (listen_udp && !is_valid_socket(udp)) {
-            udp = create_udp_socket(port, config_.bind_address, family);
+            udp = open_udp(port);
             if (is_valid_socket(udp)) {
                 if (port == 0) port = static_cast<uint16_t>(get_bound_port(udp));
             } else if (listen_tcp) {
@@ -490,7 +491,7 @@ void Node::connect(const std::string& host, uint16_t port) {
 }
 
 Status Node::dial_direct(const Address& addr, TransportKind kind, const DialProfile& profile) {
-    if (!addr.is_valid()) return Error{Errc::invalid_argument, "not a dialable address"};
+    if (!is_dialable(addr)) return Error{Errc::invalid_argument, "not a dialable address"};
     if (kind == TransportKind::Udp && !reactors_->has_udp())
         return Error{Errc::unsupported, "this node has no datagram socket"};
     if (kind == TransportKind::Tcp && !config_.enable_tcp)
@@ -1135,7 +1136,7 @@ void Node::send_identify(Connection& conn) {
     // is a property of the node, not of the address — say it once, here.
     msg.transports  = transports_;
     const IpAddress seen_ip = conn.remote_ip();
-    if (!seen_ip.is_any()) {
+    if (!seen_ip.is_unspecified()) {
         // The port we saw the peer at is worth reporting on exactly one of the two
         // wires. On TCP it is an ephemeral port its OS picked for this one outbound
         // socket and tells the peer nothing it can use. On a datagram link every
@@ -1179,15 +1180,15 @@ void Node::handle_identify(Connection& conn, const Frame& frame) {
         // dial order for somebody else's address.
         if (conn.has_dial_address())
             dialer_->remember(conn.dial_host(), conn.dial_port(), msg->transports);
-        if (msg->listen_port != 0 && !seen_ip.is_any())
+        if (msg->listen_port != 0 && !seen_ip.is_unspecified())
             dialer_->remember(seen_ip.to_string(), msg->listen_port, msg->transports);
     }
 
     std::vector<Address> candidates;
-    if (msg->listen_port != 0 && !seen_ip.is_any())
+    if (msg->listen_port != 0 && !seen_ip.is_unspecified())
         candidates.push_back(Address{seen_ip, msg->listen_port});
     for (const Address& a : msg->addresses)
-        if (a.port != 0 && !a.ip.is_any())
+        if (is_dialable(a))
             candidates.push_back(a);
 
     if (!candidates.empty()) {
@@ -1201,7 +1202,7 @@ void Node::handle_identify(Connection& conn, const Frame& frame) {
     // Learn our own public address: pair the IP the peer saw us at with OUR listen
     // port, since on TCP its observed port is our ephemeral source port and is not
     // dialable.
-    if (msg->observed && !msg->observed->ip.is_any()) {
+    if (msg->observed && !msg->observed->ip.is_unspecified()) {
         if (listen_port_ != 0)
             record_observed_address(Address{msg->observed->ip, listen_port_});
 
@@ -1237,8 +1238,9 @@ void Node::rebuild_advertised_addresses(const std::vector<std::string>& local_ip
     std::vector<Address> fresh;
     if (listen_port_ != 0) {
         for (const std::string& ip : local_ips) {
-            if (is_unspecified_ip(ip)) continue;
-            fresh.push_back(Address{ip, listen_port_});
+            const auto address = IpAddress::parse(ip);
+            if (!address || address->is_unspecified()) continue;
+            fresh.push_back(Address{*address, listen_port_});
             if (fresh.size() >= IdentifyMessage::kMaxAddresses) break;
         }
     }

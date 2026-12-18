@@ -9,11 +9,11 @@
 
 #include "librats/core/address.h"
 #include "librats/core/bytes.h"
-#include "librats/core/ip_address.h"
 #include "librats/core/result.h"
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -48,12 +48,7 @@ enum class KrpcErrorCode : std::int32_t {
 // A DHT contact: node id and the endpoint it is reached at.
 struct KrpcNode {
     NodeId id{};
-    IpAddress ip;
-    uint16_t port = 0;
-
-    KrpcNode() = default;
-    KrpcNode(const NodeId& node_id, const IpAddress& ip_addr, uint16_t port_num)
-        : id(node_id), ip(ip_addr), port(port_num) {}
+    Address endpoint;
 };
 
 struct KrpcMessage {
@@ -80,8 +75,7 @@ struct KrpcMessage {
 
     // BEP 42: the top-level "ip" field. In a response we send, the requester's address as we
     // see it; in one we receive, our own address as the responder sees it.
-    IpAddress external_ip;
-    uint16_t external_port = 0;
+    std::optional<Address> external;
 
     // Errors.
     KrpcErrorCode error_code = KrpcErrorCode::GenericError;

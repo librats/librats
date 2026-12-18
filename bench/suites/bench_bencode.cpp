@@ -28,6 +28,7 @@
 
 using bench::do_not_optimize;
 using librats::Address;
+using librats::IpAddress;
 using librats::KrpcMessage;
 using librats::KrpcNode;
 using librats::KrpcProtocol;
@@ -66,14 +67,13 @@ KrpcMessage reply() {
     std::vector<KrpcNode> nodes;
     std::vector<Address> peers;
     for (int i = 0; i < 8; ++i) {
-        nodes.emplace_back(id(10 + i), Address("10.1.2." + std::to_string(i + 1), 0).ip,
-                           std::uint16_t(6881 + i));
-        peers.emplace_back("10.9.8." + std::to_string(i + 1), std::uint16_t(51413 + i));
+        const auto last = std::uint8_t(i + 1);
+        nodes.push_back({id(10 + i), {IpAddress::v4(10, 1, 2, last), std::uint16_t(6881 + i)}});
+        peers.push_back({IpAddress::v4(10, 9, 8, last), std::uint16_t(51413 + i)});
     }
     KrpcMessage r = KrpcProtocol::create_get_peers_response(bytes(4, 2), id(5), peers, bytes(6, 8));
     r.nodes = nodes;
-    r.external_ip = Address("203.0.113.7", 0).ip;
-    r.external_port = 40000;
+    r.external = Address{IpAddress::v4(203, 0, 113, 7), 40000};
     return r;
 }
 
@@ -146,15 +146,12 @@ bool same(const KrpcMessage& a, const KrpcMessage& b) {
     if (a.type != b.type || a.transaction_id != b.transaction_id || a.query_type != b.query_type ||
         a.sender_id != b.sender_id || a.info_hash != b.info_hash || a.token != b.token ||
         a.want != b.want || a.response_id != b.response_id || a.peers.size() != b.peers.size() ||
-        a.nodes.size() != b.nodes.size() || a.external_ip != b.external_ip ||
-        a.external_port != b.external_port)
+        a.nodes.size() != b.nodes.size() || a.external != b.external)
         return false;
     for (std::size_t i = 0; i < a.peers.size(); ++i)
         if (a.peers[i] != b.peers[i]) return false;
     for (std::size_t i = 0; i < a.nodes.size(); ++i)
-        if (a.nodes[i].id != b.nodes[i].id || a.nodes[i].ip != b.nodes[i].ip ||
-            a.nodes[i].port != b.nodes[i].port)
-            return false;
+        if (a.nodes[i].id != b.nodes[i].id || a.nodes[i].endpoint != b.nodes[i].endpoint) return false;
     return true;
 }
 

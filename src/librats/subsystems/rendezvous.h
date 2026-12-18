@@ -110,7 +110,6 @@
  */
 
 #include "librats/core/address.h"
-#include "librats/core/host_endpoint.h"
 #include "librats/node/peer_network.h"
 #include "librats/peer/peer_id.h"
 #include "librats/peer/peer_info.h"
@@ -142,11 +141,11 @@ public:
         // ── Meeting through servers ─────────────────────────────────────────
 
         /// Servers to dial and keep ("host:port", a name or an address).
-        std::vector<HostEndpoint> servers;
+        std::vector<HostAddress> servers;
         /// Servers to choose from: `choose` of them per key (choose()) are
         /// dialed and kept as `servers` are. One whose name does not resolve
         /// is passed over.
-        std::vector<HostEndpoint> candidates;
+        std::vector<HostAddress> candidates;
         size_t                    choose = 2;
         /// The keys this node is met under, registered with every server;
         /// set_keys() changes them as it runs.
@@ -257,7 +256,7 @@ public:
 
 private:
     struct ServerDial {
-        HostEndpoint                          at;
+        HostAddress                          at;
         std::optional<Address>                resolved;  ///< what was dialed last
         std::chrono::steady_clock::time_point next{};
         std::chrono::milliseconds             backoff{};

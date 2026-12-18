@@ -46,7 +46,6 @@ namespace librats {
 struct RATS_API IdentifyMessage {
     static constexpr uint8_t kVersion      = 1;   ///< IPs on the wire are raw bytes (4/16), not text
     static constexpr size_t  kMaxAddresses = 32;  ///< cap advertised addresses
-    static constexpr size_t  kMaxIpLength  = 16;  ///< a single IP is 4 (v4) or 16 (v6) bytes
 
     /// Transport bitmask values, matching PeerTransports in peer/peer_info.h.
     static constexpr uint8_t kTransportTcp = 1 << 0;

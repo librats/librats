@@ -6,6 +6,7 @@
 #include "librats/nat/stun.h"
 #include "librats/node/node.h"
 #include "librats/node/reflexive_probe.h"
+#include "test_address.h"
 
 #include <atomic>
 #include <chrono>
@@ -17,7 +18,7 @@ using namespace std::chrono_literals;
 
 namespace {
 
-const Address kServer("192.0.2.1", 3478);
+const Address kServer = make_address("192.0.2.1", 3478);
 
 /// A STUN answer to `request` saying it came from `seen`.
 Bytes answer(const Bytes& request, const Address& seen) {
@@ -25,9 +26,7 @@ Bytes answer(const Bytes& request, const Address& seen) {
     StunMessage reply;
     reply.type = StunMessageType::BindingSuccessResponse;
     reply.transaction_id = asked->transaction_id;
-    reply.add_xor_mapped_address(StunMappedAddress(
-        seen.ip.is_v4() ? StunAddressFamily::IPv4 : StunAddressFamily::IPv6, seen.ip.to_string(),
-        seen.port));
+    reply.add_xor_mapped_address(seen);
     return reply.serialize();
 }
 
@@ -47,7 +46,7 @@ struct Rig {
 
 TEST(ReflexiveProbe, LearnsWhereTheServerSeesTheSocket) {
     Rig rig;
-    const Address seen("203.0.113.7", 51234);
+    const Address seen = make_address("203.0.113.7", 51234);
     rig.server = [&](const Bytes& request) {
         rig.probe.on_datagram(answer(request, seen), kServer);
     };
@@ -57,7 +56,7 @@ TEST(ReflexiveProbe, LearnsWhereTheServerSeesTheSocket) {
 
 TEST(ReflexiveProbe, AsksAgainUntilAnswered) {
     Rig rig;
-    const Address seen("203.0.113.7", 51234);
+    const Address seen = make_address("203.0.113.7", 51234);
     rig.server = [&](const Bytes& request) {
         if (rig.sent.load() < 3) return;  // the first two are lost
         std::thread([&, reply = answer(request, seen)] { rig.probe.on_datagram(reply, kServer); })
@@ -71,7 +70,7 @@ TEST(ReflexiveProbe, TakesNoAnswerToAnotherRequestNorAnythingElse) {
     Rig rig;
     rig.server = [&](const Bytes&) {
         StunMessage other(StunMessageType::BindingRequest);  // another transaction id
-        rig.probe.on_datagram(answer(other.serialize(), Address("203.0.113.66", 1)), kServer);
+        rig.probe.on_datagram(answer(other.serialize(), make_address("203.0.113.66", 1)), kServer);
         const Bytes junk(40, 0x21);
         rig.probe.on_datagram(junk, kServer);
         rig.probe.on_datagram(ByteView(junk.data(), 3), kServer);
@@ -95,7 +94,7 @@ TEST(ReflexiveProbe, ANodeAsksFromItsSharedSocket) {
     ASSERT_TRUE(init_socket_library());
     socket_t server = create_udp_socket(0, "127.0.0.1", AddressFamily::IPv4);
     ASSERT_TRUE(is_valid_socket(server));
-    const Address at("127.0.0.1", static_cast<uint16_t>(get_bound_port(server)));
+    const Address at = make_address("127.0.0.1", static_cast<uint16_t>(get_bound_port(server)));
     std::atomic<bool> running{true};
     std::thread serving([&] {
         while (running) {
@@ -118,7 +117,7 @@ TEST(ReflexiveProbe, ANodeAsksFromItsSharedSocket) {
         ASSERT_NE(reflexive, nullptr);
         const std::optional<Address> seen = reflexive->udp_endpoint(at, 3s);
         ASSERT_TRUE(seen) << "bound to '" << bind << "'";
-        EXPECT_EQ(*seen, Address("127.0.0.1", node.listen_port()));
+        EXPECT_EQ(*seen, make_address("127.0.0.1", node.listen_port()));
         node.stop();
     }
     running = false;

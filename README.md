@@ -406,7 +406,7 @@ auto* reconnect = node.add_subsystem(std::make_unique<ReconnectionService>(rc));
 reconnect->on_given_up([](const PeerId& id) { /* lost and not back */ });
 
 node.start();
-reconnect->add(Address{"203.0.113.7", 8080});   // keep this target connected
+reconnect->add(*Address::parse("203.0.113.7:8080"));   // keep this target connected
 ```
 
 ### 9. Liveness (RTT probing)

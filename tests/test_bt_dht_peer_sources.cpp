@@ -27,7 +27,7 @@ using PeerSink = std::function<void(const std::string& ip, std::uint16_t port)>;
 
 class FakeHost final : public TorrentHost {
 public:
-    void connect_peer(Torrent&, const PeerList::Endpoint& peer) override {
+    void connect_peer(Torrent&, const PeerList::Address& peer) override {
         dialed.emplace_back(peer.ip, peer.port);
     }
     const PeerId& peer_id() const override { return id_; }

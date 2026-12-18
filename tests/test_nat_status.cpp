@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include "librats/node/nat_status.h"
+#include "test_address.h"
 
 #include <array>
 
@@ -14,8 +15,8 @@ PeerId id_with(uint8_t first_byte) {
     return *PeerId::from_bytes(ByteView(raw.data(), raw.size()));
 }
 
-const Address kExternal{"203.0.113.7", 41000};
-const Address kOtherPort{"203.0.113.7", 41001};
+const Address kExternal = make_address("203.0.113.7", 41000);
+const Address kOtherPort = make_address("203.0.113.7", 41001);
 
 } // namespace
 
@@ -63,7 +64,7 @@ TEST(NatStatus, DisagreeingObserversMeanEndpointDependent) {
 // A peer that sees us at an address we hold ourselves saw no NAT in between.
 TEST(NatStatus, ObservationOfOwnAddressReadsAsOpen) {
     NatStatus status;
-    status.record_udp_observation(id_with(1), Address{"192.168.1.5", 9000}, /*is_own=*/true);
+    status.record_udp_observation(id_with(1), make_address("192.168.1.5", 9000), /*is_own=*/true);
     EXPECT_EQ(status.udp_mapping(), NatMapping::Open);
 }
 
@@ -71,7 +72,7 @@ TEST(NatStatus, ObservationOfOwnAddressReadsAsOpen) {
 // so peers that are actually outside decide the verdict.
 TEST(NatStatus, ExternalObserversOutrankLocalOnes) {
     NatStatus status;
-    status.record_udp_observation(id_with(1), Address{"192.168.1.5", 9000}, /*is_own=*/true);
+    status.record_udp_observation(id_with(1), make_address("192.168.1.5", 9000), /*is_own=*/true);
     status.record_udp_observation(id_with(2), kExternal, false);
     status.record_udp_observation(id_with(3), kExternal, false);
 
@@ -133,7 +134,7 @@ TEST(NatStatus, ResetClearsEverything) {
 // dialed, and counting it would let a peer manufacture a second "voter".
 TEST(NatStatus, IgnoresUnusableEndpoints) {
     NatStatus status;
-    status.record_udp_observation(id_with(1), Address{"203.0.113.7", 0}, false);
+    status.record_udp_observation(id_with(1), make_address("203.0.113.7", 0), false);
     status.record_udp_observation(id_with(2), Address{}, false);
 
     EXPECT_EQ(status.observation_count(), 0u);
@@ -146,7 +147,7 @@ TEST(NatStatus, BoundsTheNumberOfObservers) {
     NatStatus status;
     for (int i = 0; i < 100; ++i)
         status.record_udp_observation(id_with(static_cast<uint8_t>(i)),
-                                      Address{"203.0.113.7", static_cast<uint16_t>(40000 + i)},
+                                      make_address("203.0.113.7", static_cast<uint16_t>(40000 + i)),
                                       false);
     EXPECT_LE(status.observation_count(), NatStatus::kMaxObservers);
 }

@@ -3,6 +3,8 @@
 #include "librats/dht/krpc.h"
 #include "librats/core/log.h"
 
+#include <degitx/core/endian.hpp>
+
 #include <algorithm>
 #include <atomic>
 
@@ -107,17 +109,14 @@ bool Traversal::register_subnet(const Address& ep) {
     // specified v4/v6 address, so bytes() below has the octets we index.
     if (!is_public_address(ep.ip)) return false;
 
-    const uint8_t* b = ep.ip.bytes().data();  // network-order octets
+    const auto octets = ep.ip.bytes();  // network order
     if (ep.ip.is_v6()) {
-        // /64: the leading 8 bytes packed big-endian (matches ip_too_close's compare and
-        // libtorrent's read_uint64 over the first 8 v6 octets).
-        uint64_t prefix = 0;
-        for (int i = 0; i < 8; ++i) prefix = (prefix << 8) | b[i];
-        return !subnet6_.insert(prefix).second;  // insert() fails ⇒ block already admitted
+        // /64: the leading 8 bytes (matches ip_too_close's compare and libtorrent's
+        // read_uint64 over the first 8 v6 octets). insert() fails ⇒ block already admitted.
+        return !subnet6_.insert(degitx::load_be<uint64_t>(octets.data())).second;
     }
     // /24: the leading 3 bytes, low octet dropped — libtorrent's to_uint() & 0xffffff00.
-    const uint32_t prefix = (uint32_t(b[0]) << 24) | (uint32_t(b[1]) << 16) | (uint32_t(b[2]) << 8);
-    return !subnet4_.insert(prefix).second;
+    return !subnet4_.insert(ep.ip.v4_value() & 0xFFFFFF00u).second;
 }
 
 bool Traversal::add_requests(TimePoint now) {
@@ -317,7 +316,7 @@ void TraversalObserver::on_response(const KrpcMessage& msg, uint16_t rtt_ms, Tim
 
     // Adopt the nodes it pointed us at, then report the success (which may finish us).
     for (const auto& kn : msg.nodes)
-        algorithm_.traverse(kn.id, Address(kn.ip, kn.port));
+        algorithm_.traverse(kn.id, kn.endpoint);
 
     algorithm_.on_responded(*this, rtt_ms, now);
 }

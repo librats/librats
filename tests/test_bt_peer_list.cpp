@@ -19,9 +19,9 @@ const Clock::time_point T0 = Clock::time_point{} + std::chrono::hours(24);
 
 Clock::time_point at(std::chrono::seconds offset) { return T0 + offset; }
 
-bool has(const std::vector<PeerList::Endpoint>& v, const std::string& ip, std::uint16_t port) {
+bool has(const std::vector<PeerList::Address>& v, const std::string& ip, std::uint16_t port) {
     return std::any_of(v.begin(), v.end(),
-                       [&](const PeerList::Endpoint& e) { return e.ip == ip && e.port == port; });
+                       [&](const PeerList::Address& e) { return e.ip == ip && e.port == port; });
 }
 
 } // namespace

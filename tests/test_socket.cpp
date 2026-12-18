@@ -2,6 +2,7 @@
 #include <gmock/gmock.h>
 #include "librats/core/socket.h"
 #include "librats/core/udp_io.h"
+#include "test_address.h"
 #include <chrono>
 #include <cstring>
 #include <thread>
@@ -28,14 +29,14 @@ TEST_F(SocketTest, InitializationTest) {
 
 // Test Peer structure
 TEST_F(SocketTest, PeerTest) {
-    Address peer1("127.0.0.1", 8080);
+    Address peer1 = make_address("127.0.0.1", 8080);
     EXPECT_EQ(peer1.ip.to_string(), "127.0.0.1");
     EXPECT_EQ(peer1.port, 8080);
     
-    Address peer2("127.0.0.1", 8080);
+    Address peer2 = make_address("127.0.0.1", 8080);
     EXPECT_EQ(peer1, peer2);
     
-    Address peer3("127.0.0.1", 8081);
+    Address peer3 = make_address("127.0.0.1", 8081);
     EXPECT_NE(peer1, peer3);
 }
 
@@ -299,9 +300,9 @@ TEST_F(SocketTest, GetPeerAddressTest) {
     std::thread server_thread([&]() {
         socket_t client = accept_client(server);
         if (is_valid_socket(client)) {
-            std::string peer_addr = get_peer_address(client);
-            EXPECT_FALSE(peer_addr.empty());
-            EXPECT_THAT(peer_addr, testing::HasSubstr("127.0.0.1"));
+            const auto peer = get_peer_address(client);
+            ASSERT_TRUE(peer);
+            EXPECT_EQ(peer->ip, IpAddress::v4(127, 0, 0, 1));
             close_socket(client);
         }
     });
@@ -374,8 +375,7 @@ TEST_F(SocketTest, InvalidOperationsTest) {
     EXPECT_TRUE(data.empty());  // Should return empty
     
     // Test getting peer address from invalid socket
-    std::string peer_addr = get_peer_address(invalid_socket);
-    EXPECT_TRUE(peer_addr.empty());  // Should return empty string
+    EXPECT_FALSE(get_peer_address(invalid_socket));
 }
 
 // Test edge cases
@@ -444,8 +444,8 @@ struct UdpPair {
 
     UdpPair() {
         set_socket_nonblocking(receiver);
-        sender_addr = Address{"127.0.0.1", static_cast<uint16_t>(get_bound_port(sender))};
-        dest        = Address{"127.0.0.1", static_cast<uint16_t>(get_bound_port(receiver))};
+        sender_addr = make_address("127.0.0.1", static_cast<uint16_t>(get_bound_port(sender)));
+        dest        = make_address("127.0.0.1", static_cast<uint16_t>(get_bound_port(receiver)));
     }
     ~UdpPair() {
         close_socket(sender);
@@ -497,8 +497,8 @@ TEST_F(SocketTest, UdpBatchReceiveReportsWouldBlockOnAnEmptySocket) {
 // The staging rules are what segmentation offload demands of a send: one
 // destination, every segment the same size, only the last one shorter.
 TEST(UdpSendBatchTest, CoalescesOnlyWhatOneSegmentedSendCanCarry) {
-    const Address a{"10.0.0.1", 1000};
-    const Address b{"10.0.0.2", 1000};
+    const Address a = make_address("10.0.0.1", 1000);
+    const Address b = make_address("10.0.0.2", 1000);
     const std::vector<uint8_t> full(1220, 'x'), short_one(300, 'y'), tiny(20, 'z');
 
     UdpSendBatch batch(kUdpMaxSegments);
@@ -529,7 +529,7 @@ TEST(UdpSendBatchTest, CoalescesOnlyWhatOneSegmentedSendCanCarry) {
 }
 
 TEST(UdpSendBatchTest, RunsStopAtTheSegmentAndByteLimits) {
-    const Address a{"10.0.0.1", 1000};
+    const Address a = make_address("10.0.0.1", 1000);
     const std::vector<uint8_t> full(1220, 'x'), tiny(100, 's');
 
     // Bytes: 52 x 1220 fits in one send, the 53rd does not.

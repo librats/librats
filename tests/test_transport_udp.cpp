@@ -14,6 +14,7 @@
 #include "librats/transport/udp_mux.h"
 #include "librats/transport/udp_transport.h"
 #include "librats/transport/udp_wire.h"
+#include "test_address.h"
 
 #include <atomic>
 #include <chrono>
@@ -167,8 +168,8 @@ struct MuxPair {
         init_socket_library();
         sock_a = loopback_socket();
         sock_b = loopback_socket();
-        addr_a = Address{"127.0.0.1", static_cast<uint16_t>(get_bound_port(sock_a))};
-        addr_b = Address{"127.0.0.1", static_cast<uint16_t>(get_bound_port(sock_b))};
+        addr_a = make_address("127.0.0.1", static_cast<uint16_t>(get_bound_port(sock_a)));
+        addr_b = make_address("127.0.0.1", static_cast<uint16_t>(get_bound_port(sock_b)));
         a = std::make_unique<UdpMux>(sock_a, AddressFamily::IPv4, host_a, sec_a);
         b = std::make_unique<UdpMux>(sock_b, AddressFamily::IPv4, host_b, sec_b, b_limits);
     }
@@ -242,9 +243,9 @@ struct RelayedTrio {
           carrier(std::make_shared<RecordingCarrier>()) {
         init_socket_library();
         for (socket_t* sock : {&sock_a, &sock_r, &sock_b}) *sock = loopback_socket();
-        addr_a = Address{"127.0.0.1", static_cast<uint16_t>(get_bound_port(sock_a))};
-        addr_r = Address{"127.0.0.1", static_cast<uint16_t>(get_bound_port(sock_r))};
-        addr_b = Address{"127.0.0.1", static_cast<uint16_t>(get_bound_port(sock_b))};
+        addr_a = make_address("127.0.0.1", static_cast<uint16_t>(get_bound_port(sock_a)));
+        addr_r = make_address("127.0.0.1", static_cast<uint16_t>(get_bound_port(sock_r)));
+        addr_b = make_address("127.0.0.1", static_cast<uint16_t>(get_bound_port(sock_b)));
         a = std::make_unique<UdpMux>(sock_a, AddressFamily::IPv4, host_a, sec_a);
         r = std::make_unique<UdpMux>(sock_r, AddressFamily::IPv4, host_r, sec_r);
         b = std::make_unique<UdpMux>(sock_b, AddressFamily::IPv4, host_b, sec_b);
@@ -467,7 +468,7 @@ TEST(UdpMuxTest, ADialTheNodeWouldNotAdoptCostsNoHandshake) {
     MuxHost host_b;
     host_b.admit = false;
     socket_t sock_b = loopback_socket();
-    const Address addr_b{"127.0.0.1", static_cast<uint16_t>(get_bound_port(sock_b))};
+    const Address addr_b = make_address("127.0.0.1", static_cast<uint16_t>(get_bound_port(sock_b)));
     auto b = std::make_unique<UdpMux>(sock_b, AddressFamily::IPv4, host_b, sec_b);
     socket_t probe = loopback_socket();
 
@@ -622,7 +623,7 @@ TEST(UdpMuxTest, ARelayForwardsNothingFromAnotherAddress) {
 TEST(UdpMuxTest, ARateHeldForwardQueuesThenDropsLikeABottleneck) {
     RelayedTrio net;
     socket_t sink = loopback_socket();   // the responder's end: reads nothing, answers nothing
-    const Address sink_addr{"127.0.0.1", static_cast<uint16_t>(get_bound_port(sink))};
+    const Address sink_addr = make_address("127.0.0.1", static_cast<uint16_t>(get_bound_port(sink)));
 
     constexpr uint64_t kRate  = 100 * 1000;   // bytes a second
     constexpr uint64_t kBurst = 10 * 1000;
@@ -657,7 +658,7 @@ TEST(UdpMuxTest, ARateHeldForwardQueuesThenDropsLikeABottleneck) {
 TEST(UdpMuxTest, ARateWithNoBurstStillLetsDatagramsThrough) {
     RelayedTrio net;
     socket_t sink = loopback_socket();
-    const Address sink_addr{"127.0.0.1", static_cast<uint16_t>(get_bound_port(sink))};
+    const Address sink_addr = make_address("127.0.0.1", static_cast<uint16_t>(get_bound_port(sink)));
     ASSERT_TRUE(net.r->forward(RelayedTrio::kCid, net.addr_a, sink_addr, net.bytes, 100 * 1000, 0));
 
     uint8_t packet[1000] = {};
@@ -699,14 +700,14 @@ struct UserspaceNat {
     explicit UserspaceNat(const Address& outside_target) : target(outside_target) {
         inside  = loopback_socket();
         outside = loopback_socket();
-        inside_addr = Address{"127.0.0.1", static_cast<uint16_t>(get_bound_port(inside))};
+        inside_addr = make_address("127.0.0.1", static_cast<uint16_t>(get_bound_port(inside)));
     }
     ~UserspaceNat() {
         close_socket(inside);
         close_socket(outside);
     }
 
-    Address outside_addr() const { return Address{"127.0.0.1", static_cast<uint16_t>(get_bound_port(outside))}; }
+    Address outside_addr() const { return make_address("127.0.0.1", static_cast<uint16_t>(get_bound_port(outside))); }
 
     void pump() {
         uint8_t buf[2048];
@@ -823,7 +824,7 @@ TEST(TransportUdpTest, APeerBehindANatThatRebindsStaysConnectedAndLearnsItsNewEn
     std::atomic<int> heard{0};
     server.on("after", [&](Peer, ByteView) { ++heard; });
     ASSERT_OK(server.start());
-    UserspaceNat nat(Address{"127.0.0.1", server.listen_port()});
+    UserspaceNat nat(make_address("127.0.0.1", server.listen_port()));
     std::mutex nat_mutex;
     std::atomic<bool> running{true};
     std::thread pumping([&] {

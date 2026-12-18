@@ -1,11 +1,14 @@
 #include "librats/dht/krpc.h"
 
+#include "librats/wire/address_codec.h"
+
 #include <degitx/bencode/bencode.hpp>
 #include <degitx/core/arena.hpp>
 
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstring>
 #include <format>
 #include <limits>
 #include <optional>
@@ -39,73 +42,42 @@ std::span<const std::uint8_t> id_bytes(const std::array<std::uint8_t, 20>& id) {
     return {id.data(), id.size()};
 }
 
-// Appends an address in compact form: its 4 or 16 bytes, 0.0.0.0 for an unspecified one (the
-// record length must stay valid).
-void append_compact_address(const IpAddress& ip, std::string& out) {
-    const ByteView bytes = ip.bytes();
-    if (bytes.empty()) {
-        out.append(4, '\0');
-        return;
-    }
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): bytes viewed as text
-    out.append(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-}
-
-// Appends a peer in compact form: address and big-endian port.
-void append_compact_peer(const Address& peer, std::string& out) {
-    append_compact_address(peer.ip, out);
-    out += static_cast<char>(peer.port >> 8);
-    out += static_cast<char>(peer.port & 0xFF);
-}
-
 // Appends a node in compact form: id, address, port.
 void append_compact_node(const KrpcNode& node, std::string& out) {
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): bytes viewed as text
     out.append(reinterpret_cast<const char*>(node.id.data()), node.id.size());
-    append_compact_peer(Address(node.ip, node.port), out);
-}
-
-// The address of `size` bytes at `offset`, and the big-endian port after it. The caller has
-// checked that they are in range.
-Address read_compact_endpoint(std::string_view compact, std::size_t offset, std::size_t size) {
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): text viewed as bytes
-    const auto* bytes = reinterpret_cast<const uint8_t*>(compact.data()) + offset;
-    const IpAddress ip = IpAddress::from_bytes(ByteView(bytes, size)).value_or(IpAddress{});
-    const auto port = static_cast<uint16_t>((bytes[size] << 8) | bytes[size + 1]);
-    return {ip, port};
+    append_compact_address(out, node.endpoint);
 }
 
 // Appends the peers of one "values" entry: one IPv6 peer if it is 18 bytes long, else IPv4
 // peers 6 bytes each. Nothing if the size fits neither.
 void append_compact_peers(std::string_view compact, std::vector<Address>& out) {
-    std::size_t address_size = 4;
-    if (compact.size() == 18) {
-        address_size = 16;
-    } else if (compact.size() % 6 != 0) {
+    if (compact.size() == kCompactV6Size) {
+        out.push_back(load_compact_address(compact));
         return;
     }
-    const std::size_t record_size = address_size + 2;
-    for (std::size_t offset = 0; offset + record_size <= compact.size(); offset += record_size) {
-        out.push_back(read_compact_endpoint(compact, offset, address_size));
+    if (compact.size() % kCompactV4Size != 0) {
+        return;
+    }
+    for (; !compact.empty(); compact.remove_prefix(kCompactV4Size)) {
+        out.push_back(load_compact_address(compact.substr(0, kCompactV4Size)));
     }
 }
 
 // Appends the nodes of "nodes" (26-byte records) or, with ipv6, "nodes6" (38). Nothing if the
 // size is not a multiple of the record.
 void append_compact_nodes(std::string_view compact, bool ipv6, std::vector<KrpcNode>& out) {
-    const std::size_t address_size = ipv6 ? 16 : 4;
-    const std::size_t record_size = NodeId{}.size() + address_size + 2;
+    const std::size_t id_size = NodeId{}.size();
+    const std::size_t endpoint_size = ipv6 ? kCompactV6Size : kCompactV4Size;
+    const std::size_t record_size = id_size + endpoint_size;
     if (compact.size() % record_size != 0) {
         return;
     }
     out.reserve(out.size() + (compact.size() / record_size));
-    for (std::size_t offset = 0; offset < compact.size(); offset += record_size) {
+    for (; !compact.empty(); compact.remove_prefix(record_size)) {
         KrpcNode& node = out.emplace_back();
-        std::ranges::copy(compact.substr(offset, node.id.size()), node.id.begin());
-        const Address endpoint =
-            read_compact_endpoint(compact, offset + node.id.size(), address_size);
-        node.ip = endpoint.ip;
-        node.port = endpoint.port;
+        std::memcpy(node.id.data(), compact.data(), id_size);
+        node.endpoint = load_compact_address(compact.substr(id_size, endpoint_size));
     }
 }
 
@@ -165,8 +137,8 @@ void write_response(Writer& w, const KrpcMessage& message) {
     w.begin_dict();
     // BEP 42: the requester's address as we see it.
     std::string compact; // one compact peer at a time, reused
-    if (!message.external_ip.is_unspecified()) {
-        append_compact_peer(Address(message.external_ip, message.external_port), compact);
+    if (message.external) {
+        append_compact_address(compact, *message.external);
         w.key("ip");
         w.value(compact);
     }
@@ -178,7 +150,7 @@ void write_response(Writer& w, const KrpcMessage& message) {
     std::string nodes;
     std::string nodes6;
     for (const KrpcNode& node : message.nodes) {
-        append_compact_node(node, node.ip.is_v6() ? nodes6 : nodes);
+        append_compact_node(node, node.endpoint.ip.is_v6() ? nodes6 : nodes);
     }
     if (!nodes.empty()) {
         w.key("nodes");
@@ -197,7 +169,7 @@ void write_response(Writer& w, const KrpcMessage& message) {
         w.begin_list();
         for (const Address& peer : message.peers) {
             compact.clear();
-            append_compact_peer(peer, compact);
+            append_compact_address(compact, peer);
             w.value(compact);
         }
         w.end_list();
@@ -344,10 +316,8 @@ Status read_response(bencode::Node root, KrpcMessage& message) {
     }
     // BEP 42: our own address as the responder sees it.
     if (const std::optional<std::string_view> ip = root.find("ip").get_string();
-        ip && (ip->size() == 6 || ip->size() == 18)) {
-        const Address endpoint = read_compact_endpoint(*ip, 0, ip->size() - 2);
-        message.external_ip = endpoint.ip;
-        message.external_port = endpoint.port;
+        ip && (ip->size() == kCompactV4Size || ip->size() == kCompactV6Size)) {
+        message.external = load_compact_address(*ip);
     }
     return {};
 }
@@ -513,7 +483,7 @@ std::string_view KrpcProtocol::query_type_to_string(KrpcQueryType type) {
 std::string KrpcProtocol::compact_peer_info(const Address& peer) {
     std::string result;
     result.reserve(18);
-    append_compact_peer(peer, result);
+    append_compact_address(result, peer);
     return result;
 }
 

@@ -11,7 +11,7 @@
  * private/loopback/reserved addresses can't be verified and are exempt.
  */
 
-#include "librats/core/ip_address.h"
+#include "librats/core/address.h"
 #include "librats/dht/id.h"
 
 #include <string>
@@ -24,9 +24,8 @@ namespace dht {
 bool is_public_address(const IpAddress& ip);
 
 // Build a fresh BEP 42-compliant id for `ip`, its seed and random tail from the OS
-// (sys::secure_random). Returns false and leaves `out` untouched only if `ip` is
-// unspecified.
-bool generate_node_id_from_ip(const IpAddress& ip, NodeId& out);
+// (sys::secure_random).
+NodeId generate_node_id_from_ip(const IpAddress& ip);
 
 // Does `id` satisfy BEP 42 for a peer observed at `ip`? Always true for non-public
 // or unspecified IPs (they can't be verified), so it never rejects on uncertainty.
@@ -38,10 +37,9 @@ bool verify_node_id_for_ip(const NodeId& id, const std::string& ip);
 // Are `a` and `b` close enough to be treated as one identity for Sybil/eclipse
 // resistance? Two addresses count as "too close" when they fall in the same /24
 // (IPv4) or /64 (IPv6) block — the granularity at which a single operator typically
-// controls every address. Different families (or an unspecified address) are never
-// too close. The routing table uses this to keep one subnet from filling a bucket,
-// and a lookup to keep it from flooding the candidate set (libtorrent's
-// dht_restrict_routing_ips / dht_restrict_search_ips).
+// controls every address. Different families are never too close. The routing table uses
+// this to keep one subnet from filling a bucket, and a lookup to keep it from flooding the
+// candidate set (libtorrent's dht_restrict_routing_ips / dht_restrict_search_ips).
 bool ip_too_close(const IpAddress& a, const IpAddress& b) noexcept;
 
 } // namespace dht

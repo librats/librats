@@ -2,7 +2,10 @@
 #include "librats/node/dial_service.h"
 #include "librats/node/node_context.h"
 #include "librats/peer/peer_info.h"
+#include "librats/wire/address_codec.h"
 #include "librats/core/log.h"
+
+#include <degitx/core/byte_io.hpp>
 
 #include <algorithm>
 #include <optional>
@@ -27,41 +30,11 @@ constexpr size_t kMaxAddressesOnWire = 8;
 
 /// Largest envelope worth parsing. Version + op + id + kind + count + the address
 /// list at its widest (IPv6). Anything past this is malformed by construction.
-constexpr size_t kMaxMessageSize = 2 + PeerId::kSize + 3 + kMaxAddressesOnWire * 19;
+constexpr size_t kMaxMessageSize = 2 + PeerId::kSize + 3 + kMaxAddressesOnWire * kMaxAddressSize;
 
 /// The `role` byte of a Connect: is this opening a rendezvous, or answering one?
 constexpr uint8_t kRoleOpening = 0;
 constexpr uint8_t kRoleAnswer  = 1;
-
-void put_u16(Bytes& out, uint16_t v) {
-    out.push_back(static_cast<uint8_t>(v >> 8));
-    out.push_back(static_cast<uint8_t>(v & 0xFF));
-}
-
-uint16_t get_u16(const uint8_t* p) {
-    return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8) | p[1]);
-}
-
-void put_address(Bytes& out, const Address& a) {
-    const ByteView ip = a.ip.bytes();  // 4 (v4) or 16 (v6) raw bytes
-    out.push_back(static_cast<uint8_t>(ip.size()));
-    out.insert(out.end(), ip.begin(), ip.end());
-    put_u16(out, a.port);
-}
-
-/// Bounds-checked forward reader: any short read aborts the whole message, which
-/// is the only way a hostile payload is allowed to affect us.
-struct Reader {
-    const uint8_t* p;
-    size_t         n;
-
-    const uint8_t* take(size_t k) {
-        if (n < k) return nullptr;
-        const uint8_t* at = p;
-        p += k; n -= k;
-        return at;
-    }
-};
 
 Bytes encode_connect(bool opening, const std::vector<Address>& addresses) {
     Bytes out;
@@ -69,7 +42,7 @@ Bytes encode_connect(bool opening, const std::vector<Address>& addresses) {
     out.push_back(opening ? kRoleOpening : kRoleAnswer);
     const size_t count = (std::min)(addresses.size(), kMaxAddressesOnWire);
     out.push_back(static_cast<uint8_t>(count));
-    for (size_t i = 0; i < count; ++i) put_address(out, addresses[i]);
+    for (size_t i = 0; i < count; ++i) append_address(out, addresses[i]);
     return out;
 }
 
@@ -81,35 +54,21 @@ struct ConnectBody {
 /// Parse a Connect body (everything after the kind byte). nullopt on anything
 /// malformed — a partially-read list is never acted on.
 std::optional<ConnectBody> decode_connect(ByteView body) {
-    Reader r{body.data(), body.size()};
-    const uint8_t* role_p = r.take(1);
-    if (!role_p) return std::nullopt;
-    if (*role_p != kRoleOpening && *role_p != kRoleAnswer) return std::nullopt;
-
-    const uint8_t* count_p = r.take(1);
-    if (!count_p) return std::nullopt;
-    const uint8_t count = *count_p;
-    if (count > kMaxAddressesOnWire) return std::nullopt;
+    degitx::ByteReader in(body.as_bytes());
+    const auto role  = in.read_be<uint8_t>();
+    const auto count = in.read_be<uint8_t>();
+    if (!role || !count) return std::nullopt;
+    if (*role != kRoleOpening && *role != kRoleAnswer) return std::nullopt;
+    if (*count > kMaxAddressesOnWire) return std::nullopt;
 
     std::vector<Address> out;
-    out.reserve(count);
-    for (uint8_t i = 0; i < count; ++i) {
-        const uint8_t* len_p = r.take(1);
-        if (!len_p) return std::nullopt;
-        const uint8_t ip_len = *len_p;
-        if (ip_len != 4 && ip_len != 16) return std::nullopt;
-        const uint8_t* ip_p = r.take(ip_len);
-        if (!ip_p) return std::nullopt;
-        const uint8_t* port_p = r.take(2);
-        if (!port_p) return std::nullopt;
-
-        const auto ip = IpAddress::from_bytes(ByteView(ip_p, ip_len));
-        if (!ip) return std::nullopt;
-        Address addr{*ip, get_u16(port_p)};
-        if (!addr.is_valid() || addr.ip.is_any()) continue;  // not dialable; skip, don't fail
-        out.push_back(addr);
+    out.reserve(*count);
+    for (uint8_t i = 0; i < *count; ++i) {
+        const auto endpoint = read_address(in);
+        if (!endpoint) return std::nullopt;
+        if (is_dialable(*endpoint)) out.push_back(*endpoint);  // else skip it, don't fail
     }
-    return ConnectBody{*role_p == kRoleOpening, std::move(out)};
+    return ConnectBody{*role == kRoleOpening, std::move(out)};
 }
 
 Bytes envelope(uint8_t op, const PeerId& id, const Bytes& inner) {

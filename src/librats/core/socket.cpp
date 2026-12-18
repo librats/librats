@@ -1,6 +1,7 @@
 #include "librats/core/socket.h"
 #include "librats/util/network_utils.h"
 #include "librats/core/log.h"
+#include <array>
 #include <iostream>
 #include <cstring>
 #include <mutex>
@@ -118,19 +119,47 @@ void suppress_sigpipe(socket_t socket) {
 #endif
 }
 
-// Extract sender peer info from sockaddr_storage (shared by UDP receive).
-// IpAddress::from_sockaddr copies the raw address bytes (and unwraps IPv4-mapped
-// IPv6) with no textual round-trip; an unknown family yields an unspecified peer.
-static void extract_sender_peer(const sockaddr_storage& sender_addr, Address& peer) {
-    const auto* sa = reinterpret_cast<const sockaddr*>(&sender_addr);
-    if (auto ip = IpAddress::from_sockaddr(sa)) {
-        peer.ip = *ip;
-        peer.port = (sender_addr.ss_family == AF_INET)
-                        ? ntohs(reinterpret_cast<const sockaddr_in*>(&sender_addr)->sin_port)
-                        : ntohs(reinterpret_cast<const sockaddr_in6*>(&sender_addr)->sin6_port);
-    } else {
-        peer = Address{};
+// ── Socket addresses ────────────────────────────────────────────────────────
+
+socklen_t to_sockaddr(const Address& to, AddressFamily af, sockaddr_storage& addr) {
+    memset(&addr, 0, sizeof(addr));
+    if (to.ip.is_v4() && af == AddressFamily::IPv4) {
+        auto* a4 = reinterpret_cast<sockaddr_in*>(&addr);
+        a4->sin_family = AF_INET;
+        a4->sin_port   = htons(to.port);
+        memcpy(&a4->sin_addr, to.ip.bytes().data(), 4);
+        return sizeof(sockaddr_in);
     }
+    // An IPv6 or dual-stack socket takes nothing but IPv6 addresses: IPv4 goes out mapped.
+    const IpAddress v6 = to.ip.to_v6();
+    auto* a6 = reinterpret_cast<sockaddr_in6*>(&addr);
+    a6->sin6_family   = AF_INET6;
+    a6->sin6_port     = htons(to.port);
+    a6->sin6_scope_id = v6.scope_id();
+    memcpy(&a6->sin6_addr, v6.bytes().data(), 16);
+    return sizeof(sockaddr_in6);
+}
+
+std::optional<Address> address_from_sockaddr(const sockaddr_storage& addr) {
+    if (addr.ss_family == AF_INET) {
+        const auto* a4 = reinterpret_cast<const sockaddr_in*>(&addr);
+        std::array<uint8_t, 4> b{};
+        memcpy(b.data(), &a4->sin_addr, b.size());
+        return Address{IpAddress::v4(b[0], b[1], b[2], b[3]), ntohs(a4->sin_port)};
+    }
+    if (addr.ss_family == AF_INET6) {
+        const auto* a6 = reinterpret_cast<const sockaddr_in6*>(&addr);
+        std::array<uint8_t, 16> b{};
+        memcpy(b.data(), &a6->sin6_addr, b.size());
+        // A dual-stack socket reports an IPv4 peer as ::ffff:a.b.c.d: unwrapped, it compares
+        // equal to the same peer seen by an IPv4 socket. Only a link-local address needs its
+        // zone (it cannot be answered without one); on any other it would make two values of
+        // one address.
+        IpAddress ip = IpAddress::v6(b).unmapped();
+        if (ip.is_v6() && ip.is_link_local()) ip = IpAddress::v6(b, a6->sin6_scope_id);
+        return Address{ip, ntohs(a6->sin6_port)};
+    }
+    return std::nullopt;
 }
 
 // ── Static TCP client helpers (IPv4 / IPv6) ─────────────────────────────────
@@ -364,8 +393,8 @@ bool connect_with_timeout(socket_t socket, struct sockaddr* addr, socklen_t addr
 
 // ── Non-blocking connect (reactor-driven) ───────────────────────────────────
 
-static socket_t tcp_connect_start_family(int family, const std::string& resolved_ip, int port) {
-    socket_t s = socket(family, SOCK_STREAM, 0);
+static socket_t tcp_connect_start_to(const Address& to) {
+    socket_t s = socket(to.ip.is_v4() ? AF_INET : AF_INET6, SOCK_STREAM, 0);
     if (s == RATS_INVALID_SOCKET) return RATS_INVALID_SOCKET;
     suppress_sigpipe(s);
 
@@ -375,28 +404,8 @@ static socket_t tcp_connect_start_family(int family, const std::string& resolved
     }
 
     sockaddr_storage ss;
-    memset(&ss, 0, sizeof(ss));
-    socklen_t addr_len = 0;
-
-    if (family == AF_INET) {
-        auto* a = reinterpret_cast<sockaddr_in*>(&ss);
-        a->sin_family = AF_INET;
-        a->sin_port = htons(static_cast<uint16_t>(port));
-        if (inet_pton(AF_INET, resolved_ip.c_str(), &a->sin_addr) <= 0) {
-            close_socket(s);
-            return RATS_INVALID_SOCKET;
-        }
-        addr_len = sizeof(sockaddr_in);
-    } else {
-        auto* a = reinterpret_cast<sockaddr_in6*>(&ss);
-        a->sin6_family = AF_INET6;
-        a->sin6_port = htons(static_cast<uint16_t>(port));
-        if (inet_pton(AF_INET6, resolved_ip.c_str(), &a->sin6_addr) <= 0) {
-            close_socket(s);
-            return RATS_INVALID_SOCKET;
-        }
-        addr_len = sizeof(sockaddr_in6);
-    }
+    const socklen_t  addr_len =
+        to_sockaddr(to, to.ip.is_v4() ? AddressFamily::IPv4 : AddressFamily::IPv6, ss);
 
     int r = connect(s, reinterpret_cast<sockaddr*>(&ss), addr_len);
     if (r == 0) {
@@ -408,28 +417,28 @@ static socket_t tcp_connect_start_family(int family, const std::string& resolved
 #else
     if (errno == EINPROGRESS) return s;  // In progress.
 #endif
-    DEGITX_LOG_DEBUG(kLogSocket, "Non-blocking connect to {}:{} failed to start", resolved_ip,
-                     port);
+    DEGITX_LOG_DEBUG(kLogSocket, "Non-blocking connect to {} failed to start", to.to_string());
     close_socket(s);
     return RATS_INVALID_SOCKET;
 }
 
 socket_t tcp_connect_start(const std::string& host, int port) {
     if (!validate_port(port)) return RATS_INVALID_SOCKET;
+    const auto target_port = static_cast<uint16_t>(port);
+
+    // A numeric address has nothing to resolve (and keeps its zone, which a resolver drops).
+    if (const auto ip = IpAddress::parse(host)) return tcp_connect_start_to({*ip, target_port});
 
     // Prefer IPv6, fall back to IPv4 — same precedence as create_tcp_client().
     // Note: fallback happens at *resolution* time; a v6 address that resolves
     // but fails asynchronously surfaces later as ConnectFailed (happy-eyeballs
     // sequencing belongs in the higher-level dialer).
-    std::string ip6 = network_utils::resolve_hostname_v6(host);
-    if (!ip6.empty()) {
-        socket_t s = tcp_connect_start_family(AF_INET6, ip6, port);
+    if (const auto ip6 = IpAddress::parse(network_utils::resolve_hostname_v6(host))) {
+        socket_t s = tcp_connect_start_to({*ip6, target_port});
         if (is_valid_socket(s)) return s;
     }
-
-    std::string ip4 = network_utils::resolve_hostname(host);
-    if (!ip4.empty()) {
-        socket_t s = tcp_connect_start_family(AF_INET, ip4, port);
+    if (const auto ip4 = IpAddress::parse(network_utils::resolve_hostname(host))) {
+        socket_t s = tcp_connect_start_to({*ip4, target_port});
         if (is_valid_socket(s)) return s;
     }
 
@@ -594,68 +603,18 @@ socket_t accept_client(socket_t server_socket) {
     }
     suppress_sigpipe(client_socket);
 
-    if (client_addr.ss_family == AF_INET) {
-        char client_ip[INET_ADDRSTRLEN];
-        auto* addr_in = reinterpret_cast<sockaddr_in*>(&client_addr);
-        inet_ntop(AF_INET, &addr_in->sin_addr, client_ip, INET_ADDRSTRLEN);
-        DEGITX_LOG_DEBUG(kLogSocket, "Client connected from {}:{}", client_ip,
-                         ntohs(addr_in->sin_port));
-    } else if (client_addr.ss_family == AF_INET6) {
-        char client_ip[INET6_ADDRSTRLEN];
-        auto* addr_in6 = reinterpret_cast<sockaddr_in6*>(&client_addr);
-        inet_ntop(AF_INET6, &addr_in6->sin6_addr, client_ip, INET6_ADDRSTRLEN);
-        DEGITX_LOG_DEBUG(kLogSocket, "Client connected from IPv6 [{}]:{}", client_ip,
-                         ntohs(addr_in6->sin6_port));
-    } else {
-        DEGITX_LOG_DEBUG(kLogSocket, "Client connected from unknown address family");
-    }
+    if (const auto from = address_from_sockaddr(client_addr))
+        DEGITX_LOG_DEBUG(kLogSocket, "Client connected from {}", from->to_string());
 
     return client_socket;
 }
 
-std::string get_peer_address(socket_t socket) {
-    sockaddr_storage peer_addr;
-    socklen_t peer_addr_len = sizeof(peer_addr);
-
-    if (getpeername(socket, reinterpret_cast<sockaddr*>(&peer_addr), &peer_addr_len) == RATS_SOCKET_ERROR) {
-        DEGITX_LOG_ERROR(kLogSocket, "Failed to get peer address for socket {}", socket);
-        return "";
-    }
-
-    std::string peer_ip;
-    uint16_t peer_port = 0;
-
-    if (peer_addr.ss_family == AF_INET) {
-        char ip_str[INET_ADDRSTRLEN];
-        auto* addr_in = reinterpret_cast<sockaddr_in*>(&peer_addr);
-        inet_ntop(AF_INET, &addr_in->sin_addr, ip_str, INET_ADDRSTRLEN);
-        peer_ip = ip_str;
-        peer_port = ntohs(addr_in->sin_port);
-    } else if (peer_addr.ss_family == AF_INET6) {
-        char ip_str[INET6_ADDRSTRLEN];
-        auto* addr_in6 = reinterpret_cast<sockaddr_in6*>(&peer_addr);
-        inet_ntop(AF_INET6, &addr_in6->sin6_addr, ip_str, INET6_ADDRSTRLEN);
-        peer_ip = ip_str;
-        peer_port = ntohs(addr_in6->sin6_port);
-    } else {
-        DEGITX_LOG_ERROR(kLogSocket, "Unknown address family for socket {}", socket);
-        return "";
-    }
-
-    return peer_ip + ":" + std::to_string(peer_port);
-}
-
-std::optional<Address> get_peer_endpoint(socket_t socket) {
+std::optional<Address> get_peer_address(socket_t socket) {
     sockaddr_storage ss;
     socklen_t len = sizeof(ss);
     if (getpeername(socket, reinterpret_cast<sockaddr*>(&ss), &len) == RATS_SOCKET_ERROR)
         return std::nullopt;
-    auto ip = IpAddress::from_sockaddr(reinterpret_cast<sockaddr*>(&ss));
-    if (!ip) return std::nullopt;
-    const uint16_t port = (ss.ss_family == AF_INET)
-                              ? ntohs(reinterpret_cast<sockaddr_in*>(&ss)->sin_port)
-                              : ntohs(reinterpret_cast<sockaddr_in6*>(&ss)->sin6_port);
-    return Address{*ip, port};
+    return address_from_sockaddr(ss);
 }
 
 std::ptrdiff_t send_vectored(socket_t socket, std::span<const degitx::net::ConstBuffer> slices) {
@@ -1004,7 +963,8 @@ socket_t create_udp_socket(int port, const std::string& bind_address, AddressFam
         }
     }
 #ifdef _WIN32
-    if (port != 0 && mode == UdpPortMode::Exclusive) {
+    if (mode == UdpPortMode::Exclusive) {
+        // For a port the kernel picks as well: it is free now, and this keeps it so.
         // Best-effort: not having it still leaves the bind itself exclusive, which
         // is the half that matters for a socket opened after the one it clashes with.
         int opt = 1;
@@ -1108,82 +1068,35 @@ socket_t create_udp_socket(int port, const std::string& bind_address, AddressFam
     return udp_socket;
 }
 
-// Build a sockaddr for sending UDP data to the given host:port.
-// For DualStack/IPv6 sockets, IPv4 addresses are mapped to ::ffff:x.x.x.x
-static bool build_udp_dest_addr(const std::string& host, int port, AddressFamily af,
-                                sockaddr_storage& addr, socklen_t& addr_len) {
-    memset(&addr, 0, sizeof(addr));
+// What to send to for `host`, a name or a numeric address, from a socket of family `af`.
+// A pure IPv6 socket (V6ONLY) cannot send to IPv4-mapped addresses, so a name is looked up
+// as IPv6 there and as IPv4 everywhere else.
+static std::optional<IpAddress> udp_destination(const std::string& host, AddressFamily af) {
+    const auto literal = IpAddress::parse(host);
+    if (literal && (literal->is_v6() || af != AddressFamily::IPv6)) return *literal;
 
-    // Native IPv6 address, or hostname that must resolve to IPv6 (pure IPv6 socket).
-    // A pure IPv6 socket (V6ONLY) cannot send to IPv4-mapped addresses, so hostnames
-    // are resolved via AAAA records here.
-    std::string ipv6_host;
-    if (network_utils::is_valid_ipv6(host)) {
-        ipv6_host = host;
-    } else if (af == AddressFamily::IPv6) {
-        ipv6_host = network_utils::resolve_hostname_v6(host);
-        if (ipv6_host.empty()) {
-            DEGITX_LOG_DEBUG(kLogSocket, "Failed to resolve hostname to IPv6: {}", host);
-            return false;
-        }
-    }
-    if (!ipv6_host.empty()) {
-        auto* a6 = reinterpret_cast<sockaddr_in6*>(&addr);
-        a6->sin6_family = AF_INET6;
-        a6->sin6_port = htons(static_cast<uint16_t>(port));
-        if (inet_pton(AF_INET6, ipv6_host.c_str(), &a6->sin6_addr) <= 0) {
-            DEGITX_LOG_ERROR(kLogSocket, "Invalid IPv6 address: {}", ipv6_host);
-            return false;
-        }
-        addr_len = sizeof(sockaddr_in6);
-        return true;
-    }
-
-    // Resolve IPv4 / hostname
-    std::string resolved_ip = network_utils::resolve_hostname(host);
-    if (resolved_ip.empty()) {
-        DEGITX_LOG_ERROR(kLogSocket, "Failed to resolve hostname: {}", host);
-        return false;
-    }
-
-    if (af == AddressFamily::IPv4) {
-        // Pure IPv4 socket
-        auto* a4 = reinterpret_cast<sockaddr_in*>(&addr);
-        a4->sin_family = AF_INET;
-        a4->sin_port = htons(static_cast<uint16_t>(port));
-        if (inet_pton(AF_INET, resolved_ip.c_str(), &a4->sin_addr) <= 0) {
-            DEGITX_LOG_ERROR(kLogSocket, "Invalid IPv4 address: {}", resolved_ip);
-            return false;
-        }
-        addr_len = sizeof(sockaddr_in);
+    const auto resolved = IpAddress::parse(af == AddressFamily::IPv6
+                                               ? network_utils::resolve_hostname_v6(host)
+                                               : network_utils::resolve_hostname(host));
+    if (resolved) return *resolved;
+    if (af == AddressFamily::IPv6) {
+        // Ordinary: most names have no IPv6 address.
+        DEGITX_LOG_DEBUG(kLogSocket, "Failed to resolve hostname to IPv6: {}", host);
     } else {
-        // DualStack / IPv6 → IPv4-mapped IPv6 address (::ffff:x.x.x.x)
-        auto* a6 = reinterpret_cast<sockaddr_in6*>(&addr);
-        a6->sin6_family = AF_INET6;
-        a6->sin6_port = htons(static_cast<uint16_t>(port));
-
-        struct in_addr ipv4_addr;
-        if (inet_pton(AF_INET, resolved_ip.c_str(), &ipv4_addr) <= 0) {
-            DEGITX_LOG_ERROR(kLogSocket, "Invalid IPv4 address: {}", resolved_ip);
-            return false;
-        }
-        a6->sin6_addr.s6_addr[10] = 0xff;
-        a6->sin6_addr.s6_addr[11] = 0xff;
-        memcpy(&a6->sin6_addr.s6_addr[12], &ipv4_addr.s_addr, 4);
-        addr_len = sizeof(sockaddr_in6);
+        DEGITX_LOG_ERROR(kLogSocket, "Failed to resolve hostname: {}", host);
     }
-    return true;
+    return std::nullopt;
 }
 
 int send_udp_data(socket_t socket, const std::vector<uint8_t>& data,
                   const std::string& host, int port, AddressFamily af) {
     DEGITX_LOG_DEBUG(kLogSocket, "Sending {} bytes to {}:{}", data.size(), host, port);
 
+    const auto ip = udp_destination(host, af);
+    if (!ip) return -1;
+
     sockaddr_storage dest_addr;
-    socklen_t addr_len;
-    if (!build_udp_dest_addr(host, port, af, dest_addr, addr_len)) {
-        return -1;
-    }
+    const socklen_t  addr_len = to_sockaddr({*ip, static_cast<uint16_t>(port)}, af, dest_addr);
 
     const auto bytes_sent =
         sendto(socket, reinterpret_cast<const char*>(data.data()), socket_io_length(data.size()), 0,
@@ -1198,46 +1111,10 @@ int send_udp_data(socket_t socket, const std::vector<uint8_t>& data,
     return static_cast<int>(bytes_sent);  // one datagram: at most 64 KiB
 }
 
-// Build a UDP destination sockaddr straight from a numeric Address — no hostname
-// resolution and no inet_pton, just a memcpy of the raw address bytes. On a
-// DualStack/IPv6 socket an IPv4 address is written as an IPv4-mapped IPv6 address.
-static bool build_udp_dest_addr(const IpAddress& ip, int port, AddressFamily af,
-                                sockaddr_storage& addr, socklen_t& addr_len) {
-    memset(&addr, 0, sizeof(addr));
-    if (ip.is_v6()) {
-        auto* a6 = reinterpret_cast<sockaddr_in6*>(&addr);
-        a6->sin6_family = AF_INET6;
-        a6->sin6_port   = htons(static_cast<uint16_t>(port));
-        memcpy(&a6->sin6_addr, ip.bytes().data(), 16);
-        addr_len = sizeof(sockaddr_in6);
-        return true;
-    }
-    if (ip.is_v4()) {
-        if (af == AddressFamily::IPv4) {
-            auto* a4 = reinterpret_cast<sockaddr_in*>(&addr);
-            a4->sin_family = AF_INET;
-            a4->sin_port   = htons(static_cast<uint16_t>(port));
-            memcpy(&a4->sin_addr, ip.bytes().data(), 4);
-            addr_len = sizeof(sockaddr_in);
-        } else {
-            auto* a6 = reinterpret_cast<sockaddr_in6*>(&addr);
-            a6->sin6_family = AF_INET6;
-            a6->sin6_port   = htons(static_cast<uint16_t>(port));
-            a6->sin6_addr.s6_addr[10] = 0xff;
-            a6->sin6_addr.s6_addr[11] = 0xff;
-            memcpy(&a6->sin6_addr.s6_addr[12], ip.bytes().data(), 4);
-            addr_len = sizeof(sockaddr_in6);
-        }
-        return true;
-    }
-    return false;  // unspecified — nothing to send to
-}
-
 int send_udp_data(socket_t socket, const std::vector<uint8_t>& data,
                   const Address& dest, AddressFamily af) {
     sockaddr_storage dest_addr;
-    socklen_t addr_len;
-    if (!build_udp_dest_addr(dest.ip, dest.port, af, dest_addr, addr_len)) return -1;
+    const socklen_t  addr_len = to_sockaddr(dest, af, dest_addr);
 
     const auto bytes_sent =
         sendto(socket, reinterpret_cast<const char*>(data.data()), socket_io_length(data.size()), 0,
@@ -1295,8 +1172,7 @@ bool set_tcp_notsent_lowat(socket_t socket, int bytes) {
 std::ptrdiff_t send_udp_to(socket_t socket, const void* data, size_t len,
                            const Address& dest, AddressFamily af) {
     sockaddr_storage dest_addr;
-    socklen_t addr_len;
-    if (!build_udp_dest_addr(dest.ip, dest.port, af, dest_addr, addr_len)) return -1;
+    const socklen_t  addr_len = to_sockaddr(dest, af, dest_addr);
 
     const auto sent = sendto(socket, static_cast<const char*>(data), socket_io_length(len), 0,
                              reinterpret_cast<sockaddr*>(&dest_addr), addr_len);
@@ -1324,7 +1200,7 @@ std::ptrdiff_t recv_udp_from(socket_t socket, void* buffer, size_t len, Address&
     const auto received = recvfrom(socket, static_cast<char*>(buffer), socket_io_length(len), 0,
                                    reinterpret_cast<sockaddr*>(&sender_addr), &sender_addr_len);
     if (received != RATS_SOCKET_ERROR) {
-        extract_sender_peer(sender_addr, from);
+        from = address_from_sockaddr(sender_addr).value_or(Address{});
         return received;
     }
 
@@ -1341,16 +1217,6 @@ std::ptrdiff_t recv_udp_from(socket_t socket, void* buffer, size_t len, Address&
 #endif
     DEGITX_LOG_DEBUG(kLogSocket, "Failed to receive datagram: {}", socket_error_string(error));
     return kUdpRecvError;
-}
-
-bool to_sockaddr(const Address& to, AddressFamily af, sockaddr_storage& addr, socklen_t& len) {
-    return build_udp_dest_addr(to.ip, to.port, af, addr, len);
-}
-
-Address address_from_sockaddr(const sockaddr_storage& addr) {
-    Address peer;
-    extract_sender_peer(addr, peer);
-    return peer;
 }
 
 std::vector<uint8_t> receive_udp_data(socket_t socket, size_t buffer_size, Address& sender_peer,
@@ -1450,7 +1316,7 @@ std::vector<uint8_t> receive_udp_data(socket_t socket, size_t buffer_size, Addre
         return {};
     }
 
-    extract_sender_peer(sender_addr, sender_peer);
+    sender_peer = address_from_sockaddr(sender_addr).value_or(Address{});
 
     DEGITX_LOG_DEBUG(kLogSocket, "Received {} bytes from {}", bytes_received,
                      sender_peer.to_string());

@@ -4,6 +4,7 @@
 # reformats it and clears its clang-tidy findings (COMMON_MIGRATION.md, step 0.6b); new files
 # are added when they are created.
 
+src/librats/core/address.h
 src/librats/core/log.h
 src/librats/core/log_output.cpp
 src/librats/core/log_output.h
@@ -19,6 +20,9 @@ src/librats/subsystems/message_json.cpp
 src/librats/subsystems/message_json.h
 src/librats/wire
 tests/bt_test_torrent.h
+tests/test_address.cpp
+tests/test_address.h
+tests/test_address_codec.cpp
 tests/test_dht_krpc.cpp
 tests/test_frame.cpp
 tests/test_handshake.cpp

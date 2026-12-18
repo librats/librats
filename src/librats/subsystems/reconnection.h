@@ -157,7 +157,7 @@ private:
     std::condition_variable wake_;
 
     mutable std::mutex                       mutex_;
-    std::unordered_map<Address, Target>      targets_;  ///< keyed by the peer Address
+    std::unordered_map<Address, Target>      targets_;  ///< keyed by where the peer is dialed
     /// Where each connected peer can be dialed, as last seen: what a lost one is
     /// dialed at. Only with lost_for.
     std::unordered_map<PeerId, std::vector<Address>, PeerId::Hash> known_;

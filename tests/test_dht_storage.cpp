@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include "librats/dht/storage.h"
 #include "librats/dht/dos_blocker.h"
+#include "test_address.h"
 
 #include <chrono>
 
@@ -16,7 +17,7 @@ TimePoint at_sec(int s) { return TimePoint{} + std::chrono::seconds(s); }
 
 TEST(DhtTokenManager, GeneratedTokenVerifies) {
     TokenManager tok;
-    const Address peer("1.2.3.4", 6881);
+    const Address peer = make_address("1.2.3.4", 6881);
     const InfoHash ih = hash_of(0xAA);
 
     const std::string t = tok.generate(peer, ih, at_min(0));
@@ -26,19 +27,19 @@ TEST(DhtTokenManager, GeneratedTokenVerifies) {
 
 TEST(DhtTokenManager, RejectsWrongToken) {
     TokenManager tok;
-    const Address peer("1.2.3.4", 6881);
+    const Address peer = make_address("1.2.3.4", 6881);
     const InfoHash ih = hash_of(0xAA);
     const std::string t = tok.generate(peer, ih, at_min(0));
 
     EXPECT_FALSE(tok.verify(peer, ih, "bogus", at_min(0)));
     EXPECT_FALSE(tok.verify(peer, ih, "", at_min(0)));
-    EXPECT_FALSE(tok.verify(Address("9.9.9.9", 6881), ih, t, at_min(0)));  // different ip
+    EXPECT_FALSE(tok.verify(make_address("9.9.9.9", 6881), ih, t, at_min(0)));  // different ip
     EXPECT_FALSE(tok.verify(peer, hash_of(0xBB), t, at_min(0)));           // different info-hash
 }
 
 TEST(DhtTokenManager, TokenSurvivesOneRotationThenExpires) {
     TokenManager tok;
-    const Address peer("1.2.3.4", 6881);
+    const Address peer = make_address("1.2.3.4", 6881);
     const InfoHash ih = hash_of(0xAA);
     const std::string t = tok.generate(peer, ih, at_min(0));
 
@@ -49,7 +50,7 @@ TEST(DhtTokenManager, TokenSurvivesOneRotationThenExpires) {
 TEST(DhtPeerStore, StoreGetDedupAndExpire) {
     PeerStore store;
     const InfoHash ih = hash_of(0x11);
-    const Address a("5.5.5.1", 100), b("5.5.5.2", 200);
+    const Address a = make_address("5.5.5.1", 100), b = make_address("5.5.5.2", 200);
 
     store.store(ih, a, at_min(0));
     store.store(ih, a, at_min(0));   // duplicate → no growth

@@ -3,7 +3,7 @@
 #include "librats/transport/stream_transport.h"
 #include "librats/transport/tcp_link.h"
 #include "librats/transport/udp_streams.h"
-#include "librats/core/ip_address.h"
+#include "librats/core/address.h"
 #include "librats/core/log.h"
 #include "librats/util/network_utils.h"
 

@@ -8,6 +8,9 @@
 #include "librats/subsystems/relay_service.h"
 #include "librats/core/log.h"
 #include "librats/util/network_utils.h"
+#include "librats/wire/address_codec.h"
+
+#include <degitx/core/byte_io.hpp>
 
 #include <algorithm>
 #include <cstring>
@@ -38,7 +41,7 @@ constexpr size_t kMaxServersPerMessage = 64;
 
 /// The longest honest message: a full Peers, or a full Watched.
 constexpr size_t kMaxMessageSize =
-    (std::max)(3 + kMaxPeersPerMessage * (PeerId::kSize + 1 + kMaxEndpoints * (1 + 16 + 2)),
+    (std::max)(3 + kMaxPeersPerMessage * (PeerId::kSize + 1 + kMaxEndpoints * kMaxAddressSize),
                4 + Rendezvous::kWatchesAtMost * (std::tuple_size_v<Rendezvous::Key> + 2));
 
 /// How often the worker looks at what is due, at most this far apart.
@@ -48,55 +51,12 @@ constexpr auto kTick = std::chrono::milliseconds(250);
 /// if what was said first went out before the way did (a VPN still connecting).
 constexpr auto kSpeakAgain = std::chrono::seconds(2);
 
-void put_u16(Bytes& out, uint16_t v) {
-    out.push_back(static_cast<uint8_t>(v >> 8));
-    out.push_back(static_cast<uint8_t>(v));
-}
-
-/// [u8 ip_len][ip][u16 port]
-void put_endpoint(Bytes& out, const Address& a) {
-    const ByteView ip = a.ip.bytes();
-    out.push_back(static_cast<uint8_t>(ip.size()));
-    out.insert(out.end(), ip.begin(), ip.end());
-    put_u16(out, a.port);
-}
-
-/// A message's body, read front to back.
-struct Reader {
-    const uint8_t* p;
-    size_t         n;
-
-    explicit Reader(ByteView body) : p(body.data()), n(body.size()) {}
-    /// The next `k` bytes; null past the end.
-    const uint8_t* take(size_t k) {
-        if (n < k) return nullptr;
-        const uint8_t* at = p;
-        p += k;
-        n -= k;
-        return at;
-    }
-    /// An endpoint (put_endpoint()): false if the message is malformed; `out`
-    /// none for one that names nowhere to dial.
-    bool endpoint(std::optional<Address>& out) {
-        out.reset();
-        const uint8_t* len = take(1);
-        if (!len || (*len != 4 && *len != 16)) return false;
-        const uint8_t* ip_p = take(*len);
-        const uint8_t* port_p = take(2);
-        if (!ip_p || !port_p) return false;
-        const auto ip = IpAddress::from_bytes(ByteView(ip_p, *len));
-        const uint16_t port = static_cast<uint16_t>((port_p[0] << 8) | port_p[1]);
-        if (ip && !ip->is_any() && port != 0) out = Address{*ip, port};
-        return true;
-    }
-};
-
 /// Where a peer may be dialed, best first: the endpoint its UDP packets come
 /// from, then what it identified itself with.
 std::vector<Address> endpoints_of(const PeerInfo& info) {
     std::vector<Address> out;
     auto add = [&](const Address& a) {
-        if (out.size() < kMaxEndpoints && a.port != 0 && !a.ip.is_any() &&
+        if (out.size() < kMaxEndpoints && is_dialable(a) &&
             std::find(out.begin(), out.end(), a) == out.end())
             out.push_back(a);
     };
@@ -105,7 +65,7 @@ std::vector<Address> endpoints_of(const PeerInfo& info) {
     return out;
 }
 
-std::optional<Address> resolve(const HostEndpoint& at) {
+std::optional<Address> resolve(const HostAddress& at) {
     if (auto ip = IpAddress::parse(at.host)) return Address{*ip, at.port};
     std::string ip = network_utils::resolve_hostname(at.host);
     if (ip.empty()) ip = network_utils::resolve_hostname_v6(at.host);
@@ -132,12 +92,9 @@ std::vector<Address> Rendezvous::choose(const Key& key, const std::vector<Addres
             continue;
         // SHA-256(key ‖ ip): its first eight bytes, big-endian.
         Bytes input(key.begin(), key.end());
-        const ByteView ip = at.ip.bytes();
-        input.insert(input.end(), ip.begin(), ip.end());
+        degitx::append_bytes(input, at.ip.bytes());
         const Sha256Digest hash = sha256(input);
-        uint64_t rank = 0;
-        for (size_t i = 0; i < 8; ++i) rank = (rank << 8) | hash[i];
-        ranked.push_back({rank, at});
+        ranked.push_back({degitx::load_be<uint64_t>(hash.data()), at});
     }
     std::sort(ranked.begin(), ranked.end(),
               [](const Ranked& a, const Ranked& b) { return a.rank > b.rank; });
@@ -157,7 +114,7 @@ Rendezvous::Rendezvous(Config config) : config_(std::move(config)) {
                          [&](const Watch& w) { return w.key == hashed; }))
             watched_.push_back({hashed, key});
     }
-    for (const HostEndpoint& at : config_.servers)
+    for (const HostAddress& at : config_.servers)
         server_dials_.push_back(ServerDial{at, std::nullopt, {}, config_.redial});
 }
 
@@ -614,11 +571,11 @@ void Rendezvous::on_unregister(const PeerId& peer, const Key& key) {
 }
 
 void Rendezvous::on_watch(const PeerId& peer, ByteView body) {
-    Reader read(body);
-    const uint8_t* count_p = read.take(2);
-    if (!count_p) return;
-    const size_t count = (size_t(count_p[0]) << 8) | count_p[1];
-    if (count > kWatchesAtMost || read.n != count * std::tuple_size_v<Key>) return;
+    degitx::ByteReader in(body.as_bytes());
+    const auto count = in.read_be<uint16_t>();
+    // Exactly the keys it names: each read below is then in range.
+    if (!count || *count > kWatchesAtMost || in.remaining() != *count * std::tuple_size_v<Key>)
+        return;
     std::vector<std::pair<Key, size_t>> answer;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -635,9 +592,11 @@ void Rendezvous::on_watch(const PeerId& peer, ByteView body) {
             watches_of_.erase(old);
         }
         std::vector<Key> kept;
-        for (size_t i = 0; i < count; ++i) {
+        for (size_t i = 0; i < *count; ++i) {
             Key key;
-            std::memcpy(key.data(), read.take(key.size()), key.size());
+            const auto key_in = in.read_bytes(key.size());
+            if (!key_in) break;
+            std::memcpy(key.data(), key_in->data(), key.size());
             if (kept.size() >= config_.max_watches_per_peer || watch_count_ >= config_.max_watches)
                 break;
             if (std::find(kept.begin(), kept.end(), key) != kept.end()) continue;
@@ -692,31 +651,33 @@ void Rendezvous::send_told(const Tell& tell) {
         for (const auto& [key, n] : told) {
             if (count == kWatchesAtMost) break;  // never more: one per key watched
             message.insert(message.end(), key.begin(), key.end());
-            put_u16(message, static_cast<uint16_t>((std::min)(n, size_t(0xFFFF))));
+            degitx::append_be(message, static_cast<uint16_t>((std::min)(n, size_t(0xFFFF))));
             ++count;
         }
-        message[2] = static_cast<uint8_t>(count >> 8);
-        message[3] = static_cast<uint8_t>(count);
+        degitx::store_be(message.data() + 2, static_cast<uint16_t>(count));
         network_->send(watcher, MessageType::Rendezvous, ByteView(message));
     }
 }
 
 void Rendezvous::on_watched_told(const PeerId& server, ByteView body) {
     if (!is_server(server)) return;
-    Reader read(body);
-    const uint8_t* count_p = read.take(2);
-    if (!count_p) return;
-    const size_t count = (size_t(count_p[0]) << 8) | count_p[1];
-    if (count > kWatchesAtMost || read.n != count * (std::tuple_size_v<Key> + 2)) return;
+    degitx::ByteReader in(body.as_bytes());
+    const auto count = in.read_be<uint16_t>();
+    // Exactly the entries it names: each read below is then in range.
+    if (!count || *count > kWatchesAtMost ||
+        in.remaining() != *count * (std::tuple_size_v<Key> + 2))
+        return;
     Changes changes;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!running_.load()) return;
-        for (size_t i = 0; i < count; ++i) {
+        for (size_t i = 0; i < *count; ++i) {
             Key key;
-            std::memcpy(key.data(), read.take(key.size()), key.size());
-            const uint8_t* n_p = read.take(2);
-            const size_t n = (size_t(n_p[0]) << 8) | n_p[1];
+            const auto key_in = in.read_bytes(key.size());
+            const auto n_in   = in.read_be<uint16_t>();
+            if (!key_in || !n_in) return;
+            std::memcpy(key.data(), key_in->data(), key.size());
+            const size_t n = *n_in;
             if (std::none_of(watched_.begin(), watched_.end(),
                              [&](const Watch& w) { return w.key == key; }))
                 continue;  // no longer watched
@@ -813,7 +774,7 @@ void Rendezvous::tell_servers(const PeerId& peer) {
             continue;
         const std::vector<Address> endpoints = endpoints_of(info);
         if (endpoints.empty()) continue;
-        put_endpoint(out, endpoints.front());
+        append_address(out, endpoints.front());
         ++count;
     }
     if (count == 0) return;
@@ -834,7 +795,7 @@ Bytes Rendezvous::peers_message(
         const auto& raw = id.bytes();
         out.insert(out.end(), raw.begin(), raw.end());
         out.push_back(static_cast<uint8_t>(endpoints.size()));
-        for (const Address& a : endpoints) put_endpoint(out, a);
+        for (const Address& a : endpoints) append_address(out, a);
         ++count;
     }
     out[2] = count;
@@ -842,25 +803,25 @@ Bytes Rendezvous::peers_message(
 }
 
 void Rendezvous::on_peers(const PeerId& server, ByteView body, bool moved) {
-    if (!is_server(server) || body.empty()) return;
-    Reader read(body);
+    if (!is_server(server)) return;
+    degitx::ByteReader in(body.as_bytes());
     struct Told {
         PeerId               id;
         std::vector<Address> endpoints;
     };
     std::vector<Told> told;
-    const uint8_t count = *read.take(1);
+    const uint8_t count = in.read_be<uint8_t>().value_or(0);
     for (uint8_t i = 0; i < count && i < kMaxPeersPerMessage; ++i) {
-        const uint8_t* id_p = read.take(PeerId::kSize);
-        const uint8_t* n_p = read.take(1);
-        if (!id_p || !n_p || *n_p > kMaxEndpoints) return;
-        const auto id = PeerId::from_bytes(ByteView(id_p, PeerId::kSize));
+        const auto id_in = in.read_bytes(PeerId::kSize);
+        const auto n     = in.read_be<uint8_t>();
+        if (!id_in || !n || *n > kMaxEndpoints) return;
+        const auto id = PeerId::from_bytes(to_uint8(*id_in));
         if (!id) return;
         Told peer{*id, {}};
-        for (uint8_t e = 0; e < *n_p; ++e) {
-            std::optional<Address> at;
-            if (!read.endpoint(at)) return;
-            if (at) peer.endpoints.push_back(*at);
+        for (uint8_t e = 0; e < *n; ++e) {
+            const auto at = read_address(in);
+            if (!at) return;
+            if (is_dialable(*at)) peer.endpoints.push_back(*at);
         }
         told.push_back(std::move(peer));
     }
@@ -891,15 +852,15 @@ void Rendezvous::on_peers(const PeerId& server, ByteView body, bool moved) {
 }
 
 void Rendezvous::on_servers_told(const PeerId& server, ByteView body) {
-    if (servers_handlers_.empty() || !is_server(server) || body.empty()) return;
-    Reader read(body);
-    const uint8_t count = *read.take(1);
+    if (servers_handlers_.empty() || !is_server(server)) return;
+    degitx::ByteReader in(body.as_bytes());
+    const uint8_t count = in.read_be<uint8_t>().value_or(0);
     if (count > kMaxServersPerMessage) return;
     std::vector<Address> servers;
     for (uint8_t i = 0; i < count; ++i) {
-        std::optional<Address> at;
-        if (!read.endpoint(at)) return;
-        if (at && std::find(servers.begin(), servers.end(), *at) == servers.end())
+        const auto at = read_address(in);
+        if (!at) return;
+        if (is_dialable(*at) && std::find(servers.begin(), servers.end(), *at) == servers.end())
             servers.push_back(*at);
     }
     if (servers.empty()) return;
@@ -938,7 +899,7 @@ void Rendezvous::choose_servers() {
         server_dials_[i].resolved = resolved;
     }
     std::vector<Address> candidates;
-    for (const HostEndpoint& at : config_.candidates) {
+    for (const HostAddress& at : config_.candidates) {
         if (!running_.load()) return;
         // Resolving blocks: not under the lock a reactor thread takes.
         if (const std::optional<Address> resolved = resolve(at)) candidates.push_back(*resolved);
@@ -956,7 +917,7 @@ void Rendezvous::choose_servers() {
                         [&](const ServerDial& s) { return s.resolved == at; }))
             continue;
         server_dials_.push_back(
-            ServerDial{HostEndpoint(at.ip.to_string(), at.port), at, {}, config_.redial});
+            ServerDial{HostAddress{at.ip.to_string(), at.port}, at, {}, config_.redial});
     }
     DEGITX_LOG_INFO(kLogRendezvous, "Chose {} of {} server(s) known", chosen.size(),
                     candidates.size());
@@ -969,7 +930,7 @@ void Rendezvous::dial_servers(Clock::time_point now) {
     for (const PeerInfo& info : network_->peers())
         connected.insert(connected.end(), info.addresses.begin(), info.addresses.end());
     for (size_t i = 0; i < server_dials_.size(); ++i) {
-        HostEndpoint at;
+        HostAddress at;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             ServerDial& server = server_dials_[i];
