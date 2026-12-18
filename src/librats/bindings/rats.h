@@ -448,7 +448,8 @@ typedef void (*rats_topic_cb)(void* user, const char* peer_id, const char* topic
 
 /** Enable before start. */
 RATS_API rats_error_t rats_enable_pubsub(rats_t node);
-/** Subscribe to a topic; one handler per topic, a second subscribe replaces it. */
+/** Subscribe to a topic; one handler per topic, a second subscribe replaces it.
+ *  A topic is at most 65535 bytes long, here and in rats_publish(). */
 RATS_API rats_error_t rats_subscribe(rats_t node, const char* topic, rats_topic_cb cb, void* user);
 RATS_API rats_error_t rats_unsubscribe(rats_t node, const char* topic);
 /** Publish to every subscriber of the topic. */

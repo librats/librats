@@ -3,35 +3,57 @@
 #include "librats/util/fs.h"
 #include "librats/core/log.h"
 
+#include <degitx/core/byte_io.hpp>
 #include <degitx/core/crc.hpp>
 #include <degitx/json/parse.hpp>
 #include <degitx/json/writer.hpp>
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cerrno>
 #include <format>
+#include <optional>
 #include <span>
 #include <cstring>
 #include <cstdlib>
 #include <cstdio>
-
-// Define logging module for this file
+#include <string_view>
 
 namespace librats {
 
 namespace {
 
-void put_u32(std::vector<uint8_t>& b, uint32_t v) {
-    for (int i = 3; i >= 0; --i) b.push_back(static_cast<uint8_t>((v >> (i * 8)) & 0xFF));
+constexpr std::string_view kFileMagic      = "RATS";
+constexpr uint32_t         kFileVersion    = 1;
+constexpr size_t           kFileHeaderSize = 4 + 4 + 4;  // magic, version, entry count
+
+// CRC-32 (zlib's) over key + type + data + timestamp (big-endian) + origin + deleted flag.
+// Computed piece by piece: an entry is checked on every receipt, and its value may be a
+// megabyte that has no reason to be copied for it.
+uint32_t checksum_of(const StorageEntry& entry) {
+    const auto type = static_cast<uint8_t>(entry.type);
+    std::array<uint8_t, 8> timestamp;
+    degitx::store_be(timestamp.data(), entry.timestamp_ms);
+    const uint8_t deleted = entry.deleted ? 1 : 0;
+
+    uint32_t crc = degitx::crc32(entry.key);
+    crc = degitx::crc32(std::as_bytes(std::span{&type, 1}), crc);
+    crc = degitx::crc32(std::as_bytes(std::span{entry.data}), crc);
+    crc = degitx::crc32(std::as_bytes(std::span{timestamp}), crc);
+    crc = degitx::crc32(entry.origin_peer_id, crc);
+    return degitx::crc32(std::as_bytes(std::span{&deleted, 1}), crc);
 }
 
-void write_u32(uint8_t* p, uint32_t v) {
-    for (int i = 0; i < 4; ++i) p[i] = static_cast<uint8_t>((v >> ((3 - i) * 8)) & 0xFF);
+// A field of an entry: [length:u32][bytes].
+template <class Container>
+void append_field(std::vector<uint8_t>& out, const Container& field) {
+    degitx::append_be(out, static_cast<uint32_t>(field.size()));
+    out.insert(out.end(), field.begin(), field.end());
 }
-
-uint32_t read_u32(const uint8_t* p) {
-    return (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) |
-           (static_cast<uint32_t>(p[2]) << 8)  |  static_cast<uint32_t>(p[3]);
+std::optional<std::string_view> read_field(degitx::ByteReader& in) {
+    const auto size = in.read_be<uint32_t>();
+    return size ? in.read_string(*size) : std::nullopt;
 }
 
 } // namespace
@@ -41,36 +63,11 @@ uint32_t read_u32(const uint8_t* p) {
 //=============================================================================
 
 void StorageEntry::calculate_checksum() {
-    // CRC-32 (zlib's) over key + type + data + timestamp + peer_id + deleted flag
-    std::vector<uint8_t> buffer;
-
-    // Add key
-    buffer.insert(buffer.end(), key.begin(), key.end());
-
-    // Add type
-    buffer.push_back(static_cast<uint8_t>(type));
-
-    // Add data
-    buffer.insert(buffer.end(), data.begin(), data.end());
-
-    // Add timestamp (8 bytes, big endian)
-    for (int i = 7; i >= 0; i--) {
-        buffer.push_back(static_cast<uint8_t>((timestamp_ms >> (i * 8)) & 0xFF));
-    }
-
-    // Add peer_id
-    buffer.insert(buffer.end(), origin_peer_id.begin(), origin_peer_id.end());
-
-    // Add deleted flag
-    buffer.push_back(deleted ? 1 : 0);
-
-    checksum = degitx::crc32(std::as_bytes(std::span{buffer}));
+    checksum = checksum_of(*this);
 }
 
 bool StorageEntry::verify_checksum() const {
-    StorageEntry temp = *this;
-    temp.calculate_checksum();
-    return temp.checksum == checksum;
+    return checksum_of(*this) == checksum;
 }
 
 size_t StorageEntry::serialized_size() const {
@@ -91,30 +88,20 @@ void StorageEntry::serialize_into(std::vector<uint8_t>& buffer) const {
     // [data_length bytes] data
     // [4 bytes] checksum
 
-    const uint32_t key_len     = static_cast<uint32_t>(key.size());
-    const uint32_t peer_id_len = static_cast<uint32_t>(origin_peer_id.size());
-    const uint32_t data_len    = static_cast<uint32_t>(data.size());
-    const uint32_t total_len   = 4 + key_len + 1 + 1 + 8 + 4 + peer_id_len + 4 + data_len + 4;
-
     // Deliberately no reserve() here. Appending entry after entry into one
     // buffer is the whole point of this overload, and a reserve() of exactly
     // what the next entry needs re-allocates on every single call — turning the
     // batch into O(n^2) copying. The vector's own geometric growth is what makes
     // the append amortised; callers that know the total up front (serialize(),
     // the snapshot chunk) reserve once, outside the loop.
-    put_u32(buffer, total_len);
-    put_u32(buffer, key_len);
-    buffer.insert(buffer.end(), key.begin(), key.end());
+    degitx::append_be(buffer, static_cast<uint32_t>(serialized_size() - 4));
+    append_field(buffer, key);
     buffer.push_back(static_cast<uint8_t>(type));
     buffer.push_back(deleted ? 1 : 0);
-    for (int i = 7; i >= 0; i--) {
-        buffer.push_back(static_cast<uint8_t>((timestamp_ms >> (i * 8)) & 0xFF));
-    }
-    put_u32(buffer, peer_id_len);
-    buffer.insert(buffer.end(), origin_peer_id.begin(), origin_peer_id.end());
-    put_u32(buffer, data_len);
-    buffer.insert(buffer.end(), data.begin(), data.end());
-    put_u32(buffer, checksum);
+    degitx::append_be(buffer, timestamp_ms);
+    append_field(buffer, origin_peer_id);
+    append_field(buffer, data);
+    degitx::append_be(buffer, checksum);
 }
 
 std::vector<uint8_t> StorageEntry::serialize() const {
@@ -128,66 +115,38 @@ bool StorageEntry::deserialize(const uint8_t* buffer, size_t size, size_t offset
                                StorageEntry& entry, size_t& bytes_read) {
     bytes_read = 0;
 
-    if (offset > size || size - offset < 4) return false;
-
     // The entry declares its own length; every field below is read against that
     // end rather than against the end of the buffer, so an entry can neither
     // overrun the buffer nor reach into the entry that follows it in a batch.
-    const uint32_t total_len = read_u32(buffer + offset);
-    if (size - offset - 4 < total_len) return false;
+    degitx::ByteReader in(ByteView(buffer, size).as_bytes());
+    if (!in.skip(offset)) return false;
+    const auto total_len = in.read_be<uint32_t>();
+    const auto body      = total_len ? in.read_bytes(*total_len) : std::nullopt;
+    if (!body) return false;
 
-    size_t       pos = offset + 4;
-    const size_t end = pos + total_len;
+    degitx::ByteReader fields(*body);
+    const auto key          = read_field(fields);
+    const auto type         = fields.read_be<uint8_t>();
+    const auto deleted      = fields.read_be<uint8_t>();
+    const auto timestamp_ms = fields.read_be<uint64_t>();
+    const auto origin       = read_field(fields);
+    const auto data         = read_field(fields);
+    const auto checksum     = fields.read_be<uint32_t>();
+    // Once a field is missing the reads after it are meaningless, which is as
+    // well: nothing is taken unless every one of them was there.
+    if (!key || !type || !deleted || !timestamp_ms || !origin || !data || !checksum) return false;
 
-    // Reads the next `n` bytes if the entry still declares that many.
-    const auto take = [&](size_t n) -> const uint8_t* {
-        if (end - pos < n) return nullptr;
-        const uint8_t* p = buffer + pos;
-        pos += n;
-        return p;
-    };
-
-    const uint8_t* p = take(4);
-    if (!p) return false;
-    const uint32_t key_len = read_u32(p);
-
-    p = take(key_len);
-    if (!p) return false;
-    entry.key.assign(reinterpret_cast<const char*>(p), key_len);
-
-    p = take(2);   // type + deleted flag
-    if (!p) return false;
-    entry.type    = static_cast<StorageValueType>(p[0]);
-    entry.deleted = p[1] != 0;
-
-    p = take(8);
-    if (!p) return false;
-    entry.timestamp_ms = 0;
-    for (int i = 0; i < 8; i++) entry.timestamp_ms = (entry.timestamp_ms << 8) | p[i];
-
-    p = take(4);
-    if (!p) return false;
-    const uint32_t peer_id_len = read_u32(p);
-
-    p = take(peer_id_len);
-    if (!p) return false;
-    entry.origin_peer_id.assign(reinterpret_cast<const char*>(p), peer_id_len);
-
-    p = take(4);
-    if (!p) return false;
-    const uint32_t data_len = read_u32(p);
-
-    p = take(data_len);
-    if (!p) return false;
-    entry.data.assign(p, p + data_len);
-
-    p = take(4);
-    if (!p) return false;
-    entry.checksum = read_u32(p);
+    entry.key            = *key;
+    entry.type           = static_cast<StorageValueType>(*type);
+    entry.deleted        = *deleted != 0;
+    entry.timestamp_ms   = *timestamp_ms;
+    entry.origin_peer_id = *origin;
+    entry.data.assign(data->begin(), data->end());
+    entry.checksum       = *checksum;
 
     // Trailing bytes inside the declared length are skipped, not rejected: that
     // is what lets a field be appended to the format without a version bump.
-    bytes_read = end - offset;
+    bytes_read = 4 + body->size();
     return true;
 }
 
@@ -938,7 +897,7 @@ void StorageManager::on_storage_message(const PeerId& from, ByteView payload) {
         // [3][flags:u8][count:u32][entry]*
         if (n < 6) return;
         const bool     last  = (p[1] & FLAG_LAST) != 0;
-        const uint32_t count = read_u32(p + 2);
+        const auto     count = degitx::load_be<uint32_t>(p + 2);
 
         const uint32_t applied = apply_chunk(from, p + 6, n - 6, count);
         if (applied > 0) mark_dirty();
@@ -1038,19 +997,13 @@ void StorageManager::on_peer_writable(const PeerId& peer_id) {
 
 std::vector<uint8_t> StorageManager::serialize_value(int64_t value) const {
     std::vector<uint8_t> data(8);
-    for (size_t i = 0; i < 8; i++) {
-        data[i] = static_cast<uint8_t>((value >> ((7 - i) * 8)) & 0xFF);
-    }
+    degitx::store_be(data.data(), value);
     return data;
 }
 
 std::vector<uint8_t> StorageManager::serialize_value(double value) const {
     std::vector<uint8_t> data(8);
-    uint64_t bits;
-    std::memcpy(&bits, &value, sizeof(double));
-    for (size_t i = 0; i < 8; i++) {
-        data[i] = static_cast<uint8_t>((bits >> ((7 - i) * 8)) & 0xFF);
-    }
+    degitx::store_be(data.data(), std::bit_cast<uint64_t>(value));
     return data;
 }
 
@@ -1060,25 +1013,12 @@ std::vector<uint8_t> StorageManager::serialize_value(const std::string& value) c
 
 int64_t StorageManager::deserialize_int64(const std::vector<uint8_t>& data) const {
     if (data.size() < 8) return 0;
-
-    int64_t value = 0;
-    for (size_t i = 0; i < 8; i++) {
-        value = (value << 8) | data[i];
-    }
-    return value;
+    return degitx::load_be<int64_t>(data.data());
 }
 
 double StorageManager::deserialize_double(const std::vector<uint8_t>& data) const {
     if (data.size() < 8) return 0.0;
-
-    uint64_t bits = 0;
-    for (size_t i = 0; i < 8; i++) {
-        bits = (bits << 8) | data[i];
-    }
-
-    double value;
-    std::memcpy(&value, &bits, sizeof(double));
-    return value;
+    return std::bit_cast<double>(degitx::load_be<uint64_t>(data.data()));
 }
 
 std::string StorageManager::deserialize_string(const std::vector<uint8_t>& data) const {
@@ -1278,7 +1218,7 @@ StorageManager::ChunkResult StorageManager::stream_snapshot_chunk(const PeerId& 
     }
 
     if (done) msg[1] = FLAG_LAST;
-    write_u32(msg.data() + 2, count);
+    degitx::store_be(msg.data() + 2, count);
 
     const bool room = network_->send(peer, MessageType::Storage, ByteView(msg));
 
@@ -1370,31 +1310,12 @@ Status StorageManager::write_data_file() {
             if (written && fwrite(data, 1, size, file) != size) written = false;
         };
 
-        // Write file header
-        // Magic: "RATS" (4 bytes)
-        // Version: 1 (4 bytes)
-        // Entry count (4 bytes)
-        const char* magic = "RATS";
-        uint32_t version = 1;
-        uint32_t entry_count = static_cast<uint32_t>(entries_.size());
-
-        write_bytes(magic, 4);
-
-        uint8_t version_bytes[4] = {
-            static_cast<uint8_t>((version >> 24) & 0xFF),
-            static_cast<uint8_t>((version >> 16) & 0xFF),
-            static_cast<uint8_t>((version >> 8) & 0xFF),
-            static_cast<uint8_t>(version & 0xFF)
-        };
-        write_bytes(version_bytes, 4);
-
-        uint8_t count_bytes[4] = {
-            static_cast<uint8_t>((entry_count >> 24) & 0xFF),
-            static_cast<uint8_t>((entry_count >> 16) & 0xFF),
-            static_cast<uint8_t>((entry_count >> 8) & 0xFF),
-            static_cast<uint8_t>(entry_count & 0xFF)
-        };
-        write_bytes(count_bytes, 4);
+        // [magic][version:u32][entry count:u32], then the entries.
+        std::array<uint8_t, kFileHeaderSize> header;
+        std::memcpy(header.data(), kFileMagic.data(), kFileMagic.size());
+        degitx::store_be(header.data() + 4, kFileVersion);
+        degitx::store_be(header.data() + 8, static_cast<uint32_t>(entries_.size()));
+        write_bytes(header.data(), header.size());
 
         // Write each entry, reusing one buffer rather than allocating per entry.
         std::vector<uint8_t> serialized;
@@ -1448,33 +1369,23 @@ Status StorageManager::read_data_file() {
         free_file_buffer(file_data);
 
         // Read header
-        if (buffer.size() < 12)
+        if (buffer.size() < kFileHeaderSize)
             return Error{Errc::data_corrupted,
                          std::format("'{}' is {} bytes, shorter than its header", data_path, buffer.size())};
 
-        // Check magic
-        if (buffer[0] != 'R' || buffer[1] != 'A' || buffer[2] != 'T' || buffer[3] != 'S')
+        if (std::memcmp(buffer.data(), kFileMagic.data(), kFileMagic.size()) != 0)
             return Error{Errc::data_corrupted, std::format("'{}' is not a librats store", data_path)};
 
-        // Read version
-        uint32_t version = (static_cast<uint32_t>(buffer[4]) << 24) |
-                          (static_cast<uint32_t>(buffer[5]) << 16) |
-                          (static_cast<uint32_t>(buffer[6]) << 8) |
-                          static_cast<uint32_t>(buffer[7]);
-
-        if (version != 1)
+        const auto version = degitx::load_be<uint32_t>(buffer.data() + 4);
+        if (version != kFileVersion)
             return Error{Errc::unsupported,
-                         std::format("'{}' is a version {} store; this build reads version 1", data_path, version)};
+                         std::format("'{}' is a version {} store; this build reads version {}", data_path, version, kFileVersion)};
 
-        // Read entry count
-        uint32_t entry_count = (static_cast<uint32_t>(buffer[8]) << 24) |
-                              (static_cast<uint32_t>(buffer[9]) << 16) |
-                              (static_cast<uint32_t>(buffer[10]) << 8) |
-                              static_cast<uint32_t>(buffer[11]);
+        const auto entry_count = degitx::load_be<uint32_t>(buffer.data() + 8);
 
         // Read entries
         entries_.clear();
-        size_t offset = 12;
+        size_t offset = kFileHeaderSize;
 
         for (uint32_t i = 0; i < entry_count && offset < buffer.size(); i++) {
             StorageEntry entry;

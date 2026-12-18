@@ -719,7 +719,7 @@ rats_error_t rats_enable_pubsub(rats_t node) {
 }
 
 rats_error_t rats_subscribe(rats_t node, const char* topic, rats_topic_cb cb, void* user) {
-    if (!topic || !cb) return fail(RATS_ERR_INVALID_ARG);
+    if (!topic || !cb || std::strlen(topic) > PubSub::kMaxTopicSize) return fail(RATS_ERR_INVALID_ARG);
     if (!node->pubsub) return fail(RATS_ERR_NOT_ENABLED);
     node->pubsub->subscribe(topic, [node, cb, user](const PeerId& from, const std::string& t,
                                                     ByteView data) {
@@ -737,7 +737,8 @@ rats_error_t rats_unsubscribe(rats_t node, const char* topic) {
 }
 
 rats_error_t rats_publish(rats_t node, const char* topic, const void* data, size_t len) {
-    if (!topic || (!data && len)) return fail(RATS_ERR_INVALID_ARG);
+    if (!topic || (!data && len) || std::strlen(topic) > PubSub::kMaxTopicSize)
+        return fail(RATS_ERR_INVALID_ARG);
     if (!node->pubsub) return fail(RATS_ERR_NOT_ENABLED);
     node->pubsub->publish(topic, bytes(data, len));
     return RATS_OK;

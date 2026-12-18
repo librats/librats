@@ -2,9 +2,12 @@
 #include "librats/node/node_context.h"
 #include "librats/core/log.h"
 
+#include <degitx/core/byte_io.hpp>
 #include <degitx/sys/random.hpp>
 
 #include <algorithm>
+#include <optional>
+#include <string_view>
 #include <tuple>
 
 namespace librats {
@@ -24,66 +27,77 @@ enum : uint8_t {
 
 constexpr size_t kIdSize = PeerId::kSize + 8;  // origin(32) || seqno(u64) = 40 bytes
 
-void put_u16(Bytes& b, uint16_t v) {
-    b.push_back(static_cast<uint8_t>(v >> 8));
-    b.push_back(static_cast<uint8_t>(v & 0xFF));
+/// [topic_len:u16][topic]. The size was checked where the topic entered (topic_fits).
+void append_topic(Bytes& out, const std::string& topic) {
+    degitx::append_be(out, static_cast<uint16_t>(topic.size()));
+    out.insert(out.end(), topic.begin(), topic.end());
 }
-void put_u64(Bytes& b, uint64_t v) { for (int i = 7; i >= 0; --i) b.push_back((v >> (i * 8)) & 0xFF); }
-void put_topic(Bytes& b, const std::string& t) {
-    put_u16(b, static_cast<uint16_t>(t.size()));
-    b.insert(b.end(), t.begin(), t.end());
+std::optional<std::string> read_topic(degitx::ByteReader& in) {
+    const auto size = in.read_be<uint16_t>();
+    if (!size) return std::nullopt;
+    const auto topic = in.read_string(*size);
+    if (!topic) return std::nullopt;
+    return std::string(*topic);
+}
+
+bool topic_fits(const std::string& topic) {
+    if (topic.size() <= PubSub::kMaxTopicSize) return true;
+    DEGITX_LOG_ERROR(kLogPubsub, "A topic name of {} bytes is longer than the {} allowed",
+                     topic.size(), PubSub::kMaxTopicSize);
+    return false;
+}
+
+/// [count:u16][id:40]*
+void append_ids(Bytes& out, const std::vector<std::string>& ids) {
+    const size_t count = std::min<size_t>(ids.size(), 0xFFFF);
+    degitx::append_be(out, static_cast<uint16_t>(count));
+    for (size_t i = 0; i < count; ++i) out.insert(out.end(), ids[i].begin(), ids[i].end());
+}
+std::optional<std::vector<std::string>> read_ids(degitx::ByteReader& in) {
+    const auto count = in.read_be<uint16_t>();
+    // Every id the message names has to be in it before any is taken.
+    if (!count || in.remaining() < size_t{*count} * kIdSize) return std::nullopt;
+    std::vector<std::string> ids;
+    ids.reserve(*count);
+    for (uint16_t i = 0; i < *count; ++i) ids.emplace_back(*in.read_string(kIdSize));
+    return ids;
 }
 
 /// The dedup / cache key for a message: its origin id followed by the origin's
 /// per-message sequence number. Globally unique without a clock or hash.
 std::string make_id(const PeerId& origin, uint64_t seqno) {
     std::string id(reinterpret_cast<const char*>(origin.bytes().data()), PeerId::kSize);
-    for (int i = 7; i >= 0; --i) id.push_back(static_cast<char>((seqno >> (i * 8)) & 0xFF));
+    degitx::append_be(id, seqno);
     return id;
 }
-
-struct Reader {
-    const uint8_t* p;
-    const uint8_t* end;
-    bool ok = true;
-
-    uint8_t  u8()  { if (p >= end) { ok = false; return 0; } return *p++; }
-    uint16_t u16() { if (end - p < 2) { ok = false; return 0; } const auto v = static_cast<uint16_t>((p[0] << 8) | p[1]); p += 2; return v; }
-    uint64_t u64() { if (end - p < 8) { ok = false; return 0; } uint64_t v = 0; for (int i = 0; i < 8; ++i) v = (v << 8) | *p++; return v; }
-    ByteView bytes(size_t n) { if (size_t(end - p) < n) { ok = false; return {}; } ByteView v(p, n); p += n; return v; }
-    ByteView rest() { ByteView v(p, size_t(end - p)); p = end; return v; }
-    std::string str(size_t n) { ByteView v = bytes(n); return ok ? std::string(reinterpret_cast<const char*>(v.data()), v.size()) : std::string(); }
-};
 
 // Frame builders.
 Bytes build_publish(const PeerId& origin, uint64_t seqno, const std::string& topic, ByteView data) {
     Bytes f;
     f.push_back(OP_PUBLISH);
-    f.insert(f.end(), origin.bytes().begin(), origin.bytes().end());
-    put_u64(f, seqno);
-    put_topic(f, topic);
+    append_peer_id(f, origin);
+    degitx::append_be(f, seqno);
+    append_topic(f, topic);
     f.insert(f.end(), data.begin(), data.end());
     return f;
 }
 Bytes build_ctrl(uint8_t op, const std::string& topic) {
     Bytes f;
     f.push_back(op);
-    put_topic(f, topic);
+    append_topic(f, topic);
     return f;
 }
 Bytes build_ihave(const std::string& topic, const std::vector<std::string>& ids) {
     Bytes f;
     f.push_back(OP_IHAVE);
-    put_topic(f, topic);
-    put_u16(f, static_cast<uint16_t>(std::min<size_t>(ids.size(), 0xFFFF)));
-    for (const std::string& id : ids) { if (id.size() == kIdSize) f.insert(f.end(), id.begin(), id.end()); }
+    append_topic(f, topic);
+    append_ids(f, ids);
     return f;
 }
 Bytes build_iwant(const std::vector<std::string>& ids) {
     Bytes f;
     f.push_back(OP_IWANT);
-    put_u16(f, static_cast<uint16_t>(std::min<size_t>(ids.size(), 0xFFFF)));
-    for (const std::string& id : ids) { if (id.size() == kIdSize) f.insert(f.end(), id.begin(), id.end()); }
+    append_ids(f, ids);
     return f;
 }
 
@@ -130,6 +144,7 @@ void PubSub::stop() {
 // ── Local subscription API ────────────────────────────────────────────────────
 
 void PubSub::subscribe(const std::string& topic, Handler handler) {
+    if (!topic_fits(topic)) return;
     bool is_new;
     CtrlList grafts, prunes;
     {
@@ -165,7 +180,7 @@ void PubSub::unsubscribe(const std::string& topic) {
 }
 
 void PubSub::publish(const std::string& topic, ByteView data) {
-    if (!network_) return;
+    if (!network_ || !topic_fits(topic)) return;
 
     const PeerId origin = network_->local_id();
     uint64_t seqno;
@@ -205,55 +220,35 @@ void PubSub::publish(const std::string& topic, ByteView data) {
 // ── Inbound dispatch ──────────────────────────────────────────────────────────
 
 void PubSub::on_gossip(const Peer& peer, ByteView payload) {
-    Reader r{payload.data(), payload.data() + payload.size()};
-    const uint8_t op = r.u8();
+    degitx::ByteReader in(payload.as_bytes());
+    const auto op = in.read_be<uint8_t>();
+    if (!op) return;
     const PeerId& from = peer.id();
 
-    switch (op) {
+    if (*op == OP_PUBLISH) {
+        const auto origin = read_peer_id(in);
+        const auto seqno  = in.read_be<uint64_t>();
+        const auto topic  = read_topic(in);
+        if (!origin || !seqno || !topic) return;
+        recv_publish(from, payload, *origin, *seqno, *topic, to_uint8(in.remaining_bytes()));
+        return;
+    }
+    if (*op == OP_IWANT) {
+        if (const auto ids = read_ids(in)) recv_iwant(from, *ids);
+        return;
+    }
+
+    // The rest are about a topic, which every one of them names first.
+    const auto topic = read_topic(in);
+    if (!topic || topic->empty()) return;
+    switch (*op) {
         case OP_SUBSCRIBE:
-        case OP_UNSUBSCRIBE: {
-            std::string topic = r.str(r.u16());
-            if (r.ok && !topic.empty()) recv_subscription(from, topic, op == OP_SUBSCRIBE);
+        case OP_UNSUBSCRIBE: recv_subscription(from, *topic, *op == OP_SUBSCRIBE); return;
+        case OP_GRAFT:       recv_graft(from, *topic); return;
+        case OP_PRUNE:       recv_prune(from, *topic); return;
+        case OP_IHAVE:
+            if (const auto ids = read_ids(in)) recv_ihave(from, *topic, *ids);
             return;
-        }
-        case OP_GRAFT: {
-            std::string topic = r.str(r.u16());
-            if (r.ok && !topic.empty()) recv_graft(from, topic);
-            return;
-        }
-        case OP_PRUNE: {
-            std::string topic = r.str(r.u16());
-            if (r.ok && !topic.empty()) recv_prune(from, topic);
-            return;
-        }
-        case OP_IHAVE: {
-            std::string topic = r.str(r.u16());
-            const uint16_t count = r.u16();
-            std::vector<std::string> ids;
-            for (uint16_t i = 0; i < count && r.ok; ++i) ids.push_back(r.str(kIdSize));
-            if (r.ok && !topic.empty()) recv_ihave(from, topic, ids);
-            return;
-        }
-        case OP_IWANT: {
-            const uint16_t count = r.u16();
-            std::vector<std::string> ids;
-            for (uint16_t i = 0; i < count && r.ok; ++i) ids.push_back(r.str(kIdSize));
-            if (r.ok) recv_iwant(from, ids);
-            return;
-        }
-        case OP_PUBLISH: {
-            ByteView origin_bytes = r.bytes(PeerId::kSize);
-            const uint64_t seqno = r.u64();
-            const uint16_t topic_len = r.u16();
-            ByteView topic_bytes = r.bytes(topic_len);
-            if (!r.ok) return;
-            ByteView data = r.rest();
-            auto origin = PeerId::from_bytes(origin_bytes);
-            if (!origin) return;
-            std::string topic(reinterpret_cast<const char*>(topic_bytes.data()), topic_bytes.size());
-            recv_publish(from, payload, *origin, seqno, topic, data);
-            return;
-        }
         default:
             return;
     }

@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include "test_status.h"
 #include "test_paths.h"
+#include "test_raw_peer.h"
 
 #include "librats/node/node.h"
 #include "librats/subsystems/pubsub.h"
@@ -326,4 +327,68 @@ TEST(PubSubTest, ValidatorRejectsMessages) {
 
     client.node.stop();
     server.node.stop();
+}
+
+// The wire format of pubsub.h, byte for byte, against a peer that has no PubSub of its own.
+TEST(PubSubTest, TheWireFormatIsTheOneDocumented) {
+    using namespace librats::test;
+    PubSubNode sub(RawPeer::config(), fast_gossip());
+    std::mutex mu;
+    std::string got;
+    sub.ps->subscribe("news", [&](const PeerId&, const std::string&, ByteView data) {
+        std::lock_guard<std::mutex> lock(mu);
+        got = str(data);
+    });
+    ASSERT_OK(sub.node.start());
+
+    RawPeer raw(MessageType::Gossip);
+    raw.connect(sub.node);
+    const Bytes news = hex("0004") + ascii("news");
+    EXPECT_EQ(raw.next(), hex("01") + news) << "SUBSCRIBE";
+    raw.send(sub.node, hex("01") + news);
+    EXPECT_EQ(raw.next(), hex("03") + news) << "GRAFT";
+
+    sub.ps->publish("news", ByteView(std::string("hi")));
+    const Bytes published = raw.next_op(0, 0x00);
+    ASSERT_EQ(published.size(), 1u + 40u + news.size() + 2u);
+    const Bytes id = slice(published, 1, 40);
+    EXPECT_EQ(slice(id, 0, 32), bytes_of(sub.node.local_id()));
+    EXPECT_EQ(slice(published, 41, 8), news + ascii("hi"));
+
+    // Asked for by its id, the message comes again as it was.
+    raw.send(sub.node, hex("06 0001") + id);
+    EXPECT_EQ(raw.next_op(0, 0x00), published);
+
+    raw.send(sub.node, hex("00") + bytes_of(raw.id()) + hex("0102030405060708") + news + ascii("yo"));
+    EXPECT_TRUE(wait_for([&] { std::lock_guard<std::mutex> lock(mu); return got == "yo"; }));
+
+    const Bytes unseen = bytes_of(raw.id()) + hex("0102030405060709");
+    raw.send(sub.node, hex("05") + news + hex("0001") + unseen);
+    EXPECT_EQ(raw.next_op(0, 0x06), hex("06 0001") + unseen) << "IWANT";
+    sub.node.stop();
+}
+
+// A topic's length travels as a u16. A longer name used to go out with its length cut down,
+// and the rest of the name taken for the message.
+TEST(PubSubTest, ATopicTooLongForTheWireIsRefused) {
+    using namespace librats::test;
+    const std::string longest(PubSub::kMaxTopicSize, 't');
+    const std::string too_long = longest + "t";
+    PubSubNode sub(RawPeer::config());
+    sub.ps->subscribe(too_long, [](const PeerId&, const std::string&, ByteView) {});
+    sub.ps->subscribe(longest, [](const PeerId&, const std::string&, ByteView) {});
+    EXPECT_FALSE(sub.ps->is_subscribed(too_long));
+    ASSERT_OK(sub.node.start());
+
+    RawPeer raw(MessageType::Gossip);
+    raw.connect(sub.node);
+    const Bytes topic = hex("ffff") + ascii(longest);
+    EXPECT_EQ(raw.next(), hex("01") + topic) << "the first thing said is about the topic that fits";
+    raw.send(sub.node, hex("01") + topic);
+    EXPECT_EQ(raw.next(), hex("03") + topic);
+    sub.ps->publish(too_long, ByteView(std::string("x")));
+    sub.ps->publish(longest, ByteView(std::string("y")));
+    const Bytes published = raw.next_op(0, 0x00);
+    EXPECT_EQ(slice(published, 41, topic.size() + 1), topic + ascii("y"));
+    sub.node.stop();
 }

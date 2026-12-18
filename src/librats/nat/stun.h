@@ -8,6 +8,7 @@
  * Provides functionality to discover public IP address and port mappings.
  */
 
+#include "librats/core/bytes.h"
 #include "librats/core/socket.h"
 #include <array>
 #include <vector>
@@ -302,10 +303,10 @@ struct StunMessage {
     std::vector<uint8_t> serialize_with_integrity(const std::string& key) const;
     
     /// Deserialize message from bytes
-    static std::optional<StunMessage> deserialize(const std::vector<uint8_t>& data);
+    static std::optional<StunMessage> deserialize(ByteView data);
     
     /// Check if data looks like a STUN message
-    static bool is_stun_message(const std::vector<uint8_t>& data);
+    static bool is_stun_message(ByteView data);
 };
 
 // ============================================================================

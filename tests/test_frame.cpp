@@ -135,3 +135,17 @@ TEST(FrameTest, BlockCarriesEncodedMessage) {
     EXPECT_EQ(m.frame.header.channel, 42);
     EXPECT_EQ(view_str(m.frame.payload), "payload");
 }
+
+// ── The bytes themselves ────────────────────────────────────────────────────
+
+TEST(FrameTest, TheWireFormIsBigEndian) {
+    Bytes inner;
+    framer::encode_message(inner, FrameHeader{MessageType::Gossip, 0x05, 0x1234},
+                           ByteView(std::string("x")));
+    EXPECT_EQ(inner, (Bytes{0x03, 0x05, 0x12, 0x34, 'x'}));
+
+    Bytes wire;
+    framer::encode_block(wire, ByteView(Bytes(0x0102, 0xAA)));
+    ASSERT_EQ(wire.size(), 4u + 0x0102u);
+    EXPECT_EQ(Bytes(wire.begin(), wire.begin() + 5), (Bytes{0x00, 0x00, 0x01, 0x02, 0xAA}));
+}

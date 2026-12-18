@@ -4,10 +4,14 @@
 #include "librats/util/fs.h"
 #include "librats/core/log.h"
 
+#include <degitx/core/byte_io.hpp>
+
 #include <algorithm>
 #include <cstring>
 #include <format>
+#include <optional>
 #include <span>
+#include <string_view>
 #include <vector>
 
 namespace librats {
@@ -19,25 +23,40 @@ enum : uint8_t {
     OP_PROGRESS = 5, OP_COMPLETE = 6, OP_CANCEL = 7, OP_PAUSE = 8, OP_RESUME = 9,
 };
 
-void put_u16(Bytes& b, uint16_t v) {
-    b.push_back(static_cast<uint8_t>(v >> 8));
-    b.push_back(static_cast<uint8_t>(v & 0xFF));
-}
-void put_u32(Bytes& b, uint32_t v) { for (int i = 3; i >= 0; --i) b.push_back((v >> (i * 8)) & 0xFF); }
-void put_u64(Bytes& b, uint64_t v) { for (int i = 7; i >= 0; --i) b.push_back((v >> (i * 8)) & 0xFF); }
+// Every message starts with its op and the transfer's id; `body` is the room to
+// reserve for what follows.
+constexpr size_t kHeaderSize = 1 + 8;
 
-struct Reader {
-    const uint8_t* p;
-    const uint8_t* end;
-    bool ok = true;
-    uint8_t  u8()  { if (p >= end) { ok = false; return 0; } return *p++; }
-    uint16_t u16() { if (end - p < 2) { ok = false; return 0; } const auto v = static_cast<uint16_t>((p[0] << 8) | p[1]); p += 2; return v; }
-    uint32_t u32() { if (end - p < 4) { ok = false; return 0; } uint32_t v = 0; for (int i = 0; i < 4; ++i) v = (v << 8) | *p++; return v; }
-    uint64_t u64() { if (end - p < 8) { ok = false; return 0; } uint64_t v = 0; for (int i = 0; i < 8; ++i) v = (v << 8) | *p++; return v; }
-    ByteView bytes(size_t n) { if (size_t(end - p) < n) { ok = false; return {}; } ByteView v(p, n); p += n; return v; }
-    ByteView rest() { ByteView v(p, size_t(end - p)); p = end; return v; }
-    size_t   remaining() const { return size_t(end - p); }
-};
+Bytes message(uint8_t op, uint64_t id, size_t body = 0) {
+    Bytes out(kHeaderSize);
+    out[0] = op;
+    degitx::store_be(out.data() + 1, id);
+    out.reserve(kHeaderSize + body);
+    return out;
+}
+
+Bytes response(uint64_t id, bool accepted) {
+    Bytes out = message(OP_RESPONSE, id, 1 + 8);
+    out.push_back(accepted ? 1 : 0);
+    return out;
+}
+
+Bytes file_end(uint64_t id, size_t file_index, const Sha256Digest& digest) {
+    Bytes out = message(OP_FILE_END, id, 4 + digest.size());
+    degitx::append_be(out, static_cast<uint32_t>(file_index));
+    out.insert(out.end(), digest.begin(), digest.end());
+    return out;
+}
+
+// A name in an OFFER: [len:u16][bytes].
+void append_name(Bytes& out, const std::string& name) {
+    degitx::append_be(out, static_cast<uint16_t>(name.size()));
+    out.insert(out.end(), name.begin(), name.end());
+}
+std::optional<std::string_view> read_name(degitx::ByteReader& in) {
+    const auto size = in.read_be<uint16_t>();
+    return size ? in.read_string(*size) : std::nullopt;
+}
 
 // Smallest possible OFFER manifest entry on the wire: [path_len:u16][size:u64]
 // with a zero-length path.
@@ -178,10 +197,12 @@ std::shared_ptr<FileTransfer::Incoming> FileTransfer::find_incoming(const PeerId
 // ── small senders ─────────────────────────────────────────────────────────────
 
 void FileTransfer::send_simple(const PeerId& peer, uint8_t op, uint64_t id) {
-    Bytes m; m.push_back(op); put_u64(m, id); send_to(peer, m);
+    send_to(peer, message(op, id));
 }
 void FileTransfer::send_complete(const PeerId& peer, uint64_t id, bool ok) {
-    Bytes m; m.push_back(OP_COMPLETE); put_u64(m, id); m.push_back(ok ? 1 : 0); send_to(peer, m);
+    Bytes m = message(OP_COMPLETE, id, 1);
+    m.push_back(ok ? 1 : 0);
+    send_to(peer, m);
 }
 
 // ── Sender: build + offer ───────────────────────────────────────────────────
@@ -227,18 +248,14 @@ uint64_t FileTransfer::start_send(std::shared_ptr<Outgoing> t) {
         outgoing_.emplace(id, t);
     }
 
-    Bytes m;
-    m.push_back(OP_OFFER);
-    put_u64(m, id);
+    Bytes m = message(OP_OFFER, id);
     m.push_back(t->is_directory ? 1 : 0);
-    put_u64(m, t->total_bytes);
-    put_u16(m, static_cast<uint16_t>(t->name.size()));
-    m.insert(m.end(), t->name.begin(), t->name.end());
-    put_u32(m, static_cast<uint32_t>(t->files.size()));
+    degitx::append_be(m, t->total_bytes);
+    append_name(m, t->name);
+    degitx::append_be(m, static_cast<uint32_t>(t->files.size()));
     for (const auto& f : t->files) {
-        put_u16(m, static_cast<uint16_t>(f.relative_path.size()));
-        m.insert(m.end(), f.relative_path.begin(), f.relative_path.end());
-        put_u64(m, f.size);
+        append_name(m, f.relative_path);
+        degitx::append_be(m, f.size);
     }
     send_to(t->peer, m);
     DEGITX_LOG_INFO(kLogFileTransfer, "Offering {}{}' ({} file(s), {} B) [{}]",
@@ -362,11 +379,7 @@ void FileTransfer::run_send(const std::shared_ptr<Outgoing>& t) {
 
         // Empty file: no chunks, just the per-file SHA (of the empty input).
         if (file_size == 0) {
-            const Sha256Digest digest = sha256(std::span<const uint8_t>{});
-            Bytes fe; fe.push_back(OP_FILE_END); put_u64(fe, t->id);
-            put_u32(fe, static_cast<uint32_t>(file_index));
-            fe.insert(fe.end(), digest.begin(), digest.end());
-            send_to(t->peer, fe);
+            send_to(t->peer, file_end(t->id, file_index, sha256(std::span<const uint8_t>{})));
             fp.close(); open_idx = SIZE_MAX;
             std::lock_guard<std::mutex> lk(t->mtx);
             t->cur_file++; t->cur_offset = 0; t->files_done++;
@@ -386,12 +399,11 @@ void FileTransfer::run_send(const std::shared_ptr<Outgoing>& t) {
         }
 
         const uint32_t want = static_cast<uint32_t>(std::min<uint64_t>(config_.chunk_size, file_size - offset));
-        m.clear();
-        m.push_back(OP_CHUNK);
-        put_u64(m, t->id);
-        put_u32(m, static_cast<uint32_t>(file_index));
-        put_u64(m, offset);
         m.resize(kChunkHeader + want);  // no realloc: capacity was reserved up front
+        m[0] = OP_CHUNK;
+        degitx::store_be(m.data() + 1, t->id);
+        degitx::store_be(m.data() + 9, static_cast<uint32_t>(file_index));
+        degitx::store_be(m.data() + 13, offset);
         if (fp.read(m.data() + kChunkHeader, want) != want) {
             DEGITX_LOG_ERROR(kLogFileTransfer, "read error on {} at {}", source, offset);
             send_complete(t->peer, t->id, false);
@@ -416,12 +428,7 @@ void FileTransfer::run_send(const std::shared_ptr<Outgoing>& t) {
         }
         { std::lock_guard<std::mutex> lk(stats_mutex_); stats_.bytes_sent += want; }
 
-        if (file_done) {
-            Bytes e; e.push_back(OP_FILE_END); put_u64(e, t->id);
-            put_u32(e, static_cast<uint32_t>(file_index));
-            e.insert(e.end(), digest.begin(), digest.end());
-            send_to(t->peer, e);
-        }
+        if (file_done) send_to(t->peer, file_end(t->id, file_index, digest));
         emit_progress(t);
 
         // Backpressure: stay within `window_bytes` of the receiver's last ack.
@@ -547,8 +554,8 @@ Status FileTransfer::accept_impl(const PeerId& from, uint64_t id, const std::str
     // The offset rides on the accept, so one round trip still starts the stream.
     // It is appended rather than always present: a sender from before this existed
     // reads the three fields it knows and ignores the tail.
-    Bytes m; m.push_back(OP_RESPONSE); put_u64(m, id); m.push_back(1);
-    if (resume_from > 0) put_u64(m, resume_from);
+    Bytes m = response(id, true);
+    if (resume_from > 0) degitx::append_be(m, resume_from);
     send_to(from, m);
     if (resume_from > 0)
         DEGITX_LOG_INFO(kLogFileTransfer, "Accepted transfer [{}] -> {}, resuming at {} B", id,
@@ -571,7 +578,7 @@ Status FileTransfer::reject(const PeerId& from, uint64_t id) {
         auto pit = incoming_.find(from);
         if (pit != incoming_.end()) pit->second.erase(id);
     }
-    Bytes m; m.push_back(OP_RESPONSE); put_u64(m, id); m.push_back(0); send_to(from, m);
+    send_to(from, response(id, false));
     if (complete_handler_) complete_handler_(from, id, false, "");
     return {};
 }
@@ -721,7 +728,11 @@ void FileTransfer::process_data(const std::shared_ptr<Incoming>& t, WriteJob& jo
     }
     { std::lock_guard<std::mutex> lk(stats_mutex_); stats_.bytes_received += job.data.size(); }
 
-    if (send_ack) { Bytes m; m.push_back(OP_PROGRESS); put_u64(m, t->id); put_u64(m, ack_bytes); send_to(t->peer, m); }
+    if (send_ack) {
+        Bytes m = message(OP_PROGRESS, t->id, 8);
+        degitx::append_be(m, ack_bytes);
+        send_to(t->peer, m);
+    }
     emit_progress(t);
 }
 
@@ -839,55 +850,52 @@ void FileTransfer::finish_incoming(const std::shared_ptr<Incoming>& t, bool succ
 // ── Message dispatch (reactor thread) ────────────────────────────────────────
 
 void FileTransfer::on_message(const Peer& peer, ByteView payload) {
-    Reader r{payload.data(), payload.data() + payload.size()};
-    const uint8_t op = r.u8();
-    const PeerId from = peer.id();
+    degitx::ByteReader in(payload.as_bytes());
+    const auto op    = in.read_be<uint8_t>();
+    const auto id_in = in.read_be<uint64_t>();
+    if (!op || !id_in) return;
+    const uint64_t id   = *id_in;
+    const PeerId   from = peer.id();
 
-    switch (op) {
+    switch (*op) {
         case OP_OFFER: {
-            const uint64_t id    = r.u64();
-            const bool     is_dir = r.u8() != 0;
-            const uint64_t total = r.u64();
-            const uint16_t nlen  = r.u16();
-            ByteView nm = r.bytes(nlen);
-            const uint32_t count = r.u32();
-            if (!r.ok) return;
+            const auto is_dir = in.read_be<uint8_t>();
+            const auto total  = in.read_be<uint64_t>();
+            const auto name   = read_name(in);
+            const auto count  = in.read_be<uint32_t>();
+            if (!is_dir || !total || !name || !count) return;
             // `count` is the peer's word. Reserving on it directly lets a ~30-byte
             // message ask for hundreds of GB; the resulting bad_alloc/length_error
             // would unwind out of the reactor thread, which has no handler above it,
             // and abort the process. Reject a count the rest of the payload cannot
             // possibly hold, then cap the speculative reserve so memory stays
             // proportional to the entries actually parsed.
-            if (static_cast<uint64_t>(count) * kMinManifestEntry > r.remaining()) {
+            if (uint64_t{*count} * kMinManifestEntry > in.remaining()) {
                 DEGITX_LOG_WARN(kLogFileTransfer, "Dropping offer {} from {}: manifest claims {} "
                                 "file(s) but only {} B remain", id,
-                                from.short_hex(), count, r.remaining());
+                                from.short_hex(), *count, in.remaining());
                 return;
             }
-            std::string name(reinterpret_cast<const char*>(nm.data()), nm.size());
             std::vector<FileEntry> files;
-            files.reserve(std::min<uint32_t>(count, 4096));
-            for (uint32_t i = 0; i < count; ++i) {
-                const uint16_t plen = r.u16();
-                ByteView pb = r.bytes(plen);
-                const uint64_t sz = r.u64();
-                if (!r.ok) return;
-                files.push_back({std::string(reinterpret_cast<const char*>(pb.data()), pb.size()), sz});
+            files.reserve(std::min<uint32_t>(*count, 4096));
+            for (uint32_t i = 0; i < *count; ++i) {
+                const auto path = read_name(in);
+                const auto size = in.read_be<uint64_t>();
+                if (!path || !size) return;
+                files.push_back({std::string(*path), *size});
             }
-            handle_offer(from, id, is_dir, total, std::move(name), std::move(files));
+            handle_offer(from, id, *is_dir != 0, *total, std::string(*name), std::move(files));
             return;
         }
         case OP_RESPONSE: {
-            const uint64_t id = r.u64();
-            const uint8_t accepted = r.u8();
-            if (!r.ok) return;
+            const auto accepted = in.read_be<uint8_t>();
+            if (!accepted) return;
             // A receiver continuing an interrupted download appends the offset it
             // already has; anything older sends nothing and gets the whole file.
-            uint64_t start = 0;
-            if (r.remaining() >= 8) { const uint64_t v = r.u64(); if (r.ok) start = v; }
+            const uint64_t start = in.read_be<uint64_t>().value_or(0);
             auto t = find_outgoing(from, id);
             if (!t) return;
-            if (!accepted) { finish_outgoing(t, false); return; }
+            if (*accepted == 0) { finish_outgoing(t, false); return; }
             {
                 std::lock_guard<std::mutex> lk(t->mtx);
                 if (t->status == State::Pending) t->status = State::Active;
@@ -907,42 +915,35 @@ void FileTransfer::on_message(const Peer& peer, ByteView payload) {
             return;
         }
         case OP_CHUNK: {
-            const uint64_t id     = r.u64();
-            const uint32_t fidx   = r.u32();
-            const uint64_t offset = r.u64();
-            ByteView data = r.rest();
-            if (!r.ok) return;
-            handle_chunk(from, id, fidx, offset, data);
+            const auto file_index = in.read_be<uint32_t>();
+            const auto offset     = in.read_be<uint64_t>();
+            if (!file_index || !offset) return;
+            handle_chunk(from, id, *file_index, *offset, to_uint8(in.remaining_bytes()));
             return;
         }
         case OP_FILE_END: {
-            const uint64_t id   = r.u64();
-            const uint32_t fidx = r.u32();
-            ByteView sha = r.bytes(degitx::crypto::Sha256::kDigestSize);
-            if (!r.ok) return;
-            handle_file_end(from, id, fidx, sha.data());
+            const auto file_index = in.read_be<uint32_t>();
+            const auto sha        = in.read_bytes(degitx::crypto::Sha256::kDigestSize);
+            if (!file_index || !sha) return;
+            handle_file_end(from, id, *file_index, to_uint8(*sha).data());
             return;
         }
         case OP_PROGRESS: {
-            const uint64_t id = r.u64();
-            const uint64_t received = r.u64();
-            if (!r.ok) return;
+            const auto received = in.read_be<uint64_t>();
+            if (!received) return;
             auto t = find_outgoing(from, id);
             if (!t) return;
-            { std::lock_guard<std::mutex> lk(t->mtx); t->acked = received; t->last_activity = std::chrono::steady_clock::now(); }
+            { std::lock_guard<std::mutex> lk(t->mtx); t->acked = *received; t->last_activity = std::chrono::steady_clock::now(); }
             t->cv.notify_all();
             return;
         }
         case OP_COMPLETE: {
-            const uint64_t id = r.u64();
-            const uint8_t ok = r.u8();
-            if (!r.ok) return;
-            if (auto t = find_outgoing(from, id)) finish_outgoing(t, ok != 0);
+            const auto ok = in.read_be<uint8_t>();
+            if (!ok) return;
+            if (auto t = find_outgoing(from, id)) finish_outgoing(t, *ok != 0);
             return;
         }
         case OP_CANCEL: {
-            const uint64_t id = r.u64();
-            if (!r.ok) return;
             if (auto t = find_outgoing(from, id)) {
                 { std::lock_guard<std::mutex> lk(t->mtx); t->status = State::Cancelled; t->cv.notify_all(); }
                 finish_outgoing(t, false);
@@ -954,15 +955,11 @@ void FileTransfer::on_message(const Peer& peer, ByteView payload) {
             return;
         }
         case OP_PAUSE: {
-            const uint64_t id = r.u64();
-            if (!r.ok) return;
             if (auto t = find_outgoing(from, id)) { std::lock_guard<std::mutex> lk(t->mtx); if (t->status == State::Active) t->status = State::Paused; t->cv.notify_all(); }
             if (auto t = find_incoming(from, id)) { std::lock_guard<std::mutex> lk(t->mtx); if (t->status == State::Active) t->status = State::Paused; }
             return;
         }
         case OP_RESUME: {
-            const uint64_t id = r.u64();
-            if (!r.ok) return;
             if (auto t = find_outgoing(from, id)) {
                 bool requeue = false;
                 { std::lock_guard<std::mutex> lk(t->mtx); if (t->status == State::Paused) { t->status = State::Active; t->last_activity = std::chrono::steady_clock::now(); requeue = true; } t->cv.notify_all(); }
@@ -987,7 +984,7 @@ void FileTransfer::handle_offer(const PeerId& from, uint64_t id, bool is_dir, ui
                 DEGITX_LOG_WARN(kLogFileTransfer, "Rejecting offer {} from {}: unsafe path in "
                                 "manifest ('{}')", id, from.short_hex(),
                                 f.relative_path);
-                Bytes m; m.push_back(OP_RESPONSE); put_u64(m, id); m.push_back(0); send_to(from, m);
+                send_to(from, response(id, false));
                 return;
             }
         }

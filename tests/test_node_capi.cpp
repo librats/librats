@@ -530,6 +530,18 @@ TEST(NodeCApiTest, ALiveMessageArrivesAtTheChannelCallback) {
 
 // ─── subsystems ─────────────────────────────────────────────────────────────
 
+TEST(NodeCApiTest, ATopicTooLongForTheWireIsRefused) {
+    rats_t node = rats_create(nullptr);
+    ASSERT_NE(node, nullptr);
+    ASSERT_EQ(rats_enable_pubsub(node), RATS_OK);
+    const rats_topic_cb ignore = [](void*, const char*, const char*, const void*, size_t) {};
+    const std::string longest(65535, 't');
+    EXPECT_EQ(rats_subscribe(node, longest.c_str(), ignore, nullptr), RATS_OK);
+    EXPECT_EQ(rats_subscribe(node, (longest + "t").c_str(), ignore, nullptr), RATS_ERR_INVALID_ARG);
+    EXPECT_EQ(rats_publish(node, (longest + "t").c_str(), "x", 1), RATS_ERR_INVALID_ARG);
+    rats_destroy(node);
+}
+
 TEST(NodeCApiTest, PubSubAndJsonMessaging) {
     rats_t server = make_server();
     rats_t client = make_client();

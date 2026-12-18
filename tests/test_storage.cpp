@@ -4,6 +4,7 @@
 #include "librats/node/node.h"
 #include "librats/util/fs.h"
 #include "test_paths.h"
+#include "test_bytes.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -1021,6 +1022,51 @@ TEST_F(StorageManagerTest, KeysWithPrefixScansOnlyTheRange) {
 
     EXPECT_TRUE(storage_->keys_with_prefix("nothing").empty());
     EXPECT_EQ(storage_->keys_with_prefix("").size(), 7u);
+}
+
+// The bytes an entry is on the wire and on disk; the checksum was computed with zlib.
+TEST_F(StorageTest, AnEntryIsTheBytesItWas) {
+    StorageEntry entry;
+    entry.key = "k";
+    entry.type = StorageValueType::DOUBLE;
+    entry.data = {1, 2, 3};
+    entry.timestamp_ms = 0x0102030405060708;
+    entry.origin_peer_id = "peer";
+    entry.calculate_checksum();
+    EXPECT_EQ(entry.serialize(),
+              librats::test::hex("00000022 00000001 6b 04 00 0102030405060708 00000004 70656572"
+                                 " 00000003 010203 d617d26c"));
+}
+
+// A store written by an earlier build loads, and saving it again gives the same file.
+TEST_F(StorageManagerTest, AStoreFileIsTheBytesItWas) {
+    const auto entry_bytes = [](const char* key, StorageValueType type, std::vector<uint8_t> data) {
+        StorageEntry entry;
+        entry.key = key;
+        entry.type = type;
+        entry.data = std::move(data);
+        entry.timestamp_ms = 7;
+        entry.origin_peer_id = "p";
+        entry.calculate_checksum();
+        return entry.serialize();
+    };
+    std::vector<uint8_t> file = librats::test::hex("52415453 00000001 00000002");  // "RATS", 1, 2
+    for (const auto& bytes : {entry_bytes("double", StorageValueType::DOUBLE, librats::test::hex("bff8000000000000")),
+                              entry_bytes("int", StorageValueType::INT64, librats::test::hex("fffffffffffffffe"))})
+        file.insert(file.end(), bytes.begin(), bytes.end());
+    const std::string path = test_dir_ + "/test_storage.dat";
+    ASSERT_TRUE(create_file_binary(path.c_str(), file.data(), file.size()));
+
+    storage_ = std::make_unique<StorageManager>(config_);
+    EXPECT_EQ(storage_->get_int("int"), -2);
+    EXPECT_EQ(storage_->get_double("double"), -1.5);
+    delete_file(path.c_str());
+    ASSERT_OK(storage_->save());
+    size_t size = 0;
+    void* saved = read_file_binary(path.c_str(), &size);
+    ASSERT_NE(saved, nullptr);
+    EXPECT_EQ(std::vector<uint8_t>(static_cast<uint8_t*>(saved), static_cast<uint8_t*>(saved) + size), file);
+    free_file_buffer(saved);
 }
 
 #endif // RATS_STORAGE

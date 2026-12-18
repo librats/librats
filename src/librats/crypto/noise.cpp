@@ -7,6 +7,7 @@
 #include "librats/core/log.h"
 
 #include <degitx/core/encoding.hpp>
+#include <degitx/core/endian.hpp>
 #include <degitx/crypto/chacha20_poly1305.hpp>
 #include <degitx/crypto/hkdf.hpp>
 #include <degitx/crypto/hmac.hpp>
@@ -75,14 +76,7 @@ static degitx::crypto::ChaCha20Poly1305 aead_of(const uint8_t key[NOISE_KEY_SIZE
 /* Create 12-byte nonce from 64-bit counter */
 static void make_nonce(uint8_t nonce[12], uint64_t n) {
     memset(nonce, 0, 4);
-    nonce[4] = static_cast<uint8_t>(n);
-    nonce[5] = static_cast<uint8_t>(n >> 8);
-    nonce[6] = static_cast<uint8_t>(n >> 16);
-    nonce[7] = static_cast<uint8_t>(n >> 24);
-    nonce[8] = static_cast<uint8_t>(n >> 32);
-    nonce[9] = static_cast<uint8_t>(n >> 40);
-    nonce[10] = static_cast<uint8_t>(n >> 48);
-    nonce[11] = static_cast<uint8_t>(n >> 56);
+    degitx::store_le(nonce + 4, n);
 }
 
 /* ========== NoiseCipherState Implementation ========== */

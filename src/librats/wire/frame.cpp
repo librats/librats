@@ -1,6 +1,6 @@
 #include "librats/wire/frame.h"
 
-#include "librats/core/socket.h" // htonl/htons/ntohl/ntohs (winsock or arpa/inet)
+#include <degitx/core/endian.hpp>
 
 #include <cstring>
 
@@ -9,8 +9,7 @@ namespace librats::framer {
 // ── Outer block ─────────────────────────────────────────────────────────────
 
 void encode_block_header(uint8_t* out, size_t body_size) {
-    const uint32_t net_len = htonl(static_cast<uint32_t>(body_size));
-    std::memcpy(out, &net_len, kLengthPrefixSize);
+    degitx::store_be(out, static_cast<uint32_t>(body_size));
 }
 
 void encode_block(Bytes& out, ByteView body) {
@@ -31,10 +30,7 @@ Block try_take_block(const uint8_t* data, size_t size) {
         return out;
     }
 
-    uint32_t net_len = 0;
-    std::memcpy(&net_len, data, 4);
-    const uint32_t len = ntohl(net_len);
-
+    const auto len = degitx::load_be<uint32_t>(data);
     if (len > kMaxBlockSize) {
         out.status = Block::Error;
         return out;
@@ -58,8 +54,7 @@ Block try_take_block(const uint8_t* data, size_t size) {
 void encode_header(uint8_t* out, FrameHeader header) {
     out[0] = static_cast<uint8_t>(header.type);
     out[1] = header.flags;
-    const uint16_t net_ch = htons(header.channel);
-    std::memcpy(out + 2, &net_ch, 2);
+    degitx::store_be(out + 2, header.channel);
 }
 
 void encode_message(Bytes& out, FrameHeader header, ByteView payload) {
@@ -82,9 +77,7 @@ Message parse_message(ByteView inner) {
     const uint8_t* p = inner.data();
     out.frame.header.type = static_cast<MessageType>(p[0]);
     out.frame.header.flags = p[1];
-    uint16_t net_ch = 0;
-    std::memcpy(&net_ch, p + 2, 2);
-    out.frame.header.channel = ntohs(net_ch);
+    out.frame.header.channel = degitx::load_be<uint16_t>(p + 2);
     out.frame.payload = ByteView(p + kHeaderSize, inner.size() - kHeaderSize);
     out.ok = true;
     return out;

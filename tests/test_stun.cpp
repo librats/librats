@@ -706,6 +706,36 @@ TEST_F(StunTest, MessageWithInvalidLength) {
     // Should either fail or not crash
 }
 
+TEST_F(StunTest, AnAttributePastTheMessagesLengthIsNotRead) {
+    StunMessage message(StunMessageType::BindingSuccessResponse);
+    message.add_software("ab");
+    const std::vector<uint8_t> alone = message.serialize();
+    message.add_realm("outside");
+    std::vector<uint8_t> data = message.serialize();
+    data[3] = alone[3];  // the length of the message with the first attribute only
+
+    const auto parsed = StunMessage::deserialize(data);
+    ASSERT_TRUE(parsed.has_value());
+    EXPECT_EQ(parsed->attributes.size(), 1u);
+    EXPECT_FALSE(parsed->get_realm().has_value());
+
+    // One whose own length reaches past it is not read either.
+    data = alone;
+    data[STUN_HEADER_SIZE + 3] = 200;
+    data.resize(data.size() + 300);
+    const auto overlong = StunMessage::deserialize(data);
+    ASSERT_TRUE(overlong.has_value());
+    EXPECT_TRUE(overlong->attributes.empty());
+}
+
+TEST_F(StunTest, ReservedBitsOfAnErrorCodeAreIgnored) {
+    StunMessage message(StunMessageType::BindingErrorResponse);
+    message.add_attribute(StunAttributeType::ErrorCode, {0xFF, 0xFF, 0xFC, 1});
+    const auto error = message.get_error();
+    ASSERT_TRUE(error.has_value());
+    EXPECT_EQ(static_cast<int>(error->code), 401);
+}
+
 TEST_F(StunTest, FindNonexistentAttribute) {
     StunMessage msg(StunMessageType::BindingRequest);
     

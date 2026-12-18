@@ -85,10 +85,7 @@ void md5_transform(uint32_t state[4], const uint8_t block[64]) {
     
     uint32_t m[16];
     for (int i = 0; i < 16; i++) {
-        m[i] = static_cast<uint32_t>(block[i * 4]) |
-               (static_cast<uint32_t>(block[i * 4 + 1]) << 8) |
-               (static_cast<uint32_t>(block[i * 4 + 2]) << 16) |
-               (static_cast<uint32_t>(block[i * 4 + 3]) << 24);
+        m[i] = degitx::load_le<uint32_t>(block + i * 4);
     }
     
     uint32_t a = state[0], b = state[1], c = state[2], d = state[3];
@@ -151,10 +148,7 @@ void md5_update(MD5Context* ctx, const uint8_t* data, size_t len) {
 
 void md5_final(MD5Context* ctx, uint8_t digest[16]) {
     uint8_t bits[8];
-    uint64_t len = ctx->count * 8;
-    for (int i = 0; i < 8; i++) {
-        bits[i] = static_cast<uint8_t>(len >> (i * 8));
-    }
+    degitx::store_le(bits, ctx->count * 8);
     
     uint8_t pad = 0x80;
     md5_update(ctx, &pad, 1);
@@ -167,10 +161,7 @@ void md5_final(MD5Context* ctx, uint8_t digest[16]) {
     md5_update(ctx, bits, 8);
     
     for (int i = 0; i < 4; i++) {
-        digest[i * 4] = static_cast<uint8_t>(ctx->state[i]);
-        digest[i * 4 + 1] = static_cast<uint8_t>(ctx->state[i] >> 8);
-        digest[i * 4 + 2] = static_cast<uint8_t>(ctx->state[i] >> 16);
-        digest[i * 4 + 3] = static_cast<uint8_t>(ctx->state[i] >> 24);
+        degitx::store_le(digest + i * 4, ctx->state[i]);
     }
 }
 
@@ -313,10 +304,7 @@ void StunMessage::add_software(const std::string& software) {
 
 void StunMessage::add_lifetime(uint32_t seconds) {
     std::vector<uint8_t> value(4);
-    value[0] = static_cast<uint8_t>(seconds >> 24);
-    value[1] = static_cast<uint8_t>(seconds >> 16);
-    value[2] = static_cast<uint8_t>(seconds >> 8);
-    value[3] = static_cast<uint8_t>(seconds);
+    degitx::store_be(value.data(), seconds);
     add_attribute(StunAttributeType::Lifetime, value);
 }
 
@@ -335,11 +323,8 @@ void StunMessage::add_data(const std::vector<uint8_t>& data) {
 }
 
 void StunMessage::add_channel_number(uint16_t channel) {
-    std::vector<uint8_t> value = {
-        static_cast<uint8_t>(channel >> 8),
-        static_cast<uint8_t>(channel),
-        0, 0  // Reserved
-    };
+    std::vector<uint8_t> value(4);  // the channel and 2 reserved bytes
+    degitx::store_be(value.data(), channel);
     add_attribute(StunAttributeType::ChannelNumber, value);
 }
 
@@ -366,7 +351,7 @@ std::optional<StunError> StunMessage::get_error() const {
     }
     
     StunError error;
-    uint16_t error_class = attr->value[2];
+    uint16_t error_class = attr->value[2] & 0x07;  // the bits above it are reserved
     uint16_t error_number = attr->value[3];
     error.code = static_cast<StunErrorCode>(error_class * 100 + error_number);
     
@@ -383,10 +368,7 @@ std::optional<uint32_t> StunMessage::get_lifetime() const {
         return std::nullopt;
     }
     
-    return (static_cast<uint32_t>(attr->value[0]) << 24) |
-           (static_cast<uint32_t>(attr->value[1]) << 16) |
-           (static_cast<uint32_t>(attr->value[2]) << 8) |
-           static_cast<uint32_t>(attr->value[3]);
+    return degitx::load_be<uint32_t>(attr->value.data());
 }
 
 std::optional<std::vector<uint8_t>> StunMessage::get_data() const {
@@ -418,37 +400,19 @@ std::vector<uint8_t> StunMessage::serialize() const {
     }
     
     // Header: Type (2) + Length (2) + Magic Cookie (4) + Transaction ID (12)
-    uint16_t type_val = static_cast<uint16_t>(type);
-    buffer.push_back(static_cast<uint8_t>(type_val >> 8));
-    buffer.push_back(static_cast<uint8_t>(type_val));
-    
-    buffer.push_back(static_cast<uint8_t>(attrs_length >> 8));
-    buffer.push_back(static_cast<uint8_t>(attrs_length));
-    
-    buffer.push_back(static_cast<uint8_t>(STUN_MAGIC_COOKIE >> 24));
-    buffer.push_back(static_cast<uint8_t>(STUN_MAGIC_COOKIE >> 16));
-    buffer.push_back(static_cast<uint8_t>(STUN_MAGIC_COOKIE >> 8));
-    buffer.push_back(static_cast<uint8_t>(STUN_MAGIC_COOKIE));
-    
+    degitx::append_be(buffer, static_cast<uint16_t>(type));
+    degitx::append_be(buffer, static_cast<uint16_t>(attrs_length));
+    degitx::append_be(buffer, STUN_MAGIC_COOKIE);
     buffer.insert(buffer.end(), transaction_id.begin(), transaction_id.end());
     
     // Attributes
     for (const auto& attr : attributes) {
-        uint16_t attr_type = static_cast<uint16_t>(attr.type);
-        uint16_t attr_length = static_cast<uint16_t>(attr.value.size());
-        
-        buffer.push_back(static_cast<uint8_t>(attr_type >> 8));
-        buffer.push_back(static_cast<uint8_t>(attr_type));
-        buffer.push_back(static_cast<uint8_t>(attr_length >> 8));
-        buffer.push_back(static_cast<uint8_t>(attr_length));
-        
+        degitx::append_be(buffer, static_cast<uint16_t>(attr.type));
+        degitx::append_be(buffer, static_cast<uint16_t>(attr.value.size()));
         buffer.insert(buffer.end(), attr.value.begin(), attr.value.end());
         
         // Padding to 4-byte boundary
-        size_t padding = attr.padded_length() - attr.value.size();
-        for (size_t i = 0; i < padding; i++) {
-            buffer.push_back(0x00);
-        }
+        buffer.resize(buffer.size() + attr.padded_length() - attr.value.size());
     }
     
     return buffer;
@@ -457,109 +421,71 @@ std::vector<uint8_t> StunMessage::serialize() const {
 std::vector<uint8_t> StunMessage::serialize_with_integrity(const std::string& key) const {
     // First serialize without integrity
     auto buffer = serialize();
+    // The length in the header, as it is once `extra` more bytes are appended.
+    const auto set_length = [&buffer](size_t extra) {
+        degitx::store_be(buffer.data() + 2,
+                         static_cast<uint16_t>(buffer.size() - STUN_HEADER_SIZE + extra));
+    };
     
     // Add MESSAGE-INTEGRITY attribute
     // Update length to include MESSAGE-INTEGRITY (24 bytes: 4 header + 20 HMAC)
-    uint16_t new_length = static_cast<uint16_t>(buffer.size() - STUN_HEADER_SIZE + 24);
-    buffer[2] = static_cast<uint8_t>(new_length >> 8);
-    buffer[3] = static_cast<uint8_t>(new_length);
+    set_length(24);
     
     // Compute HMAC-SHA1
     const Sha1Digest hmac = to_uint8(degitx::crypto::Hmac<degitx::crypto::Sha1>::compute(
         std::as_bytes(std::span{key.data(), key.size()}), std::as_bytes(std::span{buffer})));
     
     // Add MESSAGE-INTEGRITY attribute
-    buffer.push_back(0x00);
-    buffer.push_back(0x08);  // MESSAGE-INTEGRITY type
-    buffer.push_back(0x00);
-    buffer.push_back(0x14);  // Length: 20 bytes
+    degitx::append_be(buffer, static_cast<uint16_t>(StunAttributeType::MessageIntegrity));
+    degitx::append_be(buffer, static_cast<uint16_t>(hmac.size()));
     buffer.insert(buffer.end(), hmac.begin(), hmac.end());
     
     // Add FINGERPRINT attribute
-    new_length = static_cast<uint16_t>(buffer.size() - STUN_HEADER_SIZE + 8);
-    buffer[2] = static_cast<uint8_t>(new_length >> 8);
-    buffer[3] = static_cast<uint8_t>(new_length);
+    set_length(8);
     
     uint32_t crc = degitx::crc32(std::as_bytes(std::span{buffer})) ^ 0x5354554E;
     
-    buffer.push_back(0x80);
-    buffer.push_back(0x28);  // FINGERPRINT type
-    buffer.push_back(0x00);
-    buffer.push_back(0x04);  // Length: 4 bytes
-    buffer.push_back(static_cast<uint8_t>(crc >> 24));
-    buffer.push_back(static_cast<uint8_t>(crc >> 16));
-    buffer.push_back(static_cast<uint8_t>(crc >> 8));
-    buffer.push_back(static_cast<uint8_t>(crc));
-    
-    // Update final length
-    new_length = static_cast<uint16_t>(buffer.size() - STUN_HEADER_SIZE);
-    buffer[2] = static_cast<uint8_t>(new_length >> 8);
-    buffer[3] = static_cast<uint8_t>(new_length);
-    
+    degitx::append_be(buffer, static_cast<uint16_t>(StunAttributeType::Fingerprint));
+    degitx::append_be(buffer, uint16_t{4});
+    degitx::append_be(buffer, crc);
+
     return buffer;
 }
 
-bool StunMessage::is_stun_message(const std::vector<uint8_t>& data) {
-    if (data.size() < STUN_HEADER_SIZE) {
-        return false;
-    }
-    
-    // Check first two bits are zero (STUN requirement)
-    if ((data[0] & 0xC0) != 0) {
-        return false;
-    }
-    
-    // Check magic cookie
-    uint32_t cookie = (static_cast<uint32_t>(data[4]) << 24) |
-                      (static_cast<uint32_t>(data[5]) << 16) |
-                      (static_cast<uint32_t>(data[6]) << 8) |
-                      static_cast<uint32_t>(data[7]);
-    
-    return cookie == STUN_MAGIC_COOKIE;
+bool StunMessage::is_stun_message(ByteView data) {
+    // The first two bits are zero, and the magic cookie is in its place.
+    return data.size() >= STUN_HEADER_SIZE && (data.data()[0] & 0xC0) == 0 &&
+           degitx::load_be<uint32_t>(data.data() + 4) == STUN_MAGIC_COOKIE;
 }
 
-std::optional<StunMessage> StunMessage::deserialize(const std::vector<uint8_t>& data) {
+std::optional<StunMessage> StunMessage::deserialize(ByteView data) {
     if (!is_stun_message(data)) {
         return std::nullopt;
     }
-    
+
     StunMessage msg;
-    
-    // Parse type
-    msg.type = static_cast<StunMessageType>(
-        (static_cast<uint16_t>(data[0]) << 8) | data[1]);
-    
-    // Parse length
-    const auto length = static_cast<uint16_t>((data[2] << 8) | data[3]);
-    
-    if (data.size() < STUN_HEADER_SIZE + length) {
+    msg.type = static_cast<StunMessageType>(degitx::load_be<uint16_t>(data.data()));
+    const auto length = degitx::load_be<uint16_t>(data.data() + 2);
+    std::copy_n(data.data() + 8, msg.transaction_id.size(), msg.transaction_id.begin());
+
+    // The attributes are what the length covers; a datagram that goes on past it
+    // has nothing more to say.
+    const auto body = data.as_bytes().subspan(STUN_HEADER_SIZE);
+    if (body.size() < length) {
         return std::nullopt;
     }
-    
-    // Parse transaction ID
-    std::copy(data.begin() + 8, data.begin() + 20, msg.transaction_id.begin());
-    
-    // Parse attributes
-    size_t offset = STUN_HEADER_SIZE;
-    while (offset + 4 <= STUN_HEADER_SIZE + length) {
-        const auto attr_type = static_cast<uint16_t>((data[offset] << 8) | data[offset + 1]);
-        const auto attr_length = static_cast<uint16_t>((data[offset + 2] << 8) | data[offset + 3]);
-        offset += 4;
-        
-        if (offset + attr_length > data.size()) {
-            break;
-        }
-        
-        StunAttribute attr;
-        attr.type = static_cast<StunAttributeType>(attr_type);
-        attr.value.assign(data.begin() + static_cast<std::ptrdiff_t>(offset),
-                          data.begin() + static_cast<std::ptrdiff_t>(offset + attr_length));
-        msg.attributes.push_back(std::move(attr));
-        
-        // Move to next attribute (with padding)
-        offset += (attr_length + 3) & ~3;
+    degitx::ByteReader in(body.first(length));
+    for (;;) {
+        const auto type  = in.read_be<uint16_t>();
+        const auto size  = in.read_be<uint16_t>();
+        const auto value = size ? in.read_bytes(*size) : std::nullopt;
+        if (!type || !value) break;
+        msg.attributes.emplace_back(static_cast<StunAttributeType>(*type),
+                                    to_uint8(*value).to_bytes());
+        // Each is padded to four bytes; the last one's padding may be missing.
+        if (!in.skip(msg.attributes.back().padded_length() - *size)) break;
     }
-    
+
     return msg;
 }
 

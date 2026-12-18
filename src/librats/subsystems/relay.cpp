@@ -8,6 +8,7 @@
 #include "librats/subsystems/hole_punch_service.h"
 #include "librats/core/log.h"
 
+#include <degitx/core/byte_io.hpp>
 #include <degitx/net/token_bucket.hpp>
 #include <degitx/sys/random.hpp>
 
@@ -129,32 +130,10 @@ const char* deny_text(uint8_t reason) {
     }
 }
 
-void put_u32(Bytes& out, uint32_t v) {
-    out.push_back(static_cast<uint8_t>(v >> 24));
-    out.push_back(static_cast<uint8_t>(v >> 16));
-    out.push_back(static_cast<uint8_t>(v >> 8));
-    out.push_back(static_cast<uint8_t>(v));
-}
-
-uint32_t get_u32(const uint8_t* p) {
-    return (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) |
-           (static_cast<uint32_t>(p[2]) << 8)  |  static_cast<uint32_t>(p[3]);
-}
-
-void put_u64(Bytes& out, uint64_t v) {
-    put_u32(out, static_cast<uint32_t>(v >> 32));
-    put_u32(out, static_cast<uint32_t>(v));
-}
-
-uint64_t get_u64(const uint8_t* p) {
-    return (static_cast<uint64_t>(get_u32(p)) << 32) | get_u32(p + 4);
-}
-
-/// The connection id a trailing field at `at` names, or 0 for none. Odd ids are
-/// the responder's half and never a pair's name, so they read as none too.
-uint64_t cid_at(ByteView body, size_t at) {
-    if (body.size() < at + 8) return 0;
-    const uint64_t cid = get_u64(body.data() + at);
+/// The connection id that may end a message, or 0 for none. Odd ids are the
+/// responder's half and never a pair's name, so they read as none too.
+uint64_t read_cid(degitx::ByteReader& in) {
+    const uint64_t cid = in.read_be<uint64_t>().value_or(0);
     return (cid & 1) != 0 ? 0 : cid;
 }
 
@@ -162,19 +141,12 @@ uint64_t cid_at(ByteView body, size_t at) {
 Bytes message(uint8_t op, uint32_t circuit, size_t body = 0) {
     // The header by construction, not reserve() + push_back(): GCC 14 at -O2 reports a
     // false -Wfree-nonheap-object on that sequence wherever this is inlined.
-    Bytes out{kVersion,
-              op,
-              static_cast<uint8_t>(circuit >> 24),
-              static_cast<uint8_t>(circuit >> 16),
-              static_cast<uint8_t>(circuit >> 8),
-              static_cast<uint8_t>(circuit)};
+    Bytes out(kHeaderSize);
+    out[0] = kVersion;
+    out[1] = op;
+    degitx::store_be(out.data() + 2, circuit);
     out.reserve(kHeaderSize + body);
     return out;
-}
-
-void append_id(Bytes& out, const PeerId& id) {
-    const auto& raw = id.bytes();
-    out.insert(out.end(), raw.begin(), raw.end());
 }
 
 /// How a peer is reachable right now. The distinction that matters everywhere in
@@ -436,7 +408,7 @@ public:
 
     void circuit_send_credit(uint32_t circuit, uint32_t bytes) override {
         Bytes msg = message(kOpCredit, circuit, 4);
-        put_u32(msg, bytes);
+        degitx::append_be(msg, bytes);
         state_->send(carrier_, msg);
     }
 
@@ -489,7 +461,7 @@ void Relay::State::handle(const Peer& from, ByteView payload) {
     if (payload.data()[0] != kVersion) return;
 
     const uint8_t  op      = payload.data()[1];
-    const uint32_t circuit = get_u32(payload.data() + 2);
+    const uint32_t circuit = degitx::load_be<uint32_t>(payload.data() + 2);
     const ByteView body(payload.data() + kHeaderSize, payload.size() - kHeaderSize);
     const PeerId&  peer = from.id();
 
@@ -516,8 +488,8 @@ void Relay::State::handle(const Peer& from, ByteView payload) {
 // ── The relay half: answering for peers we hold ─────────────────────────────
 
 void Relay::State::handle_probe(const PeerId& from, ByteView body) {
-    if (body.size() < PeerId::kSize) return;
-    const auto dst = PeerId::from_bytes(ByteView(body.data(), PeerId::kSize));
+    degitx::ByteReader in(body.as_bytes());
+    const auto dst = read_peer_id(in);
     if (!dst || *dst == from || *dst == network->local_id()) return;
 
     // Past its budget a peer's probe gets nothing, not even a no: answering costs
@@ -533,7 +505,7 @@ void Relay::State::handle_probe(const PeerId& from, ByteView body) {
     // need not wait for a yes that is not coming (ProbeNone).
     const auto none = [&] {
         Bytes msg = message(kOpProbeNone, kNoCircuit, PeerId::kSize);
-        append_id(msg, *dst);
+        append_peer_id(msg, *dst);
         send(from, msg);
     };
     if (!config.serve || full) return none();
@@ -545,7 +517,7 @@ void Relay::State::handle_probe(const PeerId& from, ByteView body) {
     if (config.may_carry && !config.may_carry(from, *dst)) return none();
 
     Bytes msg = message(kOpProbeOk, kNoCircuit, PeerId::kSize + 1);
-    append_id(msg, *dst);
+    append_peer_id(msg, *dst);
     msg.push_back(circuits && *dst_wire == TransportKind::Udp ? kProbeDatagrams : 0);
     send(from, msg);
 }
@@ -553,15 +525,14 @@ void Relay::State::handle_probe(const PeerId& from, ByteView body) {
 void Relay::State::handle_open(const PeerId& from, uint32_t circuit, ByteView body) {
     if (circuit == kNoCircuit) return;
     if (!config.serve)                       return deny(from, circuit, kDenyNotPermitted);
-    if (body.size() < PeerId::kSize + 4)     return deny(from, circuit, kDenyNotPermitted);
 
-    const auto dst = PeerId::from_bytes(ByteView(body.data(), PeerId::kSize));
-    if (!dst)                                return deny(from, circuit, kDenyNoTarget);
+    degitx::ByteReader in(body.as_bytes());
+    const auto dst    = read_peer_id(in);
+    const auto window = in.read_be<uint32_t>();
+    if (!dst || !window)                     return deny(from, circuit, kDenyNotPermitted);
+    const bool offered = (in.read_be<uint8_t>().value_or(0) & kOfferDatagrams) != 0;
     if (*dst == from || *dst == network->local_id())
                                              return deny(from, circuit, kDenyNoTarget);
-    const uint32_t window = get_u32(body.data() + PeerId::kSize);
-    const bool     offered = body.size() > PeerId::kSize + 4 &&
-                             (body.data()[PeerId::kSize + 4] & kOfferDatagrams) != 0;
 
     {
         std::lock_guard<std::mutex> lock(mutex);
@@ -645,9 +616,9 @@ void Relay::State::handle_open(const PeerId& from, uint32_t circuit, ByteView bo
                     dst->short_hex(), (meter->cid ? " (forwarding datagrams)" : ""));
 
     Bytes msg = message(kOpIncoming, far_id, PeerId::kSize + 4 + 8);
-    append_id(msg, from);
-    put_u32(msg, window);
-    if (const uint64_t cid = meter->cid) put_u64(msg, cid);
+    append_peer_id(msg, from);
+    degitx::append_be(msg, *window);
+    if (const uint64_t cid = meter->cid) degitx::append_be(msg, cid);
     send(*dst, msg);
 }
 
@@ -656,12 +627,13 @@ void Relay::State::handle_open(const PeerId& from, uint32_t circuit, ByteView bo
 void Relay::State::handle_incoming(const PeerId& from, uint32_t circuit, ByteView body) {
     if (circuit == kNoCircuit) return;
     if (!config.accept_inbound)          return deny(from, circuit, kDenyRefused);
-    if (body.size() < PeerId::kSize + 4) return deny(from, circuit, kDenyRefused);
 
-    const auto src = PeerId::from_bytes(ByteView(body.data(), PeerId::kSize));
-    if (!src || *src == network->local_id()) return deny(from, circuit, kDenyRefused);
-    const uint32_t peer_window = get_u32(body.data() + PeerId::kSize);
-    const uint64_t cid         = cid_at(body, PeerId::kSize + 4);
+    degitx::ByteReader in(body.as_bytes());
+    const auto src         = read_peer_id(in);
+    const auto peer_window = in.read_be<uint32_t>();
+    if (!src || !peer_window || *src == network->local_id())
+        return deny(from, circuit, kDenyRefused);
+    const uint64_t cid = read_cid(in);
 
     // `src` is the relay's word, not the far end's — the handshake is what actually
     // establishes who is there. It is used only to turn away a circuit that would
@@ -685,7 +657,7 @@ void Relay::State::handle_incoming(const PeerId& from, uint32_t circuit, ByteVie
 
         // Open from the first instant: the far end is already there, and its
         // request carried the window it will receive.
-        if (cid == 0) incoming = Circuit::accepted(circuit, carrier, peer_window, config.window);
+        if (cid == 0) incoming = Circuit::accepted(circuit, carrier, *peer_window, config.window);
         link.legs.emplace(circuit, Leg{incoming, PeerRoute{}, *src, /*outbound=*/false, Clock::now()});
         ++inbound_circuits;
     }
@@ -710,8 +682,8 @@ void Relay::State::handle_incoming(const PeerId& from, uint32_t circuit, ByteVie
     // The id echoed is what tells the relay, and through it the client, that this
     // circuit is a datagram connection.
     Bytes msg = message(kOpAccept, circuit, 4 + 8);
-    put_u32(msg, config.window);
-    if (cid != 0) put_u64(msg, cid);
+    degitx::append_be(msg, config.window);
+    if (cid != 0) degitx::append_be(msg, cid);
     send(from, msg);
     DEGITX_LOG_INFO(kLogRelay, "Accepted a circuit from {} via {}{}", src->short_hex(),
                     from.short_hex(), (cid ? " (forwarded datagrams)" : ""));
@@ -720,9 +692,10 @@ void Relay::State::handle_incoming(const PeerId& from, uint32_t circuit, ByteVie
 // ── Messages that are either ours to act on or ours to forward ──────────────
 
 void Relay::State::handle_accept(const PeerId& from, uint32_t circuit, ByteView body) {
-    if (body.size() < 4) return;
-    const uint32_t window = get_u32(body.data());
-    const uint64_t cid    = cid_at(body, 4);
+    degitx::ByteReader in(body.as_bytes());
+    const auto window = in.read_be<uint32_t>();
+    if (!window) return;
+    const uint64_t cid = read_cid(in);
 
     bool                   ours = false;
     std::optional<Forward> forward;
@@ -738,7 +711,7 @@ void Relay::State::handle_accept(const PeerId& from, uint32_t circuit, ByteView 
         }
     }
 
-    if (ours) return accept_leg(from, circuit, window, cid);
+    if (ours) return accept_leg(from, circuit, *window, cid);
     if (!forward) return;
 
     // Datagrams only if the target took them: one that answered without the id
@@ -749,8 +722,8 @@ void Relay::State::handle_accept(const PeerId& from, uint32_t circuit, ByteView 
         forwarded = 0;
     }
     Bytes msg = message(kOpAccept, forward->id, 4 + 8);
-    put_u32(msg, window);
-    if (forwarded != 0) put_u64(msg, forwarded);
+    degitx::append_be(msg, *window);
+    if (forwarded != 0) degitx::append_be(msg, forwarded);
     send(forward->peer, msg);
 }
 
@@ -869,8 +842,8 @@ void Relay::State::handle_data(const PeerId& from, uint32_t circuit, ByteView bo
 }
 
 void Relay::State::handle_credit(const PeerId& from, uint32_t circuit, ByteView body) {
-    if (body.size() < 4) return;
-    const uint32_t granted = get_u32(body.data());
+    const auto granted = degitx::ByteReader(body.as_bytes()).read_be<uint32_t>();
+    if (!granted) return;
 
     std::shared_ptr<Circuit> ours;
     PeerRoute                route{};
@@ -892,15 +865,15 @@ void Relay::State::handle_credit(const PeerId& from, uint32_t circuit, ByteView 
             if (auto sender = links.find(*to); sender != links.end()) {
                 if (auto entry = sender->second.forwards.find(to_id);
                     entry != sender->second.forwards.end())
-                    passed = pass_credit(entry->second, granted, Clock::now());
+                    passed = pass_credit(entry->second, *granted, Clock::now());
             }
         }
     }
 
-    if (ours) { wake(route, ours->on_credit(granted)); return; }
+    if (ours) { wake(route, ours->on_credit(*granted)); return; }
     if (to && passed != 0) {
         Bytes msg = message(kOpCredit, to_id, 4);
-        put_u32(msg, passed);
+        degitx::append_be(msg, passed);
         send(*to, msg);
     }
 }
@@ -951,14 +924,14 @@ void Relay::State::handle_close(const PeerId& from, uint32_t circuit, ByteView b
 // ── The client half: finding a way to a peer ────────────────────────────────
 
 void Relay::State::handle_probe_ok(const PeerId& from, ByteView body) {
-    if (body.size() < PeerId::kSize) return;
-    const auto target = PeerId::from_bytes(ByteView(body.data(), PeerId::kSize));
+    degitx::ByteReader in(body.as_bytes());
+    const auto target = read_peer_id(in);
     if (!target) return;
 
     // End to end over datagrams when the relay's leg to the target is one and
     // ours to the relay is too.
     const bool relays_datagrams =
-        body.size() > PeerId::kSize && (body.data()[PeerId::kSize] & kProbeDatagrams) != 0;
+        (in.read_be<uint8_t>().value_or(0) & kProbeDatagrams) != 0;
     const Answer answer{from, relays_datagrams && circuits &&
                                   transport_of(*network, from) == TransportKind::Udp};
 
@@ -985,8 +958,8 @@ void Relay::State::handle_probe_ok(const PeerId& from, ByteView body) {
 }
 
 void Relay::State::handle_probe_none(const PeerId& from, ByteView body) {
-    if (body.size() < PeerId::kSize) return;
-    const auto target = PeerId::from_bytes(ByteView(body.data(), PeerId::kSize));
+    degitx::ByteReader in(body.as_bytes());
+    const auto target = read_peer_id(in);
     if (!target) return;
 
     bool open_now = false;
@@ -1067,7 +1040,7 @@ Status Relay::State::begin_attempt(const PeerId& target) {
     }
 
     Bytes msg = message(kOpProbe, kNoCircuit, PeerId::kSize);
-    append_id(msg, target);
+    append_peer_id(msg, target);
     for (const PeerId& candidate : candidates) send(candidate, msg);
 
     DEGITX_LOG_DEBUG(kLogRelay, "Asking {} peer(s) for a way to {}", candidates.size(),
@@ -1117,8 +1090,8 @@ void Relay::State::advance(const PeerId& target) {
     // of the acceptance is kept.
     const bool datagrams = circuits && transport_of(*network, via) == TransportKind::Udp;
     Bytes msg = message(kOpOpen, id, PeerId::kSize + 4 + 1);
-    append_id(msg, target);
-    put_u32(msg, config.window);
+    append_peer_id(msg, target);
+    degitx::append_be(msg, config.window);
     msg.push_back(datagrams ? kOfferDatagrams : 0);
     send(via, msg);
 }
@@ -1497,7 +1470,7 @@ void Relay::State::tick() {
     for (const auto& [peer, circuit] : unanswered) abandon_leg(peer, circuit);
     for (const Credit& credit : credits) {
         Bytes msg = message(kOpCredit, credit.circuit, 4);
-        put_u32(msg, credit.bytes);
+        degitx::append_be(msg, credit.bytes);
         send(credit.to, msg);
     }
 }

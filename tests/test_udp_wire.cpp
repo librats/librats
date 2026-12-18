@@ -8,6 +8,7 @@
 
 #include <cstring>
 #include <random>
+#include <utility>
 #include <vector>
 
 using namespace librats;
@@ -294,4 +295,43 @@ TEST(UdpWireTest, MalformedFramesAreErrors) {
     EXPECT_FALSE(rejects(piece_of(kMaxLiveMessage)))    << "a live message at the size limit";
     EXPECT_FALSE(rejects({kLive | kLivePieceBit, 0x01, 0x05, 0x08, 0x05, 0x03, 'a', 'b', 'c'}));
     EXPECT_FALSE(rejects({kPadding, kPadding, kPing}));
+}
+
+// RFC 9000 A.1's examples, written as well as read.
+TEST(UdpWireTest, VarintsAreTheBytesOfTheRfc) {
+    const std::pair<uint64_t, std::vector<uint8_t>> examples[] = {
+        {37, {0x25}},
+        {15293, {0x7b, 0xbd}},
+        {494878333, {0x9d, 0x7f, 0x3e, 0x7d}},
+        {151288809941952652, {0xc2, 0x19, 0x7c, 0x5e, 0xff, 0x14, 0xe8, 0x8c}},
+    };
+    for (const auto& [value, bytes] : examples) {
+        uint8_t buf[8];
+        uint8_t* const end = put_varint(buf, value);
+        EXPECT_EQ(std::vector<uint8_t>(buf, end), bytes) << value;
+        Reader r(bytes.data(), bytes.size());
+        uint64_t back = 0;
+        ASSERT_TRUE(r.varint(back)) << value;
+        EXPECT_EQ(back, value);
+        EXPECT_TRUE(r.empty());
+    }
+}
+
+// What a peer of another build reads: the layout, not only that this build reads its own.
+TEST(UdpWireTest, PacketsAndFramesAreTheBytesTheyWere) {
+    uint8_t buf[kMaxDatagram];
+    const uint8_t message[] = {'a', 'b', 'c'};
+    const size_t n = encode_handshake(buf, 0x0102030405060708, 0x1112131415161718, 7,
+                                      ByteView(message, sizeof(message)));
+    EXPECT_EQ(std::vector<uint8_t>(buf, buf + n),
+              (std::vector<uint8_t>{0xe0, 0x00, 0x00, 0x00, 0x06, 0x01, 0x02, 0x03, 0x04,
+                                    0x05, 0x06, 0x07, 0x08, 0x11, 0x12, 0x13, 0x14, 0x15,
+                                    0x16, 0x17, 0x18, 0x07, 0x03, 'a',  'b',  'c'}));
+    Cid dcid = 0;
+    ASSERT_TRUE(peek_dcid(buf, n, dcid));
+    EXPECT_EQ(dcid, 0x0102030405060708u);
+
+    uint8_t* const end = put_path_challenge(buf, 0x0102030405060708, 0x01);
+    EXPECT_EQ(std::vector<uint8_t>(buf, end),
+              (std::vector<uint8_t>{kPathChallenge, 1, 2, 3, 4, 5, 6, 7, 8, 1}));
 }

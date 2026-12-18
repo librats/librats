@@ -313,3 +313,16 @@ TEST(HandshakeTest, NoiseSessionAuthenticatesTheAssociatedDataAndEveryByte) {
     }
     EXPECT_FALSE(rx.open(1, ByteView(header), Bytes(3).data(), 3)) << "shorter than a tag";
 }
+
+TEST(HandshakeTest, PlaintextMessageIsLengthProtocolAndId) {
+    const Identity identity = Identity::generate();
+    PlaintextSecurity security(identity, "p");
+    const std::string protocol = protocol_id("p");
+    Bytes sent;
+    ASSERT_TRUE(security.create(ConnRole::Outbound)->start(sent));
+    Bytes expected = {0x00, static_cast<uint8_t>(protocol.size())};
+    expected.insert(expected.end(), protocol.begin(), protocol.end());
+    const PeerId id = security.local_id();
+    expected.insert(expected.end(), id.bytes().begin(), id.bytes().end());
+    EXPECT_EQ(sent, expected);
+}

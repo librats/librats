@@ -35,12 +35,9 @@ std::optional<Address> ReflexiveProbe::udp_endpoint(const Address& server,
 
 void ReflexiveProbe::on_datagram(ByteView datagram, const Address& /*from*/) {
     // Anyone's datagram: the cookie first, before anything is copied.
-    if (datagram.size() < STUN_HEADER_SIZE) return;
-    uint32_t cookie = 0;
-    for (size_t i = 4; i < 8; ++i) cookie = (cookie << 8) | datagram.data()[i];
-    if (cookie != STUN_MAGIC_COOKIE) return;
+    if (!StunMessage::is_stun_message(datagram)) return;
 
-    const std::optional<StunMessage> message = StunMessage::deserialize(datagram.to_bytes());
+    const std::optional<StunMessage> message = StunMessage::deserialize(datagram);
     if (!message || !message->is_success_response()) return;
     std::optional<Address> mapped = message->get_xor_mapped_address();
     if (!mapped) mapped = message->get_mapped_address();

@@ -23,8 +23,7 @@ constexpr size_t kRequestSize = 4;  // ver + op + u16 max
 /// A response's entry: { [u8 ip_len][ip][u16 port][32B peer_id] }.
 void put_entry(Bytes& out, const Address& addr, const PeerId& id) {
     append_address(out, addr);
-    const auto& id_bytes = id.bytes();
-    out.insert(out.end(), id_bytes.begin(), id_bytes.end());
+    append_peer_id(out, id);
 }
 
 } // namespace
@@ -168,12 +167,11 @@ void PeerExchange::handle_response(ByteView body) {
     for (uint16_t i = 0; i < *count; ++i) {
         if (dialed >= config_.max_addresses_per_response) break;  // bound receiver work
 
-        const auto addr  = read_address(in);
-        const auto id_in = in.read_bytes(PeerId::kSize);
-        if (!addr || !id_in) return;  // malformed
-        const auto id = PeerId::from_bytes(to_uint8(*id_in));
+        const auto addr = read_address(in);
+        const auto id   = read_peer_id(in);
+        if (!addr || !id) return;  // malformed
 
-        if (!id || *id == self || connected.count(*id)) continue;     // us / already linked
+        if (*id == self || connected.count(*id)) continue;     // us / already linked
         if (!is_dialable(*addr)) continue;
         if (!should_dial(*addr)) continue;                             // cooldown / dedup
 

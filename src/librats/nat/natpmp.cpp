@@ -7,8 +7,10 @@
 #include "librats/util/network_utils.h"
 #include "librats/core/log.h"
 
-#include <cstring>
+#include <degitx/core/byte_io.hpp>
 
+#include <optional>
+#include <span>
 
 namespace librats {
 
@@ -23,27 +25,6 @@ constexpr uint8_t OP_RESPONSE_BIT = 0x80;
 // Retransmission schedule (ms). RFC 6886 doubles from 250ms; we cap retries to
 // stay responsive while still tolerating a couple of dropped UDP packets.
 const int kRetryTimeouts[] = { 250, 500, 1000 };
-
-void put_u16(std::vector<uint8_t>& buf, uint16_t v) {
-    buf.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
-    buf.push_back(static_cast<uint8_t>(v & 0xFF));
-}
-
-void put_u32(std::vector<uint8_t>& buf, uint32_t v) {
-    buf.push_back(static_cast<uint8_t>((v >> 24) & 0xFF));
-    buf.push_back(static_cast<uint8_t>((v >> 16) & 0xFF));
-    buf.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
-    buf.push_back(static_cast<uint8_t>(v & 0xFF));
-}
-
-uint16_t get_u16(const uint8_t* p) {
-    return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8) | p[1]);
-}
-
-uint32_t get_u32(const uint8_t* p) {
-    return (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) |
-           (static_cast<uint32_t>(p[2]) << 8) | static_cast<uint32_t>(p[3]);
-}
 
 uint8_t map_opcode(PortMapProtocol p) {
     return p == PortMapProtocol::UDP ? OP_MAP_UDP : OP_MAP_TCP;
@@ -60,6 +41,46 @@ const char* result_message(uint16_t code) {
         case 5: return "unsupported opcode";
         default: return "unknown error";
     }
+}
+
+/// What every reply starts with (RFC 6886 §3.5): [version][op][result:u16][epoch:u32].
+/// The result code of a reply to `op`, with `in` left at the body; nullopt for
+/// anything else.
+std::optional<uint16_t> read_reply_header(degitx::ByteReader& in, uint8_t op) {
+    const auto version  = in.read_be<uint8_t>();
+    const auto reply_op = in.read_be<uint8_t>();
+    const auto result   = in.read_be<uint16_t>();
+    if (!in.skip(4) || *version != NATPMP_VERSION || *reply_op != (op | OP_RESPONSE_BIT))
+        return std::nullopt;
+    return result;
+}
+
+struct ExternalAddressReply {
+    uint16_t  result = 0;
+    IpAddress ip;         ///< meaningful when `result` is 0
+};
+std::optional<ExternalAddressReply> parse_external_address(std::span<const uint8_t> datagram) {
+    degitx::ByteReader in(std::as_bytes(datagram));
+    const auto result = read_reply_header(in, OP_EXTERNAL_IP);
+    const auto ip     = in.read_be<uint32_t>();
+    if (!result || !ip) return std::nullopt;
+    return ExternalAddressReply{*result, IpAddress::v4(*ip)};
+}
+
+struct MapReply {
+    uint16_t result        = 0;
+    uint16_t internal_port = 0;
+    uint16_t external_port = 0;
+    uint32_t lifetime      = 0;
+};
+std::optional<MapReply> parse_map_reply(std::span<const uint8_t> datagram, uint8_t op) {
+    degitx::ByteReader in(std::as_bytes(datagram));
+    const auto result        = read_reply_header(in, op);
+    const auto internal_port = in.read_be<uint16_t>();
+    const auto external_port = in.read_be<uint16_t>();
+    const auto lifetime      = in.read_be<uint32_t>();
+    if (!result || !internal_port || !external_port || !lifetime) return std::nullopt;
+    return MapReply{*result, *internal_port, *external_port, *lifetime};
 }
 
 } // anonymous namespace
@@ -178,21 +199,14 @@ bool NatPmpClient::ensure_gateway() {
             if (send_udp_data(sock, req, gw, NATPMP_PORT, AddressFamily::IPv4) < 0) break;
             Address from;
             auto resp = receive_udp_data(sock, 64, from, timeout, wakeup_.fd());
-            if (resp.size() >= 12 && gw_ip && from.ip == *gw_ip && resp[0] == NATPMP_VERSION &&
-                resp[1] == (OP_EXTERNAL_IP | OP_RESPONSE_BIT)) {
-                uint16_t result = get_u16(&resp[2]);
-                if (result == 0) {
-                    char ip[INET_ADDRSTRLEN];
-                    struct in_addr addr;
-                    std::memcpy(&addr, &resp[8], 4);
-                    if (inet_ntop(AF_INET, &addr, ip, sizeof(ip))) {
-                        std::lock_guard<std::mutex> lock(mutex_);
-                        external_ip_ = ip;
-                    }
-                }
-                answered = true;
-                break;
+            const auto reply = parse_external_address(resp);
+            if (!reply || !gw_ip || from.ip != *gw_ip) continue;
+            if (reply->result == 0) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                external_ip_ = reply->ip.to_string();
             }
+            answered = true;
+            break;
         }
         close_socket(sock);
 
@@ -230,17 +244,11 @@ bool NatPmpClient::request_external_ip(socket_t sock) {
         if (send_udp_data(sock, req, gw, NATPMP_PORT, AddressFamily::IPv4) < 0) return false;
         Address from;
         auto resp = receive_udp_data(sock, 64, from, timeout, wakeup_.fd());
-        if (resp.size() >= 12 && gw_ip && from.ip == *gw_ip && resp[0] == NATPMP_VERSION &&
-            resp[1] == (OP_EXTERNAL_IP | OP_RESPONSE_BIT) && get_u16(&resp[2]) == 0) {
-            char ip[INET_ADDRSTRLEN];
-            struct in_addr addr;
-            std::memcpy(&addr, &resp[8], 4);
-            if (inet_ntop(AF_INET, &addr, ip, sizeof(ip))) {
-                std::lock_guard<std::mutex> lock(mutex_);
-                external_ip_ = ip;
-                return true;
-            }
-        }
+        const auto reply = parse_external_address(resp);
+        if (!reply || reply->result != 0 || !gw_ip || from.ip != *gw_ip) continue;
+        std::lock_guard<std::mutex> lock(mutex_);
+        external_ip_ = reply->ip.to_string();
+        return true;
     }
     return false;
 }
@@ -260,10 +268,10 @@ bool NatPmpClient::send_map_request(socket_t sock, Mapping& m, bool remove) {
     std::vector<uint8_t> req;
     req.push_back(NATPMP_VERSION);
     req.push_back(map_opcode(m.protocol));
-    put_u16(req, 0); // reserved
-    put_u16(req, m.internal_port);
-    put_u16(req, requested_external);
-    put_u32(req, lifetime);
+    degitx::append_be(req, uint16_t{0}); // reserved
+    degitx::append_be(req, m.internal_port);
+    degitx::append_be(req, requested_external);
+    degitx::append_be(req, lifetime);
 
     if (remove) {
         // Best-effort teardown. A NAT-PMP delete is just a MAP request with lifetime 0;
@@ -285,33 +293,26 @@ bool NatPmpClient::send_map_request(socket_t sock, Mapping& m, bool remove) {
         return sent;
     }
 
-    const uint8_t expected_opcode = static_cast<uint8_t>(map_opcode(m.protocol) | OP_RESPONSE_BIT);
-
     for (int timeout : kRetryTimeouts) {
         if (stop_requested_.load()) return false;
         if (send_udp_data(sock, req, gw, NATPMP_PORT, AddressFamily::IPv4) < 0) return false;
 
         Address from;
         auto resp = receive_udp_data(sock, 64, from, timeout, wakeup_.fd());
-        if (resp.size() < 16 || !gw_ip || from.ip != *gw_ip) continue;
-        if (resp[0] != NATPMP_VERSION || resp[1] != expected_opcode) continue;
+        const auto reply = parse_map_reply(resp, map_opcode(m.protocol));
+        if (!reply || !gw_ip || from.ip != *gw_ip) continue;
+        if (reply->internal_port != m.internal_port) continue; // not our mapping
 
-        uint16_t result = get_u16(&resp[2]);
-        uint16_t resp_internal = get_u16(&resp[8]);
-        if (resp_internal != m.internal_port) continue; // not our mapping
-
-        if (result != 0) {
-            std::string err = result_message(result);
+        if (reply->result != 0) {
+            std::string err = result_message(reply->result);
             DEGITX_LOG_WARN(kLogNatpmp, "NAT-PMP map {} port {} failed: {}", to_string(m.protocol),
                             m.internal_port, err);
             notify(m, false, err);
             return false;
         }
 
-        uint16_t mapped_external = get_u16(&resp[10]);
-        uint32_t granted_lifetime = get_u32(&resp[12]);
-
-        m.external_port = mapped_external;
+        const uint32_t granted_lifetime = reply->lifetime;
+        m.external_port = reply->external_port;
         m.active = true;
         // Refresh at half the granted lifetime (RFC 6886 §3.3.1 recommendation).
         uint32_t refresh = granted_lifetime > 0 ? granted_lifetime / 2 : lease_duration_ / 2;
@@ -319,7 +320,7 @@ bool NatPmpClient::send_map_request(socket_t sock, Mapping& m, bool remove) {
         m.expires = std::chrono::steady_clock::now() + std::chrono::seconds(refresh);
 
         DEGITX_LOG_INFO(kLogNatpmp, "NAT-PMP mapped {} internal {} -> external {} (lease {}s)",
-                        to_string(m.protocol), m.internal_port, mapped_external,
+                        to_string(m.protocol), m.internal_port, m.external_port,
                         granted_lifetime);
         notify(m, true, "");
         return true;

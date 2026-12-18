@@ -2,6 +2,7 @@
 #include "librats/dht/krpc.h"
 #include "librats/core/log.h"
 
+#include <degitx/core/endian.hpp>
 #include <degitx/sys/random.hpp>
 
 #include <vector>
@@ -14,14 +15,13 @@ namespace {
 // Transaction ids are 2-byte strings on the wire.
 std::string txn_to_string(uint16_t t) {
     std::string s(2, '\0');
-    s[0] = static_cast<char>((t >> 8) & 0xff);
-    s[1] = static_cast<char>(t & 0xff);
+    degitx::store_be(s.data(), t);
     return s;
 }
 
 bool string_to_txn(const std::string& s, uint16_t& out) {
     if (s.size() != 2) return false;
-    out = static_cast<uint16_t>((static_cast<uint8_t>(s[0]) << 8) | static_cast<uint8_t>(s[1]));
+    out = degitx::load_be<uint16_t>(s.data());
     return true;
 }
 

@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include "test_status.h"
 #include "test_paths.h"
+#include "test_raw_peer.h"
 #include "udp_forwarder.h"
 
 #include "librats/node/node.h"
@@ -1363,4 +1364,51 @@ TEST(RelayE2E, CrossingCircuitsCountALossAgainstTheRelayOfTheOneKept) {
     b.stop();
     r1.stop();
     r2.stop();
+}
+
+// The wire format at the top of relay.cpp, byte for byte, between two peers that have no Relay
+// of their own: what the relay says itself and what it passes on.
+TEST(RelayE2E, TheWireFormatIsTheOneDocumented) {
+    using namespace librats::test;
+    Node hub(RawPeer::config());
+    hub.add_subsystem(std::make_unique<Relay>(serving()));
+    ASSERT_OK(hub.start());
+    RawPeer a(MessageType::Relay), b(MessageType::Relay);
+    a.connect(hub);
+    b.connect(hub);
+    EXPECT_EQ(a.next(), hex("01 0a 00000000")) << "Serving";
+    EXPECT_EQ(b.next(), hex("01 0a 00000000")) << "Serving";
+
+    a.send(hub, hex("01 08 00000000") + bytes_of(b.id()));
+    EXPECT_EQ(a.next(), hex("01 09 00000000") + bytes_of(b.id()) + hex("01")) << "ProbeOk";
+    a.send(hub, hex("01 08 00000000") + Bytes(32, 0x77));
+    EXPECT_EQ(a.next(), hex("01 0b 00000000") + Bytes(32, 0x77)) << "ProbeNone";
+
+    // A byte stream: no datagrams offered, so no connection id anywhere.
+    a.send(hub, hex("01 01 00010002") + bytes_of(b.id()) + hex("00010203 00"));
+    const Bytes incoming = b.next();
+    const Bytes far_id = slice(incoming, 2, 4);
+    EXPECT_EQ(incoming, hex("01 02") + far_id + bytes_of(a.id()) + hex("00010203")) << "Incoming";
+    b.send(hub, hex("01 03") + far_id + hex("00040506"));
+    EXPECT_EQ(a.next(), hex("01 03 00010002 00040506")) << "Accept";
+    a.send(hub, hex("01 05 00010002") + ascii("abc"));
+    EXPECT_EQ(b.next(), hex("01 05") + far_id + ascii("abc")) << "Data";
+    b.send(hub, hex("01 06") + far_id + hex("00000003"));
+    EXPECT_EQ(a.next(), hex("01 06 00010002 00000003")) << "Credit";
+    a.send(hub, hex("01 07 00010002 00"));
+    EXPECT_EQ(b.next(), hex("01 07") + far_id + hex("00")) << "Close";
+
+    // Datagrams offered: the connection id the relay made up goes to the target and, echoed,
+    // back to the opener.
+    a.send(hub, hex("01 01 00010004") + bytes_of(b.id()) + hex("00010203 01"));
+    const Bytes forwarded = b.next();
+    ASSERT_EQ(forwarded.size(), 2u + 4u + 32u + 4u + 8u);
+    const Bytes cid = slice(forwarded, 42, 8);
+    EXPECT_EQ(cid[7] & 1, 0) << "the opener's half of the pair is the even one";
+    b.send(hub, hex("01 03") + slice(forwarded, 2, 4) + hex("00040506") + cid);
+    EXPECT_EQ(a.next(), hex("01 03 00010004 00040506") + cid);
+
+    a.send(hub, hex("01 01 00010006") + Bytes(32, 0x77) + hex("00010203 00"));
+    EXPECT_EQ(a.next(), hex("01 04 00010006 00")) << "Deny";
+    hub.stop();
 }

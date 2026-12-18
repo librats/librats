@@ -1,6 +1,5 @@
 #include "librats/bittorrent/torrent.h"
 
-#include "librats/bittorrent/byte_io.h"
 #include "librats/core/log.h"
 #include "librats/util/fs.h"
 

@@ -5,6 +5,7 @@
 #include "librats/peer/peer.h"
 
 #include <degitx/core/arena.hpp>
+#include <degitx/core/byte_io.hpp>
 #include <degitx/json/parse.hpp>
 #include <degitx/json/writer.hpp>
 
@@ -12,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -26,8 +28,7 @@ namespace {
 // [type_len:u16][type][JSON text], built in one string so it goes out without a copy.
 std::string encode(std::string_view type, const json::Value& data) {
     std::string out;
-    out.push_back(static_cast<char>((type.size() >> 8) & 0xFF));
-    out.push_back(static_cast<char>(type.size() & 0xFF));
+    degitx::append_be(out, static_cast<std::uint16_t>(type.size()));
     out.append(type);
     json::write(out, data);
     return out;
@@ -77,23 +78,19 @@ bool MessageJson::broadcast(std::string_view type, const json::Value& data) {
 // ── Receiving (reactor thread) ──────────────────────────────────────────────
 
 void MessageJson::on_typed(const PeerId& from, ByteView payload) {
-    if (payload.size() < 2) {
+    degitx::ByteReader in(payload.as_bytes());
+    const auto type_size = in.read_be<std::uint16_t>();
+    const auto type_text = type_size ? in.read_string(*type_size) : std::nullopt;
+    const auto text = in.read_string(in.remaining());
+    if (!type_text || !text) {
         return;
     }
-    const std::size_t type_size =
-        (static_cast<std::size_t>(payload.data()[0]) << 8) | payload.data()[1];
-    if (2 + type_size > payload.size()) {
-        return;
-    }
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): bytes viewed as text
-    const auto* text = reinterpret_cast<const char*>(payload.data());
-    const std::string type(text + 2, type_size);
+    const std::string type(*type_text);
 
     // A message usually fits in the stack buffer, so parsing it allocates nothing.
     std::array<std::byte, 4096> buffer; // NOLINT(cppcoreguidelines-pro-type-member-init)
     degitx::MonotonicArena arena(buffer);
-    const auto data = json::parse(
-        std::string_view(text + 2 + type_size, payload.size() - 2 - type_size), {}, &arena);
+    const auto data = json::parse(*text, {}, &arena);
     if (!data) {
         DEGITX_LOG_WARN(kLogMessageJson, "Dropped a '{}' message from {}: {}", type,
                         from.short_hex(), data.error().message());

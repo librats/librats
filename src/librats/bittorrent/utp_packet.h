@@ -56,8 +56,9 @@
  * lets a peer add records (uTorrent's close-reason, type 3) without breaking us.
  */
 
-#include "librats/bittorrent/byte_io.h"
 #include "librats/core/bytes.h"
+
+#include <degitx/core/endian.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -133,12 +134,12 @@ inline bool parse_header(const std::uint8_t* data, std::size_t len, Header& out)
     if (out.version != kVersion) return false;
     out.type           = PacketType(data[0] >> 4);
     out.extension      = data[1];
-    out.connection_id  = read_u16_be(data + 2);
-    out.timestamp      = read_u32_be(data + 4);
-    out.timestamp_diff = read_u32_be(data + 8);
-    out.wnd_size       = read_u32_be(data + 12);
-    out.seq_nr         = read_u16_be(data + 16);
-    out.ack_nr         = read_u16_be(data + 18);
+    out.connection_id  = degitx::load_be<std::uint16_t>(data + 2);
+    out.timestamp      = degitx::load_be<std::uint32_t>(data + 4);
+    out.timestamp_diff = degitx::load_be<std::uint32_t>(data + 8);
+    out.wnd_size       = degitx::load_be<std::uint32_t>(data + 12);
+    out.seq_nr         = degitx::load_be<std::uint16_t>(data + 16);
+    out.ack_nr         = degitx::load_be<std::uint16_t>(data + 18);
     return true;
 }
 
@@ -146,12 +147,12 @@ inline bool parse_header(const std::uint8_t* data, std::size_t len, Header& out)
 inline void write_header(std::uint8_t* out, const Header& h) noexcept {
     out[0] = std::uint8_t((std::uint8_t(h.type) << 4) | (kVersion & 0x0f));
     out[1] = h.extension;
-    write_u16_be(out + 2,  h.connection_id);
-    write_u32_be(out + 4,  h.timestamp);
-    write_u32_be(out + 8,  h.timestamp_diff);
-    write_u32_be(out + 12, h.wnd_size);
-    write_u16_be(out + 16, h.seq_nr);
-    write_u16_be(out + 18, h.ack_nr);
+    degitx::store_be<std::uint16_t>(out + 2,  h.connection_id);
+    degitx::store_be<std::uint32_t>(out + 4,  h.timestamp);
+    degitx::store_be<std::uint32_t>(out + 8,  h.timestamp_diff);
+    degitx::store_be<std::uint32_t>(out + 12, h.wnd_size);
+    degitx::store_be<std::uint16_t>(out + 16, h.seq_nr);
+    degitx::store_be<std::uint16_t>(out + 18, h.ack_nr);
 }
 
 /// One extension record found while walking the chain.

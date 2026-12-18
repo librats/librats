@@ -21,8 +21,11 @@
 #include "librats/security/handshaker.h"
 #include "librats/security/identity.h"
 
+#include <degitx/core/byte_io.hpp>
+
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace librats {
@@ -64,27 +67,12 @@ public:
 
     Outcome consume(ByteView incoming, Bytes& out) override {
         Outcome oc;
-        const uint8_t* p = incoming.data();
-        const size_t n = incoming.size();
-        if (n < 2) {
-            oc.status = Outcome::Failed;
-            return oc;
-        }
-
-        const size_t proto_len = (static_cast<size_t>(p[0]) << 8) | p[1];
-        if (n < 2 + proto_len + PeerId::kSize) {
-            oc.status = Outcome::Failed;
-            return oc;
-        }
-
-        // Reject a peer announcing a different protocol id.
-        if (proto_len != proto_.size() || std::memcmp(p + 2, proto_.data(), proto_len) != 0) {
-            oc.status = Outcome::Failed;
-            return oc;
-        }
-
-        auto remote = PeerId::from_bytes(ByteView(p + 2 + proto_len, PeerId::kSize));
-        if (!remote) {
+        degitx::ByteReader in(incoming.as_bytes());
+        const auto proto_size = in.read_be<uint16_t>();
+        const auto proto = proto_size ? in.read_string(*proto_size) : std::nullopt;
+        const auto remote = read_peer_id(in);
+        // A peer of another protocol is refused like one that makes no sense.
+        if (!proto || !remote || *proto != proto_) {
             oc.status = Outcome::Failed;
             return oc;
         }
@@ -100,11 +88,9 @@ public:
 
 private:
     void append_message(Bytes& out) {
-        out.push_back(static_cast<uint8_t>((proto_.size() >> 8) & 0xFF));
-        out.push_back(static_cast<uint8_t>(proto_.size() & 0xFF));
+        degitx::append_be(out, static_cast<uint16_t>(proto_.size()));
         out.insert(out.end(), proto_.begin(), proto_.end());
-        const auto& b = local_.bytes();
-        out.insert(out.end(), b.begin(), b.end());
+        append_peer_id(out, local_);
     }
 
     PeerId local_;

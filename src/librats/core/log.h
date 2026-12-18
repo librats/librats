@@ -41,6 +41,7 @@ DEGITX_LOG_CATEGORY(kLogStun, "rats.stun");
 DEGITX_LOG_CATEGORY(kLogUpnp, "rats.upnp");
 DEGITX_LOG_CATEGORY(kLogNatpmp, "rats.natpmp");
 DEGITX_LOG_CATEGORY(kLogPortmap, "rats.portmap");
+DEGITX_LOG_CATEGORY(kLogPubsub, "rats.pubsub");
 DEGITX_LOG_CATEGORY(kLogPunch, "rats.punch");
 DEGITX_LOG_CATEGORY(kLogRendezvous, "rats.rendezvous");
 DEGITX_LOG_CATEGORY(kLogRelay, "rats.relay");

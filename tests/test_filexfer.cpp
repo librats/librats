@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include "test_status.h"
 #include "test_paths.h"
+#include "test_raw_peer.h"
 
 #include "librats/crypto/digest.h"
 #include "librats/node/node.h"
@@ -1067,4 +1068,77 @@ TEST(FilexferTest, PauseDuringThePrefixHashStillVerifies) {
     delete_file(src.c_str());
     delete_file(dst.c_str());
     delete_file(part.c_str());
+}
+
+// The wire format of file_transfer.h, byte for byte, against a peer with no FileTransfer.
+TEST(FilexferTest, TheSendersWireFormatIsTheOneDocumented) {
+    using namespace librats::test;
+    const std::string src = librats_test::scratch_name("ft_wire") + ".bin";
+    ASSERT_TRUE(create_file_binary(src.c_str(), "hello", 5));
+    const Bytes name = hex("00") + Bytes{static_cast<uint8_t>(src.size())} + ascii(src);
+    const Bytes sha = hex("2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824");
+
+    Node node(RawPeer::config());
+    auto* files = node.add_subsystem(std::make_unique<FileTransfer>("."));
+    std::atomic<int> completed{0};
+    files->on_complete([&](const librats::PeerId&, uint64_t, bool ok, const std::string&) { if (ok) ++completed; });
+    ASSERT_OK(node.start());
+    RawPeer raw(MessageType::FileChunk);
+    raw.connect(node);
+
+    ASSERT_OK(files->send_file(raw.id(), src));
+    const Bytes id = hex("0000000000000001");
+    EXPECT_EQ(raw.next(), hex("01") + id + hex("00 0000000000000005") + name + hex("00000001") +
+                              name + hex("0000000000000005")) << "OFFER";
+    raw.send(node, hex("02") + id + hex("01"));
+    EXPECT_EQ(raw.next(), hex("03") + id + hex("00000000 0000000000000000") + ascii("hello")) << "CHUNK";
+    EXPECT_EQ(raw.next(), hex("04") + id + hex("00000000") + sha) << "FILE_END";
+    raw.send(node, hex("05") + id + hex("0000000000000005"));
+    raw.send(node, hex("06") + id + hex("01"));
+    EXPECT_TRUE(wait_for([&] { return completed == 1; }));
+
+    // An accept that names the offset it has.
+    ASSERT_OK(files->send_file(raw.id(), src));
+    const Bytes next_id = hex("0000000000000002");
+    EXPECT_EQ(slice(raw.next(), 0, 9), hex("01") + next_id);
+    raw.send(node, hex("02") + next_id + hex("01 0000000000000002"));
+    EXPECT_EQ(raw.next(), hex("03") + next_id + hex("00000000 0000000000000002") + ascii("llo"));
+    EXPECT_EQ(raw.next(), hex("04") + next_id + hex("00000000") + sha);
+    node.stop();
+    delete_file(src.c_str());
+}
+
+TEST(FilexferTest, TheReceiversWireFormatIsTheOneDocumented) {
+    using namespace librats::test;
+    const std::string dst = librats_test::scratch_name("ft_wire") + ".bin";
+    delete_file(dst.c_str());
+    Node node(RawPeer::config());
+    auto* files = node.add_subsystem(std::make_unique<FileTransfer>("."));
+    files->on_offer([&](const FileTransfer::Offer& offer) {
+        EXPECT_EQ(offer.name, "f.bin");
+        EXPECT_EQ(offer.size, 5u);
+        if (offer.id == 0x0102030405060708) EXPECT_OK(files->accept(offer.from, offer.id, dst));
+        else                                EXPECT_OK(files->reject(offer.from, offer.id));
+    });
+    ASSERT_OK(node.start());
+    RawPeer raw(MessageType::FileChunk);
+    raw.connect(node);
+
+    const Bytes manifest = hex("00 0000000000000005 0005") + ascii("f.bin") + hex("00000001 0005") +
+                           ascii("f.bin") + hex("0000000000000005");
+    const Bytes refused = hex("0102030405060709");
+    raw.send(node, hex("01") + refused + manifest);
+    EXPECT_EQ(raw.next(), hex("02") + refused + hex("00")) << "RESPONSE, no";
+
+    const Bytes id = hex("0102030405060708");
+    raw.send(node, hex("01") + id + manifest);
+    EXPECT_EQ(raw.next(), hex("02") + id + hex("01")) << "RESPONSE, yes";
+    raw.send(node, hex("03") + id + hex("00000000 0000000000000000") + ascii("hello"));
+    EXPECT_EQ(raw.next(), hex("05") + id + hex("0000000000000005")) << "PROGRESS";
+    raw.send(node, hex("04") + id + hex("00000000") +
+                       hex("2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"));
+    EXPECT_EQ(raw.next(), hex("06") + id + hex("01")) << "COMPLETE";
+    EXPECT_EQ(read_all(dst), ascii("hello"));
+    node.stop();
+    delete_file(dst.c_str());
 }

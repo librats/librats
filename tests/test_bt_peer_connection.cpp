@@ -4,6 +4,7 @@
 #include "librats/bittorrent/reactor.h"
 #include "librats/bittorrent/types.h"
 #include "librats/core/socket.h"
+#include "test_bytes.h"
 
 #include <functional>
 
@@ -267,4 +268,68 @@ TEST(BtPeerConnectionStandalone, MismatchedInfoHashCloses) {
 
     for (int i = 0; i < 2000 && !b.closed(); ++i) r.run_one(2);
     EXPECT_TRUE(b.closed());
+}
+
+// BEP 3's messages, byte for byte, as a peer of another make sends and receives them.
+TEST(BtPeerConnectionStandalone, MessagesAreTheBytesOfBep3) {
+    using librats::test::hex;
+    using librats::test::operator+;
+    socket_t ours = RATS_INVALID_SOCKET, theirs = RATS_INVALID_SOCKET;
+    ASSERT_TRUE(make_socket_pair(ours, theirs));
+    Reactor  r;
+    InfoHash info{};
+    info.fill(0x11);
+    PeerId id{};
+    id.fill(0x22);
+    Recorder       seen;
+    PeerConnection conn(r, std::make_unique<TcpPeerLink>(r, ours), /*outgoing=*/true, info, id, 64, &seen);
+    conn.start();
+
+    Bytes      received;
+    const auto pump = [&](std::size_t size) {
+        for (int i = 0; i < 4000 && received.size() < size; ++i) {
+            r.run_one(2);
+            std::uint8_t buf[256];
+            const auto   n = recv(theirs, reinterpret_cast<char*>(buf), socket_io_length(sizeof(buf)), 0);
+            if (n > 0) received.insert(received.end(), buf, buf + n);
+        }
+    };
+    pump(68);
+    ASSERT_EQ(received.size(), 68u) << "the handshake";
+    received.clear();
+
+    const Bytes sent = librats::test::ascii("\x13" "BitTorrent protocol") + Bytes(8, 0) + Bytes(20, 0x11) +
+                       Bytes(20, 0x33) +
+                       hex("00000005 04 00000007"                        // have 7
+                           "0000000d 06 00000001 00004000 00000800"      // request
+                           "0000000b 07 00000002 00008000") + librats::test::ascii("ab") +   // piece
+                       hex("00000003 09 1ae1");                          // port
+    ASSERT_EQ(send(theirs, reinterpret_cast<const char*>(sent.data()), socket_io_length(sent.size()), 0),
+              static_cast<std::ptrdiff_t>(sent.size()));
+    for (int i = 0; i < 4000 && !seen.got_port; ++i) r.run_one(2);
+    EXPECT_EQ(seen.have_piece, 7u);
+    EXPECT_EQ(seen.rq_piece, 1u);
+    EXPECT_EQ(seen.rq_off, 0x4000u);
+    EXPECT_EQ(seen.rq_len, 0x800u);
+    EXPECT_EQ(seen.pc_piece, 2u);
+    EXPECT_EQ(seen.pc_off, 0x8000u);
+    EXPECT_EQ(seen.pc_data, librats::test::ascii("ab"));
+    EXPECT_EQ(seen.port, 6881u);
+
+    received.clear();
+    conn.send_have(7);
+    conn.send_request(1, 0x4000, 0x800);
+    conn.send_piece(2, 0x8000, librats::test::ascii("ab"));
+    conn.send_cancel(1, 0x4000, 0x800);
+    conn.send_port(6881);
+    conn.send_extended(3, ByteView(std::string("xy")));
+    const Bytes expected = hex("00000005 04 00000007"
+                               "0000000d 06 00000001 00004000 00000800"
+                               "0000000b 07 00000002 00008000 6162"
+                               "0000000d 08 00000001 00004000 00000800"
+                               "00000003 09 1ae1"
+                               "00000004 14 03 7879");
+    pump(expected.size());
+    EXPECT_EQ(received, expected);
+    close_socket(theirs);
 }

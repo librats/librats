@@ -465,7 +465,6 @@ if(RATS_BITTORRENT)
     list(APPEND LIBRARY_SOURCES
         src/librats/bittorrent/types.h
         src/librats/bittorrent/types.cpp
-        src/librats/bittorrent/byte_io.h
         src/librats/bittorrent/bitfield.h
         src/librats/bittorrent/bitfield.cpp
         src/librats/bittorrent/file_storage.h
@@ -845,7 +844,6 @@ if(RATS_BUILD_TESTS)
         list(APPEND TEST_SOURCES
             # Phase 0 — primitives
             tests/test_bt_types.cpp
-            tests/test_bt_byte_io.cpp
             tests/test_bt_bitfield.cpp
             # Phase 1 — metadata
             tests/test_bt_file_storage.cpp

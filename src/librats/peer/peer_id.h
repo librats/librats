@@ -16,9 +16,12 @@
 #include "librats/core/bytes.h"
 #include "librats/util/rats_export.h"
 
+#include <degitx/core/byte_io.hpp>
+
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -58,5 +61,15 @@ public:
 private:
     std::array<uint8_t, kSize> bytes_{};
 };
+
+/// A PeerId in a message: its kSize raw bytes.
+inline void append_peer_id(Bytes& out, const PeerId& id) {
+    degitx::append_bytes(out, std::as_bytes(std::span{id.bytes()}));
+}
+/// nullopt, with nothing consumed, when fewer than kSize bytes are left.
+[[nodiscard]] inline std::optional<PeerId> read_peer_id(degitx::ByteReader& in) {
+    const auto raw = in.read_bytes(PeerId::kSize);
+    return raw ? PeerId::from_bytes(to_uint8(*raw)) : std::nullopt;
+}
 
 } // namespace librats

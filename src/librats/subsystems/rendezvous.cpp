@@ -472,8 +472,7 @@ void Rendezvous::send_watch(const PeerId& server, bool even_none) {
         }
     }
     if (count == 0 && !even_none) return;
-    message[2] = static_cast<uint8_t>(count >> 8);
-    message[3] = static_cast<uint8_t>(count);
+    degitx::store_be(message.data() + 2, static_cast<uint16_t>(count));
     network_->send(server, MessageType::Rendezvous, ByteView(message));
 }
 
@@ -792,8 +791,7 @@ Bytes Rendezvous::peers_message(
         if (info == known.end()) continue;
         const std::vector<Address> endpoints = endpoints_of(info->second);
         if (endpoints.empty()) continue;
-        const auto& raw = id.bytes();
-        out.insert(out.end(), raw.begin(), raw.end());
+        append_peer_id(out, id);
         out.push_back(static_cast<uint8_t>(endpoints.size()));
         for (const Address& a : endpoints) append_address(out, a);
         ++count;
@@ -812,11 +810,9 @@ void Rendezvous::on_peers(const PeerId& server, ByteView body, bool moved) {
     std::vector<Told> told;
     const uint8_t count = in.read_be<uint8_t>().value_or(0);
     for (uint8_t i = 0; i < count && i < kMaxPeersPerMessage; ++i) {
-        const auto id_in = in.read_bytes(PeerId::kSize);
-        const auto n     = in.read_be<uint8_t>();
-        if (!id_in || !n || *n > kMaxEndpoints) return;
-        const auto id = PeerId::from_bytes(to_uint8(*id_in));
-        if (!id) return;
+        const auto id = read_peer_id(in);
+        const auto n  = in.read_be<uint8_t>();
+        if (!id || !n || *n > kMaxEndpoints) return;
         Told peer{*id, {}};
         for (uint8_t e = 0; e < *n; ++e) {
             const auto at = read_address(in);

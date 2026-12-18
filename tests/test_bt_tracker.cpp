@@ -1,12 +1,14 @@
 #include <gtest/gtest.h>
 
 #include "librats/bittorrent/tracker.h"
-#include "librats/bittorrent/byte_io.h"
+#include "test_bytes.h"
 #include "bt_test_torrent.h"
 #include "librats/bittorrent/client.h"
 #include "librats/bittorrent/torrent_info.h"
 #include "librats/crypto/digest.h"
 #include "librats/core/socket.h"
+
+#include <degitx/core/endian.hpp>
 
 #include <atomic>
 #include <cstdio>
@@ -50,27 +52,27 @@ private:
             Address sender;
             Bytes req = receive_udp_data(sock_, 2048, sender, 100);
             if (req.size() < 16) continue;
-            const std::uint32_t action = read_u32_be(req.data() + 8);
-            const std::uint32_t tid    = read_u32_be(req.data() + 12);
+            const std::uint32_t action = degitx::load_be<std::uint32_t>(req.data() + 8);
+            const std::uint32_t tid    = degitx::load_be<std::uint32_t>(req.data() + 12);
             if (action == 0) {  // connect
                 Bytes resp(16);
-                write_u32_be(resp.data(), 0);
-                write_u32_be(resp.data() + 4, tid);
-                write_u64_be(resp.data() + 8, 0x1122334455667788ull);
+                degitx::store_be<std::uint32_t>(resp.data(), 0);
+                degitx::store_be<std::uint32_t>(resp.data() + 4, tid);
+                degitx::store_be<std::uint64_t>(resp.data() + 8, 0x1122334455667788ull);
                 send_udp_data(sock_, resp, sender.ip.to_string(), sender.port, AddressFamily::IPv4);
             } else if (action == 1) {  // announce
-                if (req.size() >= 84) events_.fetch_or(1u << read_u32_be(req.data() + 80));
+                if (req.size() >= 84) events_.fetch_or(1u << degitx::load_be<std::uint32_t>(req.data() + 80));
                 Bytes resp(26);
-                write_u32_be(resp.data(), 1);
-                write_u32_be(resp.data() + 4, tid);
-                write_u32_be(resp.data() + 8, 1800);  // interval
-                write_u32_be(resp.data() + 12, 0);    // leechers
-                write_u32_be(resp.data() + 16, 1);    // seeders
+                degitx::store_be<std::uint32_t>(resp.data(), 1);
+                degitx::store_be<std::uint32_t>(resp.data() + 4, tid);
+                degitx::store_be<std::uint32_t>(resp.data() + 8, 1800);  // interval
+                degitx::store_be<std::uint32_t>(resp.data() + 12, 0);    // leechers
+                degitx::store_be<std::uint32_t>(resp.data() + 16, 1);    // seeders
                 unsigned a, b, c, d;
                 std::sscanf(peer_ip_.c_str(), "%u.%u.%u.%u", &a, &b, &c, &d);
                 resp[20] = std::uint8_t(a); resp[21] = std::uint8_t(b);
                 resp[22] = std::uint8_t(c); resp[23] = std::uint8_t(d);
-                write_u16_be(resp.data() + 24, peer_port_);
+                degitx::store_be<std::uint16_t>(resp.data() + 24, peer_port_);
                 send_udp_data(sock_, resp, sender.ip.to_string(), sender.port, AddressFamily::IPv4);
             }
         }
@@ -274,4 +276,54 @@ TEST(BtTracker, MalformedPortFailsGracefully) {
         EXPECT_FALSE(announce_to_tracker("http://127.0.0.1:99999/announce", req, 200).success);
         EXPECT_FALSE(announce_to_tracker("http://127.0.0.1:0x50/announce", req, 200).success);
     });
+}
+
+// The two datagrams of BEP 15, byte for byte: FakeUdpTracker above reads them with the same
+// functions that wrote them.
+TEST(BtTracker, UdpRequestsAreTheBytesOfBep15) {
+    using librats::test::hex;
+    using librats::test::operator+;
+    const socket_t server = create_udp_socket(0, "127.0.0.1", AddressFamily::IPv4);
+    ASSERT_TRUE(is_valid_socket(server));
+    Bytes connect, announce;
+    std::thread tracker([&] {
+        Address from;
+        connect = receive_udp_data(server, 2048, from, 10000);
+        const Bytes tid = librats::test::slice(connect, 12, 4);
+        send_udp_data(server, hex("00000000") + tid + hex("0102030405060708"), from.ip.to_string(),
+                      from.port, AddressFamily::IPv4);
+        announce = receive_udp_data(server, 2048, from, 10000);
+        send_udp_data(server, hex("00000001") + librats::test::slice(announce, 12, 4) +
+                                  hex("00000708 00000002 00000003 01020304 1ae1"),
+                      from.ip.to_string(), from.port, AddressFamily::IPv4);
+    });
+    TrackerRequest req;
+    req.info_hash.fill(0xAB);
+    req.peer_id.fill(0xCD);
+    req.downloaded = 0x0102030405060708;
+    req.left       = 0x1112131415161718;
+    req.uploaded   = 0x2122232425262728;
+    req.numwant    = 50;
+    req.port       = 0x1AE1;
+    req.event      = TrackerEvent::Started;
+    const TrackerResponse resp = announce_to_tracker(
+        "udp://127.0.0.1:" + std::to_string(get_bound_port(server)) + "/announce", req, 10000);
+    tracker.join();
+    close_socket(server);
+
+    ASSERT_EQ(connect.size(), 16u);
+    EXPECT_EQ(librats::test::slice(connect, 0, 12), hex("0000041727101980 00000000"));
+    ASSERT_EQ(announce.size(), 98u);
+    EXPECT_EQ(librats::test::slice(announce, 0, 12), hex("0102030405060708 00000001"));
+    EXPECT_EQ(librats::test::slice(announce, 16, 72),
+              Bytes(20, 0xAB) + Bytes(20, 0xCD) +
+                  hex("0102030405060708 1112131415161718 2122232425262728 00000002 00000000"));
+    EXPECT_EQ(librats::test::slice(announce, 92, 6), hex("00000032 1ae1"));
+
+    ASSERT_TRUE(resp.success) << resp.failure_reason;
+    EXPECT_EQ(resp.interval, 1800u);
+    EXPECT_EQ(resp.incomplete, 2u);
+    EXPECT_EQ(resp.complete, 3u);
+    ASSERT_EQ(resp.peers.size(), 1u);
+    EXPECT_EQ(resp.peers[0].to_string(), "1.2.3.4:6881");
 }

@@ -11,6 +11,7 @@
  */
 
 #include <degitx/core/encoding.hpp>
+#include <degitx/core/endian.hpp>
 
 #include <algorithm>
 #include <array>
@@ -97,10 +98,7 @@ inline int shared_prefix_bits(const NodeId& a, const NodeId& b) noexcept {
     // a single count-leading-zeros pins the first differing bit. Bit-identical to the
     // byte-at-a-time form, ~4x faster: the common case is one word load + one CLZ.
     for (std::size_t i = 0; i < kIdSize; i += 4) {
-        const uint32_t d = (static_cast<uint32_t>(a[i]     ^ b[i])     << 24)
-                         | (static_cast<uint32_t>(a[i + 1] ^ b[i + 1]) << 16)
-                         | (static_cast<uint32_t>(a[i + 2] ^ b[i + 2]) << 8)
-                         |  static_cast<uint32_t>(a[i + 3] ^ b[i + 3]);
+        const uint32_t d = degitx::load_be<uint32_t>(a.data() + i) ^ degitx::load_be<uint32_t>(b.data() + i);
         if (d != 0) return static_cast<int>(i) * 8 + count_leading_zeros32(d);
     }
     return kBucketCount;  // identical ids share the whole 160-bit prefix

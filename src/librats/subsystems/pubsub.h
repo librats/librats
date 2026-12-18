@@ -81,6 +81,10 @@ public:
     explicit PubSub(Config config);
     ~PubSub() override;
 
+    /// Longest topic name: its length travels as a u16. subscribe() and publish()
+    /// refuse a longer one, with an error in the log.
+    static constexpr size_t kMaxTopicSize = 0xFFFF;
+
     /// Subscribe to a topic and deliver matching messages to `handler`.
     void subscribe(const std::string& topic, Handler handler);
     void unsubscribe(const std::string& topic);

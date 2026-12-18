@@ -15,9 +15,13 @@
 #include "librats/util/network_utils.h"
 #include "librats/core/socket.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <mutex>
+#include <optional>
 #include <thread>
+#include <vector>
 
 using namespace librats;
 
@@ -210,4 +214,84 @@ TEST_F(PortMapTest, ResolveControlUrlUsesUrlBaseWithoutDoublingSlash) {
 TEST_F(PortMapTest, ResolveControlUrlEmptyIsEmpty) {
     using upnp_detail::resolve_control_url;
     EXPECT_EQ("", resolve_control_url("", "", "192.168.1.1", 5000));
+}
+
+/// A gateway on the loopback that answers NAT-PMP (RFC 6886) and keeps what it was asked.
+class FakeGateway {
+public:
+    FakeGateway() : socket_(create_udp_socket(NATPMP_PORT, "127.0.0.1", AddressFamily::IPv4)) {
+        if (ready()) thread_ = std::thread([this] { run(); });
+    }
+    ~FakeGateway() {
+        running_ = false;
+        if (thread_.joinable()) thread_.join();
+        if (ready()) close_socket(socket_);
+    }
+    bool ready() const { return is_valid_socket(socket_); }
+    std::vector<std::vector<uint8_t>> requests() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return requests_;
+    }
+
+private:
+    void run() {
+        while (running_) {
+            Address from;
+            const auto request = receive_udp_data(socket_, 64, from, 50);
+            if (request.size() < 2) continue;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                requests_.push_back(request);
+            }
+            // [version][op | 0x80][result:u16][epoch:u32], then the address, or the ports and lease.
+            std::vector<uint8_t> reply{0, static_cast<uint8_t>(request[1] | 0x80), 0, 0, 0, 0, 0, 9};
+            if (request[1] == 0) reply.insert(reply.end(), {203, 0, 113, 7});
+            else                 reply.insert(reply.end(), {request[4], request[5], 0xC3, 0x51, 0, 0, 0x0E, 0x10});
+            send_udp_data(socket_, reply, from.ip.to_string(), from.port, AddressFamily::IPv4);
+        }
+    }
+
+    socket_t                          socket_;
+    std::atomic<bool>                 running_{true};
+    mutable std::mutex                mutex_;
+    std::vector<std::vector<uint8_t>> requests_;
+    std::thread                       thread_;
+};
+
+TEST_F(PortMapTest, NatPmpSpeaksTheBytesOfTheRfc) {
+    FakeGateway gateway;
+    if (!gateway.ready()) GTEST_SKIP() << "port " << NATPMP_PORT << " is in use here";
+    std::mutex mutex;
+    std::optional<PortMapResult> mapped;
+    NatPmpClient client;
+    client.set_gateway("127.0.0.1");
+    client.set_lease_duration(0x00010203);
+    client.add_mapping(PortMapProtocol::UDP, 0xC001, 0xC002);
+    client.set_callback([&](const PortMapResult& result) {
+        std::lock_guard<std::mutex> lock(mutex);
+        mapped = result;
+    });
+    ASSERT_TRUE(client.start());
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    const auto done = [&] { std::lock_guard<std::mutex> lock(mutex); return mapped.has_value(); };
+    while (!done() && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    ASSERT_TRUE(done());
+    EXPECT_TRUE(mapped->success) << mapped->error;
+    EXPECT_EQ(mapped->external_ip, "203.0.113.7");
+    EXPECT_EQ(mapped->internal_port, 0xC001);
+    EXPECT_EQ(mapped->external_port, 0xC351) << "the port the gateway gave, not the one asked for";
+    client.stop();
+
+    const std::vector<uint8_t> remove{0, 1, 0, 0, 0xC0, 0x01, 0, 0, 0, 0, 0, 0};
+    const auto removed = [&] { const auto all = gateway.requests(); return !all.empty() && all.back() == remove; };
+    while (!removed() && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    EXPECT_TRUE(removed()) << "the mapping was not taken back";
+    const auto requests = gateway.requests();
+    ASSERT_GE(requests.size(), 3u);
+    EXPECT_EQ(requests.front(), (std::vector<uint8_t>{0, 0}));
+    EXPECT_NE(std::find(requests.begin(), requests.end(),
+                        std::vector<uint8_t>{0, 1, 0, 0, 0xC0, 0x01, 0xC0, 0x02, 0x00, 0x01, 0x02, 0x03}),
+              requests.end());
 }
