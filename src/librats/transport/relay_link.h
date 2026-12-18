@@ -87,8 +87,11 @@
 #include "librats/core/types.h"
 #include "librats/transport/link.h"
 
+#include <degitx/net/io.hpp>
+
 #include <cstdint>
 #include <memory>
+#include <span>
 
 namespace librats {
 
@@ -214,8 +217,8 @@ public:
 
     // ── Driven by the Connection through RelayLink (reactor thread) ─────────
 
-    Link::IoResult read(ByteSpan into);
-    Link::IoResult write(const ByteView* slices, size_t count);
+    Link::IoResult read(degitx::net::MutableBuffer into);
+    Link::IoResult write(std::span<const degitx::net::ConstBuffer> slices);
     void           want_write(bool on) noexcept { want_write_ = on; }
     CloseReason    close_reason() const noexcept { return reason_; }
     /// Begin teardown from our side: tell the far end, then refuse further I/O.
@@ -318,9 +321,9 @@ public:
 
     TransportKind kind() const noexcept override { return TransportKind::Relay; }
 
-    IoResult read(ByteSpan into) override { return circuit_->read(into); }
-    IoResult write(const ByteView* slices, size_t count) override {
-        return circuit_->write(slices, count);
+    IoResult read(degitx::net::MutableBuffer into) override { return circuit_->read(into); }
+    IoResult write(std::span<const degitx::net::ConstBuffer> slices) override {
+        return circuit_->write(slices);
     }
 
     /// A circuit is "connected" once the far end has accepted it. The Connection

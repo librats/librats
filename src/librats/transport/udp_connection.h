@@ -530,8 +530,8 @@ private:
     bool   unfinished_ok(const Lane& lane) const noexcept;
 
     // — FrameSink —
-    void frames_acked(const RingBuffer<udp::SentFrame>& log, size_t first, size_t count) override;
-    void frames_lost(const RingBuffer<udp::SentFrame>& log, size_t first, size_t count) override;
+    void frames_acked(const degitx::RingBuffer<udp::SentFrame>& log, size_t first, size_t count) override;
+    void frames_lost(const degitx::RingBuffer<udp::SentFrame>& log, size_t first, size_t count) override;
     bool repairs_pending() const override { return has_repairs(); }
 
     void die(CloseReason reason, bool keep_inbox = false);

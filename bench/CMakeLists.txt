@@ -76,7 +76,7 @@ function(add_bench name)
         ${A_INCLUDES}
     )
     target_compile_definitions(${name} PRIVATE ${A_DEFS})
-    target_link_libraries(${name} PRIVATE degitx::core degitx::crypto degitx::json degitx::log degitx::sys)
+    target_link_libraries(${name} PRIVATE degitx::core degitx::crypto degitx::json degitx::log degitx::net degitx::sys)
     if(WIN32 AND A_WIN_LIBS)
         target_link_libraries(${name} PRIVATE ${A_WIN_LIBS})
     endif()
@@ -193,8 +193,6 @@ endif()
 # is being compared against — independent of how the parent tree was configured.
 
 set(IO_UNDER_TEST
-    ${LIBRATS_ROOT}/src/librats/core/receive_buffer.cpp
-    ${LIBRATS_ROOT}/src/librats/core/chained_send_buffer.cpp
     ${LIBRATS_ROOT}/src/librats/wire/frame.cpp                   # needs htonl -> ws2_32
 )
 

@@ -49,12 +49,13 @@
  */
 
 #include "librats/core/bytes.h"
-#include "librats/core/chained_send_buffer.h"
-#include "librats/core/ring_buffer.h"
 #include "librats/core/types.h"
 #include "librats/security/session.h"
 #include "librats/transport/priority.h"
 #include "librats/wire/frame.h"
+
+#include <degitx/core/ring_buffer.hpp>
+#include <degitx/net/send_buffer.hpp>
 
 #include <array>
 #include <cstddef>
@@ -68,7 +69,7 @@ class SendQueue {
 public:
     /// Messages (header + payload) up to this size are packed together and copied
     /// on the way out; larger ones are sealed in a chunk of their own.
-    static constexpr size_t kPackLimit = ChainedSendBuffer::kScratchCapacity;
+    static constexpr size_t kPackLimit = 1024;
     /// Bytes in front of each queued message: its size while it waits, its block
     /// length prefix once it leaves.
     static constexpr size_t kRecordHeader = framer::kLengthPrefixSize;
@@ -120,7 +121,7 @@ public:
     /// Live messages whose deadline is at or before `now` are dropped on the way.
     /// False when that left nothing to seal; `nonce` is then unused. `session`
     /// must append no more than the seal room.
-    bool seal_next(const Session& session, uint64_t nonce, ChainedSendBuffer& out, Deadline now);
+    bool seal_next(const Session& session, uint64_t nonce, degitx::net::SendBuffer& out, Deadline now);
 
     /// Whether any live message is queued — whether seal_next() needs a `now`.
     bool has_live() const noexcept { return live_queued_ > 0; }
@@ -155,7 +156,7 @@ private:
             Deadline deadline{};
             uint64_t tag = 0;
         };
-        RingBuffer<Live>   live_queue;
+        degitx::RingBuffer<Live> live_queue;
         /// Its place in its class's ring of lanes with something queued.
         bool               active = false;
         uint32_t           next   = kNone;
@@ -167,7 +168,7 @@ private:
     uint8_t* reserve_packed(Lane& lane, size_t bytes);  ///< room at the tail of a pack chunk
     void     retire_front(Lane& lane);   ///< drop a drained pack chunk, pooling it for re-use
     void     next_chunk(Lane& lane) noexcept;   ///< step past a chunk of its own, handed on
-    void     seal_front(Lane& lane, const Session& session, uint64_t nonce, ChainedSendBuffer& out);
+    void     seal_front(Lane& lane, const Session& session, uint64_t nonce, degitx::net::SendBuffer& out);
     void     drop_front(Lane& lane);     ///< an expired live message, never sealed
     /// The front of a live lane is sealed (`delivered`) or dropped: off its queue.
     void     settle_live(Lane& lane, bool delivered);

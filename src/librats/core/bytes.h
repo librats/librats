@@ -4,20 +4,22 @@
  * @file bytes.h
  * @brief Lightweight byte container aliases and a non-owning byte view.
  *
- * `ByteView` is a C++17 stand-in for std::span<const uint8_t>: a cheap
- * (pointer, length) pair used to pass payloads around without copying. It does
+ * `ByteView` is a std::span<const uint8_t> that a std::string converts to as
+ * well, so text can be sent as it is: a cheap (pointer, length) pair used to pass
+ * payloads around without copying. It does
  * NOT own its storage — the referenced bytes must outlive the view. On the
  * receive path views point straight into the connection's ReceiveBuffer and are
  * only valid until the buffer is consumed.
  *
- * `ByteSpan` is the mutable counterpart (std::span<uint8_t>), handed out by
- * ReceiveBuffer::prepare() as the destination of a recv().
+ * librats reads and writes bytes as uint8_t, libdegitx's buffers and sockets as
+ * std::byte: ByteView::as_bytes() and to_uint8() are the two ways across.
  */
 
-#include <cstdint>
 #include <cstddef>
-#include <vector>
+#include <cstdint>
+#include <span>
 #include <string>
+#include <vector>
 
 namespace librats {
 
@@ -40,30 +42,22 @@ public:
     const uint8_t* end()   const noexcept { return data_ + size_; }
 
     Bytes to_bytes() const { return Bytes(data_, data_ + size_); }
+    /// The same bytes as libdegitx takes them.
+    std::span<const std::byte> as_bytes() const noexcept {
+        return std::as_bytes(std::span<const uint8_t>(data_, size_));
+    }
 
 private:
     const uint8_t* data_ = nullptr;
     size_t         size_ = 0;
 };
 
-/// Non-owning view over a contiguous run of *writable* bytes.
-class ByteSpan {
-public:
-    constexpr ByteSpan() = default;
-    constexpr ByteSpan(uint8_t* data, size_t size) : data_(data), size_(size) {}
-
-    uint8_t* data()  const noexcept { return data_; }
-    size_t   size()  const noexcept { return size_; }
-    bool     empty() const noexcept { return size_ == 0; }
-
-    uint8_t* begin() const noexcept { return data_; }
-    uint8_t* end()   const noexcept { return data_ + size_; }
-
-    operator ByteView() const noexcept { return ByteView(data_, size_); }
-
-private:
-    uint8_t* data_ = nullptr;
-    size_t   size_ = 0;
-};
+/// libdegitx's bytes as librats reads them: the same memory, seen as uint8_t.
+inline ByteView to_uint8(std::span<const std::byte> bytes) noexcept {
+    return {reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()};
+}
+inline std::span<uint8_t> to_uint8(std::span<std::byte> bytes) noexcept {
+    return {reinterpret_cast<uint8_t*>(bytes.data()), bytes.size()};
+}
 
 } // namespace librats

@@ -697,8 +697,8 @@ namespace {
 /// acknowledgement naming that packet alone.
 struct HandDriven {
     struct NullSink final : udp::FrameSink {
-        void frames_acked(const RingBuffer<udp::SentFrame>&, size_t, size_t) override {}
-        void frames_lost(const RingBuffer<udp::SentFrame>&, size_t, size_t) override {}
+        void frames_acked(const degitx::RingBuffer<udp::SentFrame>&, size_t, size_t) override {}
+        void frames_lost(const degitx::RingBuffer<udp::SentFrame>&, size_t, size_t) override {}
         bool repairs_pending() const override { return false; }
     } sink;
     Clock::time_point now = Clock::time_point{} + 1h;

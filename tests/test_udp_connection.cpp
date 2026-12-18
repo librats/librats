@@ -379,8 +379,8 @@ TEST(UdpConnectionTest, AnAbsurdAckDelayCannotBreakTheRoundTripEstimate) {
     // it was capped, some values overflowed into a negative delay, which the
     // estimator then added to the sample (and 2^57 overflowed it outright).
     struct NullSink final : udp::FrameSink {
-        void frames_acked(const RingBuffer<udp::SentFrame>&, size_t, size_t) override {}
-        void frames_lost(const RingBuffer<udp::SentFrame>&, size_t, size_t) override {}
+        void frames_acked(const degitx::RingBuffer<udp::SentFrame>&, size_t, size_t) override {}
+        void frames_lost(const degitx::RingBuffer<udp::SentFrame>&, size_t, size_t) override {}
         bool repairs_pending() const override { return false; }
     } sink;
     for (const uint64_t delay : {uint64_t{1} << 57, udp::kMaxVarint, uint64_t{1152921504606847}}) {

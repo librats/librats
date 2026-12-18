@@ -29,8 +29,9 @@
 #include "baseline/legacy_buffers.h"
 #include "support/net_mock.h"
 
-#include "librats/core/chained_send_buffer.h"
 #include "librats/wire/frame.h"
+
+#include <degitx/net/send_buffer.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -48,7 +49,7 @@ namespace framer = librats::framer;
 constexpr std::size_t kMaxSendSlices = 256;
 
 /// Mirrors Connection::kInlineBlockLimit (transport/connection.cpp).
-constexpr std::size_t kInlineBlockLimit = librats::ChainedSendBuffer::kScratchCapacity;
+constexpr std::size_t kInlineBlockLimit = 1024;
 
 static inline void write_u32_be(uint8_t* p, std::uint32_t v) {
     p[0] = uint8_t(v >> 24);
@@ -89,15 +90,15 @@ struct MeshTxOld {
 // ── mesh: the NEW send path (Connection @5d64343) ────────────────────────────
 
 struct MeshTxNew {
-    librats::ChainedSendBuffer tx_;
+    degitx::net::SendBuffer tx_;
     mock::TxKernel*            k    = nullptr;
     bool                       cork = false;  ///< defer the flush to the end of the batch
 
     void queue_block(Bytes body) {
         uint8_t prefix[framer::kLengthPrefixSize];
         framer::encode_block_header(prefix, body.size());
-        tx_.append(ByteView(prefix, sizeof prefix));
-        if (body.size() <= kInlineBlockLimit) tx_.append(ByteView(body));
+        tx_.append(ByteView(prefix, sizeof prefix).as_bytes());
+        if (body.size() <= kInlineBlockLimit) tx_.append(ByteView(body).as_bytes());
         else                                  tx_.append(std::move(body));
     }
     void send(Bytes cipher) {
@@ -106,9 +107,9 @@ struct MeshTxNew {
     }
     void flush() {
         while (!tx_.empty()) {
-            ByteView          slices[kMaxSendSlices];
-            const std::size_t count = tx_.gather(slices, kMaxSendSlices);
-            const std::ptrdiff_t n  = k->sendv(slices, count);
+            degitx::net::ConstBuffer slices[kMaxSendSlices];
+            const std::size_t count = tx_.gather(slices);
+            const std::ptrdiff_t n  = k->sendv({slices, count});
             if (n > 0) {
                 tx_.pop_front(std::size_t(n));
                 continue;
@@ -185,18 +186,18 @@ struct BtTxOld {
 // ── BitTorrent: the NEW send path (PeerConnection @5d64343) ──────────────────
 
 struct BtTxNew {
-    librats::ChainedSendBuffer tx_;
+    degitx::net::SendBuffer tx_;
     mock::TxKernel*            k    = nullptr;
     bool                       cork = false;
 
-    void queue(ByteView b) { tx_.append(b); }
+    void queue(ByteView b) { tx_.append(b.as_bytes()); }
     void queue(Bytes b) { tx_.append(std::move(b)); }
 
     void flush() {
         while (!tx_.empty()) {
-            ByteView          slices[kMaxSendSlices];
-            const std::size_t count = tx_.gather(slices, kMaxSendSlices);
-            const std::ptrdiff_t n  = k->sendv(slices, count);
+            degitx::net::ConstBuffer slices[kMaxSendSlices];
+            const std::size_t count = tx_.gather(slices);
+            const std::ptrdiff_t n  = k->sendv({slices, count});
             if (n > 0) {
                 tx_.pop_front(std::size_t(n));
                 continue;

@@ -251,16 +251,11 @@ endif()
 
 # Define library sources, grouped by subsystem (mirrors the src/librats/ layout)
 set(LIBRARY_SOURCES
-# core/ — sockets, async I/O buffers, platform I/O multiplexing, reactor primitives
+# core/ — sockets, platform I/O multiplexing, reactor primitives
     src/librats/core/socket.h
     src/librats/core/socket.cpp
     src/librats/core/udp_io.h
     src/librats/core/udp_io.cpp
-    src/librats/core/receive_buffer.h
-    src/librats/core/ring_buffer.h
-    src/librats/core/receive_buffer.cpp
-    src/librats/core/chained_send_buffer.h
-    src/librats/core/chained_send_buffer.cpp
     src/librats/core/io_poller.h
     src/librats/core/io_poller.cpp
     src/librats/core/bytes.h
@@ -600,7 +595,7 @@ target_link_libraries(rats PUBLIC Threads::Threads)
 # no more of libdegitx than it needs; the installed ratsConfig.cmake asks for the same
 # list. PUBLIC for the static library, whose consumers link libdegitx themselves;
 # PRIVATE for the shared one, which contains its copy.
-set(RATS_DEGITX_COMPONENTS bencode core crypto json log sys)
+set(RATS_DEGITX_COMPONENTS bencode core crypto json log net sys)
 list(TRANSFORM RATS_DEGITX_COMPONENTS PREPEND "degitx::" OUTPUT_VARIABLE _rats_degitx_targets)
 if(RATS_SHARED_LIBRARY)
     target_link_libraries(rats PRIVATE ${_rats_degitx_targets})
@@ -813,8 +808,6 @@ if(RATS_BUILD_TESTS)
 # I/O poller abstraction (epoll/kqueue/IOCP)
         tests/test_io_poller.cpp
 # Buffer utilities for file transfer and bittorrent
-        tests/test_receive_buffer.cpp
-        tests/test_chained_send_buffer.cpp
 # Wire framing, reactor transport, node + subsystems
         tests/test_frame.cpp
         tests/test_send_queue.cpp

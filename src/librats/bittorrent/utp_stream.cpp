@@ -264,15 +264,15 @@ void Stream::send_deferred_ack(Clock::time_point now) {
     send_state(now);
 }
 
-Stream::IoResult Stream::write(const ByteView* slices, std::size_t count,
+Stream::IoResult Stream::write(std::span<const degitx::net::ConstBuffer> slices,
                                Clock::time_point now) {
     if (error_ || state_ == State::Closed) return {0, Status::Error};
     if (out_eof_) return {0, Status::Error};
 
     std::size_t taken = 0;
     bool        full  = false;
-    for (std::size_t i = 0; i < count && !full; ++i) {
-        const std::uint8_t* p = slices[i].data();
+    for (std::size_t i = 0; i < slices.size() && !full; ++i) {
+        const std::uint8_t* p = to_uint8(slices[i]).data();
         std::size_t         n = slices[i].size();
         while (n > 0) {
             const std::size_t queued = pending_bytes_ + bytes_in_flight_ + taken;
@@ -352,7 +352,7 @@ void Stream::pump(Clock::time_point now) {
 
 // ---- Stream: receiving -------------------------------------------------------
 
-Stream::IoResult Stream::read(ByteSpan into) {
+Stream::IoResult Stream::read(degitx::net::MutableBuffer into) {
     std::size_t copied = 0;
     while (copied < into.size() && !recv_q_.empty()) {
         Bytes&            front = recv_q_.front();

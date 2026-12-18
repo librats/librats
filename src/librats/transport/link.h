@@ -30,8 +30,11 @@
 #include "librats/core/socket.h"
 #include "librats/core/types.h"
 
+#include <degitx/net/io.hpp>
+
 #include <cstddef>
 #include <optional>
+#include <span>
 
 namespace librats {
 
@@ -53,11 +56,11 @@ public:
     /// Read up to `into.size()` bytes. A Closed or Error result always carries
     /// zero bytes — data and end-of-stream are never reported together, so the
     /// caller drains first and only then sees the close.
-    virtual IoResult read(ByteSpan into) = 0;
+    virtual IoResult read(degitx::net::MutableBuffer into) = 0;
 
-    /// Hand `count` contiguous slices to the link in order, writing as many bytes
-    /// as it will take (a partial write is normal and expected).
-    virtual IoResult write(const ByteView* slices, size_t count) = 0;
+    /// Hand contiguous slices to the link in order, writing as many bytes as it
+    /// will take (a partial write is normal and expected).
+    virtual IoResult write(std::span<const degitx::net::ConstBuffer> slices) = 0;
 
     /// Called once the link reports writable while the connection is still
     /// connecting. Returns false if the connect attempt failed.

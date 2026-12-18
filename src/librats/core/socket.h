@@ -4,6 +4,9 @@
 #include "librats/core/bytes.h"
 #include "librats/core/result.h"
 
+#include <degitx/net/io.hpp>
+
+#include <span>
 #include <string>
 #include <functional>
 #include <optional>
@@ -204,7 +207,7 @@ int send_tcp_data(socket_t socket, const std::vector<uint8_t>& data);
 /// message costs two slices (its length prefix + its body), so 64 slices would cap a
 /// single send at 32 messages — with small frames that is ~45 KiB, well under what a
 /// socket will take, and a backlog would need more syscalls than a plain contiguous
-/// buffer. 256 slices (4 KiB of ByteView on the stack) keeps the kernel, not this
+/// buffer. 256 slices (4 KiB on the stack) keeps the kernel, not this
 /// array, the limiting factor. send_vectored() additionally clamps to IOV_MAX.
 constexpr size_t kMaxSendSlices = 256;
 
@@ -212,19 +215,18 @@ constexpr size_t kMaxSendSlices = 256;
  * Scatter/gather send: hand several non-contiguous slices to the kernel in a
  * single syscall (sendmsg on POSIX, WSASend on Windows). A backlog of framed
  * messages then costs one syscall instead of one per message — the reason
- * ChainedSendBuffer::gather() exists.
+ * degitx::net::SendBuffer::gather() exists.
  *
  * Non-blocking sockets may accept only part of the data, exactly as send() does.
  *
  * @param socket The socket handle
  * @param slices Contiguous runs to send, in order (slices beyond kMaxSendSlices
  *               are ignored — the caller sends them on the next round)
- * @param count  Number of slices
  * @return Bytes accepted (possibly a partial write), or -1 on error, in which case
  *         errno / WSAGetLastError() holds the reason (EWOULDBLOCK when the socket's
  *         send buffer is full).
  */
-std::ptrdiff_t send_vectored(socket_t socket, const ByteView* slices, size_t count);
+std::ptrdiff_t send_vectored(socket_t socket, std::span<const degitx::net::ConstBuffer> slices);
 
 /**
  * Why an empty receive_tcp_data() result came back.

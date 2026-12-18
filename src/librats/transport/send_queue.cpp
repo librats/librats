@@ -87,7 +87,7 @@ void SendQueue::push(FrameHeader header, ByteView payload, Deadline deadline, ui
     if (!lane.active) activate(index);
 }
 
-bool SendQueue::seal_next(const Session& session, uint64_t nonce, ChainedSendBuffer& out, Deadline now) {
+bool SendQueue::seal_next(const Session& session, uint64_t nonce, degitx::net::SendBuffer& out, Deadline now) {
     while (!empty()) {
         const uint32_t index = next_lane();
         Lane& lane = lanes_[index];
@@ -105,7 +105,7 @@ bool SendQueue::seal_next(const Session& session, uint64_t nonce, ChainedSendBuf
     return false;
 }
 
-void SendQueue::seal_front(Lane& lane, const Session& session, uint64_t nonce, ChainedSendBuffer& out) {
+void SendQueue::seal_front(Lane& lane, const Session& session, uint64_t nonce, degitx::net::SendBuffer& out) {
     Bytes& chunk = lane.chunks[lane.head];
     const uint8_t* record = chunk.data() + lane.offset;
 
@@ -126,7 +126,7 @@ void SendQueue::seal_front(Lane& lane, const Session& session, uint64_t nonce, C
         next_chunk(lane);
     } else {
         // Packed with others: copied into the send buffer and sealed there.
-        uint8_t* block = out.append_slot(kRecordHeader + body);
+        uint8_t* block = to_uint8(out.append_slot(kRecordHeader + body)).data();
         framer::encode_block_header(block, body);
         std::memcpy(block + kRecordHeader, record + kRecordHeader, inner);
         session.seal(nonce, {}, block + kRecordHeader, inner);

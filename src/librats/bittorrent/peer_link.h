@@ -35,7 +35,10 @@
 #include "librats/core/bytes.h"
 #include "librats/core/socket.h"
 
+#include <degitx/net/io.hpp>
+
 #include <cstddef>
+#include <span>
 #include <string>
 
 namespace librats::bittorrent {
@@ -73,11 +76,11 @@ public:
     /// Read up to `into.size()` bytes. A Closed or Error result always carries zero
     /// bytes — data and end-of-stream are never reported together, so the caller
     /// drains first and only then sees the close.
-    virtual IoResult read(ByteSpan into) = 0;
+    virtual IoResult read(degitx::net::MutableBuffer into) = 0;
 
     /// Hand `count` contiguous slices to the link in order, writing as many bytes
     /// as it will take (a partial write is normal and expected).
-    virtual IoResult write(const ByteView* slices, std::size_t count) = 0;
+    virtual IoResult write(std::span<const degitx::net::ConstBuffer> slices) = 0;
 
     /// Ask to be woken (via on_link_writable) when more can be written. Called only
     /// when the state actually changes, so an implementation may treat it as an
@@ -96,8 +99,8 @@ public:
 
     PeerTransport transport() const noexcept override { return PeerTransport::Tcp; }
     void          start(PeerLink::Observer* obs) override;
-    IoResult      read(ByteSpan into) override;
-    IoResult      write(const ByteView* slices, std::size_t count) override;
+    IoResult      read(degitx::net::MutableBuffer into) override;
+    IoResult      write(std::span<const degitx::net::ConstBuffer> slices) override;
     void          want_write(bool on) override;
     void          close() override;
 
@@ -125,8 +128,8 @@ public:
 
     PeerTransport transport() const noexcept override { return PeerTransport::Utp; }
     void          start(PeerLink::Observer* obs) override;
-    IoResult      read(ByteSpan into) override;
-    IoResult      write(const ByteView* slices, std::size_t count) override;
+    IoResult      read(degitx::net::MutableBuffer into) override;
+    IoResult      write(std::span<const degitx::net::ConstBuffer> slices) override;
     void          want_write(bool on) override { want_write_ = on; }
     void          close() override;
 

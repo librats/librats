@@ -53,7 +53,7 @@ inline bool last_error_would_block() { return errno == EAGAIN || errno == EWOULD
 
 } // namespace
 
-Link::IoResult TcpLink::read(ByteSpan into) {
+Link::IoResult TcpLink::read(degitx::net::MutableBuffer into) {
     const auto n = ::recv(socket_, reinterpret_cast<char*>(into.data()),
                           socket_io_length(into.size()), 0);
     if (n > 0) return {static_cast<size_t>(n), Status::Ok};
@@ -61,8 +61,8 @@ Link::IoResult TcpLink::read(ByteSpan into) {
     return {0, last_error_would_block() ? Status::WouldBlock : Status::Error};
 }
 
-Link::IoResult TcpLink::write(const ByteView* slices, size_t count) {
-    const std::ptrdiff_t n = send_vectored(socket_, slices, count);
+Link::IoResult TcpLink::write(std::span<const degitx::net::ConstBuffer> slices) {
+    const std::ptrdiff_t n = send_vectored(socket_, slices);
     if (n > 0) return {static_cast<size_t>(n), Status::Ok};
     // n == 0 means the socket accepted nothing this round — indistinguishable from
     // a full send buffer as far as the caller is concerned, so report would-block

@@ -7,6 +7,7 @@
 
 #include <deque>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -28,19 +29,21 @@ public:
 
     TransportKind kind() const noexcept override { return TransportKind::Tcp; }
 
-    IoResult read(ByteSpan into) override {
+    IoResult read(degitx::net::MutableBuffer into) override {
         if (in_->bytes.empty()) return {0, in_->closed ? Status::Closed : Status::WouldBlock};
         const size_t n = (std::min)(into.size(), in_->bytes.size());
-        std::copy(in_->bytes.begin(), in_->bytes.begin() + static_cast<std::ptrdiff_t>(n), into.data());
+        std::copy(in_->bytes.begin(), in_->bytes.begin() + static_cast<std::ptrdiff_t>(n),
+                  to_uint8(into).data());
         in_->bytes.erase(in_->bytes.begin(), in_->bytes.begin() + static_cast<std::ptrdiff_t>(n));
         return {n, Status::Ok};
     }
 
-    IoResult write(const ByteView* slices, size_t count) override {
+    IoResult write(std::span<const degitx::net::ConstBuffer> slices) override {
         size_t taken = 0;
-        for (size_t i = 0; i < count && budget > 0; ++i) {
+        for (size_t i = 0; i < slices.size() && budget > 0; ++i) {
             const size_t n = (std::min)(slices[i].size(), budget);
-            out_->bytes.insert(out_->bytes.end(), slices[i].begin(), slices[i].begin() + static_cast<std::ptrdiff_t>(n));
+            const ByteView part = to_uint8(slices[i].first(n));
+            out_->bytes.insert(out_->bytes.end(), part.begin(), part.end());
             budget -= n;
             taken  += n;
             if (n < slices[i].size()) break;
@@ -145,8 +148,12 @@ TEST(StreamTransportTest, HandshakesAndCarriesMessagesBothWays) {
     EXPECT_EQ(p.a_sink.frames[0].type, MessageType::Gossip);
     // All written: what is left is the one small chunk the send buffer keeps for
     // re-use, not anything still owed to the peer.
-    EXPECT_LE(p.a->backlog(), ChainedSendBuffer::kMaxRecycledCapacity)
+    EXPECT_LE(p.a->backlog(), degitx::net::SendBuffer::kChunkCapacity)
         << "everything was written, yet memory is still held";
+    // …and a quiet connection gives that back too: the first tick only notes the silence.
+    p.a->on_maintenance_tick();
+    p.a->on_maintenance_tick();
+    EXPECT_EQ(p.a->backlog(), 0u) << "an idle connection kept its send buffer";
 }
 
 // The point of sealing late: a message queued behind a bulk backlog the link is not

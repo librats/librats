@@ -42,12 +42,13 @@
  * no allocation per message.
  */
 
-#include "librats/core/chained_send_buffer.h"
-#include "librats/core/receive_buffer.h"
 #include "librats/security/handshaker.h"
 #include "librats/transport/link.h"
 #include "librats/transport/send_queue.h"
 #include "librats/transport/transport.h"
+
+#include <degitx/net/receive_buffer.hpp>
+#include <degitx/net/send_buffer.hpp>
 
 #include <memory>
 
@@ -89,7 +90,7 @@ public:
     size_t backlog() const noexcept override { return queue_.allocated() + tx_.allocated(); }
 
     PathStats path_stats() const override;
-    void      on_maintenance_tick() override { rx_.decay(); }
+    void      on_maintenance_tick() override { rx_.decay(); tx_.decay(); }
     void      close(CloseReason reason) override { link_->close(reason); }
 
 private:
@@ -119,15 +120,15 @@ private:
     uint64_t                    send_nonce_ = 0;  ///< nonce of the next block sealed
     uint64_t                    recv_nonce_ = 0;  ///< nonce of the next block opened
 
-    ReceiveBuffer rx_;
+    degitx::net::ReceiveBuffer rx_;
     /// Wire size of the block rx_ is part-way through once its length prefix is in,
     /// 0 otherwise — lets the next read size rx_ for all of it at once. The peer's
     /// word, so honoured only up to a cap (see read_size).
-    size_t        rx_need_ = 0;
+    size_t                     rx_need_ = 0;
 
-    SendQueue         queue_;  ///< messages not sealed yet
-    ChainedSendBuffer tx_;     ///< sealed blocks (and handshake messages) the link has not taken
-    bool              want_write_ = false;
+    SendQueue               queue_;  ///< messages not sealed yet
+    degitx::net::SendBuffer tx_;     ///< sealed blocks (and handshake messages) the link has not taken
+    bool                    want_write_ = false;
 };
 
 } // namespace librats

@@ -10,6 +10,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <thread>
 #include <vector>
@@ -84,8 +85,8 @@ Bytes pattern(size_t n, uint8_t seed = 0) {
 size_t write_all(Circuit& circuit, const Bytes& data) {
     size_t written = 0;
     while (written < data.size()) {
-        const ByteView slice(data.data() + written, data.size() - written);
-        const Link::IoResult r = circuit.write(&slice, 1);
+        const degitx::net::ConstBuffer slice = ByteView(data.data() + written, data.size() - written).as_bytes();
+        const Link::IoResult r = circuit.write({&slice, 1});
         if (r.status != Link::Status::Ok) break;
         if (r.bytes == 0) break;
         written += r.bytes;
@@ -98,7 +99,7 @@ Bytes read_all(Circuit& circuit, Link::Status& final_status) {
     Bytes out;
     uint8_t buffer[4096];
     while (true) {
-        const Link::IoResult r = circuit.read(ByteSpan(buffer, sizeof(buffer)));
+        const Link::IoResult r = circuit.read(std::as_writable_bytes(std::span(buffer)));
         if (r.status != Link::Status::Ok) { final_status = r.status; return out; }
         out.insert(out.end(), buffer, buffer + r.bytes);
     }
@@ -114,8 +115,8 @@ TEST(CircuitTest, NothingFlowsUntilTheFarEndAccepts) {
     PendingFixture f;
 
     const Bytes payload = pattern(64);
-    const ByteView slice(payload);
-    EXPECT_EQ(f.circuit->write(&slice, 1).status, Link::Status::WouldBlock);
+    const degitx::net::ConstBuffer slice = ByteView(payload).as_bytes();
+    EXPECT_EQ(f.circuit->write({&slice, 1}).status, Link::Status::WouldBlock);
     EXPECT_TRUE(f.carrier->data.empty());
     EXPECT_FALSE(f.circuit->is_open());
 
@@ -154,9 +155,9 @@ TEST(CircuitTest, OneMessageGathersAcrossSeveralSlices) {
     Fixture f;
 
     const Bytes a = pattern(4, 1), b = pattern(1000, 2), c = pattern(4, 3);
-    const ByteView slices[3]{ByteView(a), ByteView(b), ByteView(c)};
+    const degitx::net::ConstBuffer slices[3]{ByteView(a).as_bytes(), ByteView(b).as_bytes(), ByteView(c).as_bytes()};
 
-    const Link::IoResult r = f.circuit->write(slices, 3);
+    const Link::IoResult r = f.circuit->write(slices);
     EXPECT_EQ(r.status, Link::Status::Ok);
     EXPECT_EQ(r.bytes, a.size() + b.size() + c.size());
     ASSERT_EQ(f.carrier->data.size(), 1u) << "the slices did not travel as one message";
@@ -176,8 +177,8 @@ TEST(CircuitTest, RunningOutOfCreditStopsTheSenderUntilMoreIsGranted) {
     f.circuit->want_write(true);
     EXPECT_EQ(f.circuit->on_credit(500), static_cast<uint32_t>(PollOut));
 
-    const ByteView rest(payload.data() + 1000, payload.size() - 1000);
-    const Link::IoResult r = f.circuit->write(&rest, 1);
+    const degitx::net::ConstBuffer rest = ByteView(payload.data() + 1000, payload.size() - 1000).as_bytes();
+    const Link::IoResult r = f.circuit->write({&rest, 1});
     EXPECT_EQ(r.status, Link::Status::Ok);
     EXPECT_EQ(r.bytes, 500u) << "the sender did not stop at the new window either";
 }
@@ -326,14 +327,14 @@ TEST(RelayLinkTest, ItIsAHandleOntoTheSharedCircuit) {
     RelayLink link(f.circuit);
 
     const Bytes payload = pattern(200);
-    const ByteView slice(payload);
-    EXPECT_EQ(link.write(&slice, 1).bytes, payload.size());
+    const degitx::net::ConstBuffer slice = ByteView(payload).as_bytes();
+    EXPECT_EQ(link.write({&slice, 1}).bytes, payload.size());
     EXPECT_EQ(f.carrier->stream(), payload);
 
     const Bytes inbound = pattern(50, 4);
     f.circuit->on_data(ByteView(inbound));
     uint8_t buffer[64];
-    const Link::IoResult r = link.read(ByteSpan(buffer, sizeof(buffer)));
+    const Link::IoResult r = link.read(std::as_writable_bytes(std::span(buffer)));
     EXPECT_EQ(r.status, Link::Status::Ok);
     EXPECT_EQ(Bytes(buffer, buffer + r.bytes), inbound);
 

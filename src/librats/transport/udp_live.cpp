@@ -65,7 +65,7 @@ void LiveSender::push(FrameHeader header, ByteView payload, Clock::time_point de
     enqueue(id, messages_.back());
 }
 
-void LiveSender::insert(RingBuffer<Entry>& queue, Entry e) {
+void LiveSender::insert(degitx::RingBuffer<Entry>& queue, Entry e) {
     queue.push_back(e);
     // Usually that is its place already: messages sent with the same lifetime come
     // due in the order they were sent. A shorter lifetime, or a repair of an older
@@ -103,7 +103,8 @@ void LiveSender::resolve(Message& m, bool given_up) {
     if (m.tag != 0)
         outcomes_.push_back(LiveOutcome{static_cast<MessageType>(m.data[0]), m.tag, !given_up});
     --held_;
-    // Freed now rather than when the slot is reused: a ring keeps what it pops.
+    // Freed now rather than when the message leaves the ring, which waits for the
+    // ones before it.
     m.held       = false;
     m.data       = Bytes();
     m.sent       = 0;
@@ -124,7 +125,7 @@ void LiveSender::settle() noexcept {
         messages_.pop_front();
         ++base_;
     }
-    for (RingBuffer<Entry>& order : orders_) {
+    for (degitx::RingBuffer<Entry>& order : orders_) {
         while (!order.empty()) {
             Message* m = find(order.front().id);
             if (m && pending(*m)) break;
@@ -179,13 +180,13 @@ size_t LiveSender::first_due() const noexcept {
 
 void LiveSender::shed(Clock::time_point now, Clock::duration one_way, cc::PacingRate rate) {
     size_t entries = 0;
-    for (const RingBuffer<Entry>& order : orders_) entries += order.size();
+    for (const degitx::RingBuffer<Entry>& order : orders_) entries += order.size();
     if (entries < 2) return;
 
     // In the order they leave: by rank, then by deadline.
     std::vector<Message*>& waiting = shed_scratch_;
     waiting.clear();
-    for (const RingBuffer<Entry>& order : orders_) {
+    for (const degitx::RingBuffer<Entry>& order : orders_) {
         for (size_t i = 0; i < order.size(); ++i) {
             Message* m = find(order[i].id);
             if (m && pending(*m)) waiting.push_back(m);   // else a stale entry
@@ -220,7 +221,7 @@ bool LiveSender::peek(Piece& out) noexcept {
     settle();
     out = Piece{};
     const auto order = std::find_if(orders_.begin(), orders_.end(),
-                                    [](const RingBuffer<Entry>& o) { return !o.empty(); });
+                                    [](const degitx::RingBuffer<Entry>& o) { return !o.empty(); });
     if (order != orders_.end()) {
         const Message& m = *find(order->front().id);
         out.id       = order->front().id;
@@ -431,9 +432,9 @@ void LiveSender::drop_parity(uint64_t id, Message& m) {
 
 void LiveSender::clear() {
     base_    += messages_.size();
-    messages_ = RingBuffer<Message>();
-    for (RingBuffer<Entry>& order : orders_) order = RingBuffer<Entry>();
-    repairs_  = RingBuffer<Entry>();
+    messages_ = degitx::RingBuffer<Message>();
+    for (degitx::RingBuffer<Entry>& order : orders_) order = degitx::RingBuffer<Entry>();
+    repairs_  = degitx::RingBuffer<Entry>();
     unsent_   = parity_ = lost_ = 0;
     held_     = 0;
     outcomes_.clear();
@@ -452,7 +453,7 @@ void OfferedRate::sample(Clock::time_point now, uint64_t pushed) {
     } else if (now - changed_ >= kSpan) {
         rate_ = 0;   // the feed stopped: nothing kept until it starts again
         points_.clear();
-        points_.release();
+        points_.shrink_to_fit();
         return;
     }
     if (points_.size() == 0 || now - points_.back().at >= kSpan / kSteps)
@@ -468,10 +469,11 @@ void OfferedRate::sample(Clock::time_point now, uint64_t pushed) {
 
 void LiveSender::release_memory() noexcept {
     settle();
-    messages_.release();
-    for (RingBuffer<Entry>& order : orders_) order.release();
+    if (messages_.empty()) messages_.shrink_to_fit();
+    for (degitx::RingBuffer<Entry>& order : orders_)
+        if (order.empty()) order.shrink_to_fit();
     shed_scratch_ = std::vector<Message*>();
-    repairs_.release();
+    if (repairs_.empty()) repairs_.shrink_to_fit();
 }
 
 // ── LiveReceiver ────────────────────────────────────────────────────────────
@@ -571,7 +573,7 @@ LiveReceiver::Result LiveReceiver::on_frame(const LiveFrame& f, Clock::time_poin
             const size_t n = static_cast<size_t>(put_varint(len, f.size) - len);
             const Ticks ticks = deadline_of(f.lifetime, now, trip).time_since_epoch().count();
             const size_t head = n + sizeof ticks;
-            const ByteSpan into = inbox_.prepare(head + f.data.size());
+            const std::span<std::byte> into = inbox_.prepare(head + f.data.size());
             std::memcpy(into.data(), len, n);
             std::memcpy(into.data() + n, &ticks, sizeof ticks);
             std::memcpy(into.data() + head, f.data.data(), f.data.size());
@@ -701,8 +703,8 @@ void LiveReceiver::clear(HoldAccount& account) {
     account.release(assembling_bytes_);
     assembling_.clear();
     assembling_bytes_ = 0;
-    inbox_     = ReceiveBuffer();
-    assembled_ = RingBuffer<Assembled>();
+    inbox_     = degitx::net::ReceiveBuffer();
+    assembled_ = degitx::RingBuffer<Assembled>();
     ++epoch_;
 }
 

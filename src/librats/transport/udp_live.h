@@ -73,13 +73,14 @@
  */
 
 #include "librats/core/bytes.h"
-#include "librats/core/receive_buffer.h"
-#include "librats/core/ring_buffer.h"
 #include "librats/transport/congestion_control.h"
 #include "librats/transport/udp_fec.h"
 #include "librats/transport/udp_streams.h"
 #include "librats/transport/udp_wire.h"
 #include "librats/wire/frame.h"
+
+#include <degitx/core/ring_buffer.hpp>
+#include <degitx/net/receive_buffer.hpp>
 
 #include <array>
 #include <chrono>
@@ -88,6 +89,7 @@
 #include <cstring>
 #include <memory>
 #include <optional>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -265,7 +267,7 @@ private:
     bool           has_parity(const Message& m) const noexcept { return m.coding && m.coding->has_unsent(); }
     /// As far as the sender can tell, the receiver has all of it, or can rebuild it.
     bool           delivered(const Message& m) const noexcept;
-    static void    insert(RingBuffer<Entry>& queue, Entry e);
+    static void    insert(degitx::RingBuffer<Entry>& queue, Entry e);
     void           enqueue(uint64_t id, Message& m);
     /// Owe the parts of [lo, hi) not already owed. Bytes added.
     uint64_t       owe(Message& m, uint64_t lo, uint64_t hi);
@@ -285,12 +287,12 @@ private:
     size_t         first_due() const noexcept;
 
     /// Message base_ + i is messages_[i].
-    RingBuffer<Message> messages_;
+    degitx::RingBuffer<Message> messages_;
     uint64_t            base_ = 0;
-    std::array<RingBuffer<Entry>, kRanks> orders_;
+    std::array<degitx::RingBuffer<Entry>, kRanks> orders_;
     /// Messages with repair symbols still to send, by deadline: what goes once
     /// nothing in orders_ does, whatever its rank. Stale entries as in orders_.
-    RingBuffer<Entry>   repairs_;
+    degitx::RingBuffer<Entry> repairs_;
     uint64_t            unsent_  = 0;
     uint64_t            parity_  = 0;   ///< bytes of repair symbols still to send
     uint64_t            lost_    = 0;
@@ -340,7 +342,7 @@ private:
         uint64_t          pushed = 0;
     };
 
-    RingBuffer<Point> points_;   ///< oldest first; the front is where the rate counts from
+    degitx::RingBuffer<Point> points_;   ///< oldest first; the front is where the rate counts from
     Clock::time_point changed_{};   ///< when pushed_ last grew
     uint64_t          pushed_ = 0;
     uint64_t          rate_   = 0;
@@ -457,8 +459,8 @@ private:
 
     /// Messages that came in one frame, as [varint length][deadline: Ticks]
     /// [message], back to back.
-    ReceiveBuffer                inbox_;
-    RingBuffer<Assembled>        assembled_;
+    degitx::net::ReceiveBuffer    inbox_;
+    degitx::RingBuffer<Assembled> assembled_;
     uint64_t                     epoch_ = 0;    ///< bumped by clear()
 };
 
@@ -468,14 +470,15 @@ void LiveReceiver::deliver(Fn&& fn, bool& stopped) {
     const uint64_t epoch = epoch_;
     size_t at = 0;
     while (at < inbox_.size()) {
-        Reader r(inbox_.data() + at, inbox_.size() - at);
+        const ByteView rest = to_uint8(std::as_const(inbox_).data().subspan(at));
+        Reader r(rest.data(), rest.size());
         uint64_t len = 0;
         r.varint(len);   // written by on_frame: always whole
         Ticks ticks = 0;
-        const size_t head = inbox_.size() - at - r.left();
-        std::memcpy(&ticks, inbox_.data() + at + head, sizeof ticks);
+        const size_t head = rest.size() - r.left();
+        std::memcpy(&ticks, rest.data() + head, sizeof ticks);
         const size_t body = head + sizeof ticks;
-        const bool more = fn(ByteView(inbox_.data() + at + body, static_cast<size_t>(len)),
+        const bool more = fn(ByteView(rest.data() + body, static_cast<size_t>(len)),
                              Clock::time_point(Clock::duration(ticks)));
         if (epoch_ != epoch) { stopped = true; return; }   // cleared under us
         at += body + static_cast<size_t>(len);

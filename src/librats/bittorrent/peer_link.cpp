@@ -38,7 +38,7 @@ void TcpPeerLink::on_io(std::uint32_t events) {
     if ((events & (PollErr | PollHup)) && obs_ != nullptr) obs_->on_link_error("socket error");
 }
 
-PeerLink::IoResult TcpPeerLink::read(ByteSpan into) {
+PeerLink::IoResult TcpPeerLink::read(degitx::net::MutableBuffer into) {
     if (!is_valid_socket(sock_)) return {0, Status::Error};
     const auto n = ::recv(sock_, reinterpret_cast<char*>(into.data()),
                           socket_io_length(into.size()), 0);
@@ -47,9 +47,9 @@ PeerLink::IoResult TcpPeerLink::read(ByteSpan into) {
     return {static_cast<std::size_t>(n), Status::Ok};
 }
 
-PeerLink::IoResult TcpPeerLink::write(const ByteView* slices, std::size_t count) {
+PeerLink::IoResult TcpPeerLink::write(std::span<const degitx::net::ConstBuffer> slices) {
     if (!is_valid_socket(sock_)) return {0, Status::Error};
-    const std::ptrdiff_t n = send_vectored(sock_, slices, count);
+    const std::ptrdiff_t n = send_vectored(sock_, slices);
     if (n > 0) return {std::size_t(n), Status::Ok};
     // Zero accepted is not an error: the socket buffer is full right now. Treated
     // the same as would-block, i.e. retry when the poller says we may.
@@ -85,7 +85,7 @@ void UtpPeerLink::start(PeerLink::Observer* obs) {
     if (stream_ != nullptr) stream_->set_observer(this);
 }
 
-PeerLink::IoResult UtpPeerLink::read(ByteSpan into) {
+PeerLink::IoResult UtpPeerLink::read(degitx::net::MutableBuffer into) {
     if (stream_ == nullptr) return {0, Status::Error};
     const auto r = stream_->read(into);
     switch (r.status) {
@@ -97,9 +97,9 @@ PeerLink::IoResult UtpPeerLink::read(ByteSpan into) {
     return {0, Status::Error};
 }
 
-PeerLink::IoResult UtpPeerLink::write(const ByteView* slices, std::size_t count) {
+PeerLink::IoResult UtpPeerLink::write(std::span<const degitx::net::ConstBuffer> slices) {
     if (stream_ == nullptr) return {0, Status::Error};
-    const auto r = stream_->write(slices, count, utp::Stream::Clock::now());
+    const auto r = stream_->write(slices, utp::Stream::Clock::now());
     switch (r.status) {
         case utp::Stream::Status::Ok:         return {r.bytes, Status::Ok};
         case utp::Stream::Status::WouldBlock: return {0, Status::WouldBlock};

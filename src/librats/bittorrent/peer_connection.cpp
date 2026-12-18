@@ -190,7 +190,7 @@ void PeerConnection::do_read() {
     // the kqueue backend is edge-triggered, so leaving unread data behind would stall
     // the connection until the peer happens to send more.
     for (;;) {
-        const ByteSpan into = rx_.prepare(read_size());
+        const degitx::net::MutableBuffer into = rx_.prepare(read_size());
 
         const PeerLink::IoResult r = link_->read(into);
         if (r.status == PeerLink::Status::WouldBlock) return;
@@ -204,12 +204,12 @@ void PeerConnection::do_read() {
             // The obfuscated handshake owns the stream while it runs: these bytes
             // are its business, not rx_'s, and they are landed in rx_'s spare tail
             // only because that is where the recv() had to go. Nothing is committed.
-            pump_mse(mse_->consume(into.data(), n));
+            pump_mse(mse_->consume(to_uint8(into).data(), n));
         } else {
             // Past the handshake the payload cipher is a plain XOR over the stream,
             // so decrypting each arrival in place — before anything else looks at
             // it — is all it takes to make the rest of the class cipher-agnostic.
-            if (rc4_active_) rc4_recv_.process(into.data(), n);
+            if (rc4_active_) rc4_recv_.process(to_uint8(into).data(), n);
             rx_.commit(n);
             parse();
         }
@@ -245,8 +245,9 @@ bool PeerConnection::detect_inbound_encryption() {
     // apart — the odds of a key beginning with this exact literal are 2^-160.
     if (rx_.size() < kHandshakeHeaderSize) { rx_need_ = kHandshakeHeaderSize; return false; }
 
-    const bool plaintext = rx_.data()[0] == kProtocolStringLen &&
-                           std::memcmp(rx_.data() + 1, kProtocolString, kProtocolStringLen) == 0;
+    const std::uint8_t* const head = to_uint8(rx_.data()).data();
+    const bool plaintext = head[0] == kProtocolStringLen &&
+                           std::memcmp(head + 1, kProtocolString, kProtocolStringLen) == 0;
     detecting_ = false;
 
     if (plaintext) {
@@ -261,7 +262,7 @@ bool PeerConnection::detect_inbound_encryption() {
     // bytes out of rx_ — from here until finish_mse() the stream is entirely its.
     mse_ = std::make_unique<mse::Handshake>(skey_, mse::kBoth);
     DEGITX_LOG_DEBUG(kLogBtPeer, "{}:{} ← MSE handshake", remote_ip_, remote_port_);
-    const auto status = mse_->consume(rx_.data(), rx_.size());
+    const auto status = mse_->consume(head, rx_.size());
     rx_.consume(rx_.size());
     pump_mse(status);
     return false;  // parse() resumes from finish_mse(), not from here
@@ -303,7 +304,7 @@ void PeerConnection::finish_mse() {
 
     for (const Bytes* b : {&ia, &rest}) {
         if (b->empty()) continue;
-        const ByteSpan into = rx_.prepare(b->size());
+        const degitx::net::MutableBuffer into = rx_.prepare(b->size());
         std::memcpy(into.data(), b->data(), b->size());
         rx_.commit(b->size());
     }
@@ -321,7 +322,8 @@ void PeerConnection::parse() {
     }
 
     while (!closed_ && rx_.size() >= 4) {
-        const std::uint32_t len = read_u32_be(rx_.data());
+        const std::uint8_t* const message = to_uint8(rx_.data()).data();
+        const std::uint32_t len = read_u32_be(message);
         if (len > kMaxMessageLen) { close("oversize message"); return; }
         if (rx_.size() < std::size_t(4) + len) {
             rx_need_ = std::size_t(4) + len;  // size rx_ for the whole message
@@ -329,8 +331,8 @@ void PeerConnection::parse() {
         }
         if (len == 0) { rx_.consume(4); continue; }     // keep-alive
 
-        const std::uint8_t  id      = rx_.data()[4];
-        const std::uint8_t* payload = rx_.data() + 5;
+        const std::uint8_t  id      = message[4];
+        const std::uint8_t* payload = message + 5;
         const std::uint32_t plen    = len - 1;
         dispatch(MessageId(id), payload, plen);
         if (closed_) return;
@@ -339,7 +341,7 @@ void PeerConnection::parse() {
 }
 
 bool PeerConnection::parse_handshake() {
-    const std::uint8_t* d = rx_.data();
+    const std::uint8_t* d = to_uint8(rx_.data()).data();
     if (d[0] != kProtocolStringLen || std::memcmp(d + 1, kProtocolString, kProtocolStringLen) != 0) {
         close("bad protocol header");
         return false;
@@ -552,13 +554,13 @@ void PeerConnection::send_extended(std::uint8_t ext_id, ByteView payload) {
 
 void PeerConnection::queue(ByteView bytes) {
     if (closed_ || bytes.empty()) return;
-    if (!rc4_active_) { tx_.append(bytes); return; }
+    if (!rc4_active_) { tx_.append(bytes.as_bytes()); return; }
     // The source is not ours to modify (a message header on the stack, a bitfield
     // owned by the picker), so encrypt through a scratch buffer. assign() reuses
     // its capacity, so this costs no allocation after the first message.
     enc_scratch_.assign(bytes.begin(), bytes.end());
     rc4_send_.process(enc_scratch_.data(), enc_scratch_.size());
-    tx_.append(ByteView(enc_scratch_.data(), enc_scratch_.size()));
+    tx_.append(ByteView(enc_scratch_).as_bytes());
 }
 
 void PeerConnection::queue(Bytes bytes) {
@@ -572,10 +574,10 @@ void PeerConnection::flush() {
 
     while (!tx_.empty()) {
         // One syscall for the whole backlog, however many chunks it spans.
-        ByteView slices[kMaxSendSlices];
-        const std::size_t count = tx_.gather(slices, kMaxSendSlices);
+        degitx::net::ConstBuffer slices[kMaxSendSlices];
+        const std::size_t count = tx_.gather(slices);
 
-        const PeerLink::IoResult r = link_->write(slices, count);
+        const PeerLink::IoResult r = link_->write({slices, count});
         if (r.status == PeerLink::Status::Ok && r.bytes > 0) {
             last_sent_ = std::chrono::steady_clock::now();
             tx_.pop_front(r.bytes);
@@ -621,8 +623,10 @@ void PeerConnection::tick() {
     // Hand back the receive buffer of a peer that has gone quiet. Without this a peer
     // that sent one big message (a bitfield, a metadata piece) and then went idle would
     // sit on that allocation for as long as the connection lives — the traffic-driven
-    // shrink in ReceiveBuffer only ever samples when a message actually arrives.
+    // shrink in ReceiveBuffer only ever samples when a message actually arrives. The
+    // block the send buffer keeps for re-use goes the same way.
     rx_.decay();
+    tx_.decay();
 
     tick_timer_ = reactor_.schedule(kTickInterval, [this] { tick(); });
 }

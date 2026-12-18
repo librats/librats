@@ -149,18 +149,21 @@ Things to notice, because they are true everywhere in librats:
 
 ### 4.1 Core primitives
 
-`src/librats/core/` is the foundation — small, dependency-free building blocks:
+`src/librats/core/` is the foundation — small building blocks:
 
 | Piece | Role |
 |-------|------|
 | `socket.h` | Thin cross-platform TCP/UDP socket wrappers. |
 | `io_poller.h` | **The platform abstraction.** One interface over `epoll` (Linux), `kqueue` (macOS/BSD) and `IOCP` (Windows). Everything above it is platform-independent. |
 | `bytes.h` | `Bytes` (owning buffer) and `ByteView` (non-owning span). `ByteView` is how librats passes payloads around **without copying**. |
-| `receive_buffer.h` / `chained_send_buffer.h` | Per-connection RX/TX buffers. The send buffer is a chain of chunks so a shared broadcast payload isn't re-copied per peer. |
 | `mpsc_queue.h` | Lock-free multi-producer/single-consumer queue — the *only* way other threads hand work to a reactor. |
 | `timer_queue.h` | Timers (handshake timeouts, backoff) that ride the reactor's poll loop. |
 | `notifier.h` / `wakeup_pipe.h` | How you wake a reactor that is blocked in `poll()`. |
 | `event_bus.h` / `service_registry.h` | The two node-wide coordination buses (see [§5](#5-the-subsystem-contract)). |
+
+The per-connection buffers are libdegitx's: `degitx::net::ReceiveBuffer` (O(1) consume, sized by
+recent demand) and `degitx::net::SendBuffer` (a chain of chunks, so a backlog of messages leaves in
+one vectored write and a large message is handed over instead of copied).
 
 ### 4.2 Transport: reactors & connections
 

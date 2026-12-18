@@ -113,7 +113,6 @@
 
 #include "librats/core/address.h"
 #include "librats/core/socket.h"
-#include "librats/core/token_bucket.h"
 #include "librats/core/types.h"
 #include "librats/core/udp_io.h"
 #include "librats/security/handshaker.h"
@@ -122,6 +121,7 @@
 #include "librats/transport/udp_connection.h"
 
 #include <degitx/core/random.hpp>
+#include <degitx/net/token_bucket.hpp>
 
 #include <array>
 #include <atomic>
@@ -373,7 +373,7 @@ private:
         udp::Cid                               to_leg   = 0;
         Clock::time_point                      probe_after{};  ///< see kForwardProbeInterval
         std::shared_ptr<std::atomic<uint64_t>> bytes;
-        TokenBucket                            rate{};
+        degitx::net::TokenBucket               rate{};
         std::deque<Bytes>                      queue{};        ///< waiting for the rate
         size_t                                 queued = 0;     ///< bytes in `queue`
         size_t                                 queue_limit = 0;

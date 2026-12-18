@@ -97,15 +97,8 @@ third-party reference, all fetched at configure time and all optional: the JSON
 suites take nlohmann/RapidJSON (whichever the build finds becomes an extra column)
 and `bench_crypto` takes noise-c (without it that suite is skipped, with a warning
 naming `-DBENCH_NOISEC_DIR=/path/to/noise-c` if you already have a checkout).
-Everything else has no third-party dependency and builds straight from a compiler
-if you prefer:
-
-```bash
-g++ -std=c++20 -O3 -DNDEBUG -Isrc -Ibench \
-    bench/suites/bench_rx.cpp bench/baseline/legacy_buffers.cpp \
-    bench/framework/alloc_track.cpp \
-    src/librats/core/receive_buffer.cpp src/librats/wire/frame.cpp -o bench_rx   # + -lws2_32 on Windows
-```
+Everything else has no third-party dependency. One suite builds alone with
+`cmake --build bench/build --target bench_rx`.
 
 ## The harness — `framework/bench.h`
 

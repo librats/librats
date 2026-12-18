@@ -602,7 +602,7 @@ bool UdpMux::forward(Cid cid, const ForwardEnd& dialer, const ForwardEnd& respon
         Forward f{from.at, to.at, from.leg, to.leg, Clock::time_point{}, bytes};
         if (rate != 0) {
             // Never shallower than a datagram, or none would ever fit.
-            f.rate        = TokenBucket(rate, (std::max<uint64_t>)(burst, kMaxDatagram), now);
+            f.rate        = degitx::net::TokenBucket(rate, (std::max<uint64_t>)(burst, kMaxDatagram), now);
             f.queue_limit = (std::max)(kMinShaperQueue,
                                        static_cast<size_t>(rate * kShaperQueue.count() / 1000));
         }

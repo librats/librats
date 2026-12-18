@@ -27,10 +27,13 @@
 
 #include "librats/core/bytes.h"
 
+#include <degitx/net/io.hpp>
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <span>
 #include <vector>
 
 namespace mock {
@@ -116,16 +119,16 @@ public:
     }
 
     /// sendmsg(2) / WSASend, scatter-gather.
-    std::ptrdiff_t sendv(const ByteView* slices, std::size_t count) {
+    std::ptrdiff_t sendv(std::span<const degitx::net::ConstBuffer> slices) {
         ++c.calls;
-        c.slices += count;
+        c.slices += slices.size();
         if (budget_ == 0) {
             ++c.wouldblock;
             return -1;
         }
         std::size_t room = (std::min)(per_call_, budget_);
         std::size_t take = 0;
-        for (std::size_t i = 0; i < count && room > 0; ++i) {
+        for (std::size_t i = 0; i < slices.size() && room > 0; ++i) {
             const std::size_t n = (std::min)(slices[i].size(), room);
             std::memcpy(sink_.data() + take, slices[i].data(), n);  // per-iov copy
             take += n;

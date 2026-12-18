@@ -204,7 +204,7 @@ void SendStream::on_acked(uint64_t offset, size_t len) {
             floor_ = ends_.front();
             ends_.pop_front();
         }
-        if (ends_.empty()) ends_.release();
+        if (ends_.empty()) ends_.shrink_to_fit();
     }
 }
 
@@ -234,7 +234,7 @@ void SendStream::release_acked_chunks() {
             chunks_.pop_front();
         }
     }
-    if (chunks_.empty()) chunks_.release();
+    if (chunks_.empty()) chunks_.shrink_to_fit();
 }
 
 void SendStream::clear() {
@@ -242,19 +242,19 @@ void SendStream::clear() {
         give_chunk(std::move(chunks_.front()));
         chunks_.pop_front();
     }
-    chunks_.release();
+    chunks_.shrink_to_fit();
     acked_.clear();
     lost_.clear();
     lost_bytes_ = 0;
     base_ = sent_end_ = floor_ = end_;
     ends_.clear();
-    ends_.release();
+    ends_.shrink_to_fit();
 }
 
 // ── RecvStream ──────────────────────────────────────────────────────────────
 
 void RecvStream::append(const uint8_t* data, size_t len) {
-    const ByteSpan into = inbox_.prepare(len);
+    const std::span<std::byte> into = inbox_.prepare(len);
     std::memcpy(into.data(), data, len);
     inbox_.commit(len);
 }
@@ -267,7 +267,7 @@ bool RecvStream::track_messages(size_t max_message) {
         if (!have_len_) {
             if (msg_start_ < inbox_start) return true;   // not expected: tracking fell behind
             const size_t avail = static_cast<size_t>(next_ - msg_start_);
-            Reader r(inbox_.data() + (msg_start_ - inbox_start), avail);
+            Reader r(to_uint8(inbox_.data()).data() + (msg_start_ - inbox_start), avail);
             uint64_t len = 0;
             if (!r.varint(len)) return true;   // the length itself is still arriving
             if (len > max_message) return false;
@@ -352,7 +352,7 @@ void RecvStream::drain_held(HoldAccount& account) {
 void RecvStream::clear(HoldAccount& account) {
     for (const auto& entry : held_) account.release(held_cost(entry.second.size()));
     held_.clear();
-    inbox_ = ReceiveBuffer();
+    inbox_ = degitx::net::ReceiveBuffer();
 }
 
 } // namespace udp

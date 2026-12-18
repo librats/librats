@@ -20,10 +20,10 @@ struct Sent {
 };
 
 /// Everything `out` holds, as one run of bytes.
-Bytes drain(ChainedSendBuffer& out) {
+Bytes drain(degitx::net::SendBuffer& out) {
     Bytes wire;
     while (!out.empty()) {
-        const ByteView front = out.front();
+        const ByteView front = to_uint8(out.front());
         wire.insert(wire.end(), front.begin(), front.end());
         out.pop_front(front.size());
     }
@@ -49,7 +49,7 @@ std::vector<Sent> parse(const Bytes& wire) {
 
 /// Seal everything queued, in scheduling order.
 std::vector<Sent> seal_all(SendQueue& q, const Session& session) {
-    ChainedSendBuffer out;
+    degitx::net::SendBuffer out;
     uint64_t nonce = 0;
     while (!q.empty()) q.seal_next(session, nonce++, out, Deadline{});
     return parse(drain(out));
@@ -132,7 +132,7 @@ TEST(SendQueueTest, InterleavedPushesAndSealsKeepEveryLaneInOrder) {
     const MessageType types[] = {MessageType::App, MessageType::Control, MessageType::Ping,
                                  MessageType::FileChunk, MessageType::Gossip};
     SendQueue q;
-    ChainedSendBuffer out;
+    degitx::net::SendBuffer out;
     uint64_t nonce = 0;
     std::map<uint32_t, uint32_t> pushed;    // lane → messages pushed
     for (int round = 0; round < 2000; ++round) {
@@ -191,7 +191,7 @@ TEST(SendQueueTest, SealsEachMessageUnderTheNonceItLeavesWith) {
     q.push(lane(MessageType::App), ByteView(std::string(9000, 'L')));   // a chunk of its own
     q.push(lane(MessageType::App), ByteView(std::string("tail")));
 
-    ChainedSendBuffer out;
+    degitx::net::SendBuffer out;
     for (uint64_t nonce = 0; !q.empty(); ++nonce) q.seal_next(session, nonce, out, Deadline{});
     Bytes wire = drain(out);
 
@@ -234,7 +234,7 @@ TEST(SendQueueTest, PacksSmallMessagesAndGivesTheMemoryBack) {
 // through it.
 TEST(SendQueueTest, ALaneThatNeverDrainsHoldsOnlyItsBacklog) {
     SendQueue q;
-    ChainedSendBuffer out;
+    degitx::net::SendBuffer out;
     uint64_t nonce = 0;
     constexpr size_t kBacklog = 16;
     const std::string big(SendQueue::kPackLimit + 1, 'b');   // a chunk of its own each
@@ -319,7 +319,7 @@ TEST(SendQueueTest, AnExpiredLiveMessageIsDroppedUnsealedAndCostsNoNonce) {
     q.push(lane(MessageType::App), ByteView(std::string("fresh")), now + std::chrono::seconds(1));
     q.push(lane(MessageType::Gossip), ByteView(std::string("reliable")));
 
-    ChainedSendBuffer out;
+    degitx::net::SendBuffer out;
     uint64_t nonce = 0;
     while (q.seal_next(kPlain, nonce, out, now)) ++nonce;
     EXPECT_EQ(nonce, 2u) << "an expired message took a nonce";
@@ -339,7 +339,7 @@ TEST(SendQueueTest, AQueueOfOnlyExpiredMessagesSealsNothing) {
     const Deadline now = std::chrono::steady_clock::now();
     SendQueue q;
     for (int i = 0; i < 3; ++i) q.push(lane(MessageType::App), ByteView(std::string("old")), now);
-    ChainedSendBuffer out;
+    degitx::net::SendBuffer out;
     EXPECT_FALSE(q.seal_next(kPlain, 0, out, now));
     EXPECT_TRUE(q.empty());
     EXPECT_TRUE(out.empty());
@@ -358,7 +358,7 @@ TEST(SendQueueTest, ATaggedLiveMessageSaysWhetherItWasSealedOrDropped) {
     q.push(lane(MessageType::Media), ByteView(std::string("untagged")), now + std::chrono::seconds(1));
     q.push(lane(MessageType::App), ByteView(std::string("reliable")));
 
-    ChainedSendBuffer out;
+    degitx::net::SendBuffer out;
     uint64_t nonce = 0;
     while (q.seal_next(kPlain, nonce, out, now)) ++nonce;
     const auto outcomes = q.take_outcomes();

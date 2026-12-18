@@ -1,7 +1,6 @@
 #include "librats/subsystems/relay.h"
 
 #include "librats/core/io_poller.h"        // PollIn / PollOut / PollErr
-#include "librats/core/token_bucket.h"
 #include "librats/node/circuit_service.h"
 #include "librats/node/node_context.h"
 #include "librats/peer/peer.h"
@@ -9,6 +8,7 @@
 #include "librats/subsystems/hole_punch_service.h"
 #include "librats/core/log.h"
 
+#include <degitx/net/token_bucket.hpp>
 #include <degitx/sys/random.hpp>
 
 #include <algorithm>
@@ -244,7 +244,7 @@ struct Relay::State : public std::enable_shared_from_this<Relay::State> {
         /// What the peer whose link holds this entry sends on a byte stream may
         /// cost (Config::max_circuit_rate_bps). Spent as its data goes past;
         /// while it is in debt, the credit the far end grants it is held here.
-        TokenBucket            rate{};
+        degitx::net::TokenBucket rate{};
         uint32_t               held_credit = 0;
     };
 
@@ -401,8 +401,8 @@ struct Relay::State : public std::enable_shared_from_this<Relay::State> {
     uint64_t burst_bytes() const {
         return rate_bytes() * static_cast<uint64_t>(config.circuit_burst.count()) / 1000;
     }
-    TokenBucket circuit_rate(Clock::time_point now) const {
-        return TokenBucket(rate_bytes(), burst_bytes(), now);
+    degitx::net::TokenBucket circuit_rate(Clock::time_point now) const {
+        return degitx::net::TokenBucket(rate_bytes(), burst_bytes(), now);
     }
     /// Pass on credit the far end granted `to`, unless `to` has spent past its
     /// rate: then it waits in `forward` until tick() finds it repaid. Caller

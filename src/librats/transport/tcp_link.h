@@ -22,8 +22,8 @@ public:
 
     TransportKind kind() const noexcept override { return TransportKind::Tcp; }
 
-    IoResult read(ByteSpan into) override;
-    IoResult write(const ByteView* slices, size_t count) override;
+    IoResult read(degitx::net::MutableBuffer into) override;
+    IoResult write(std::span<const degitx::net::ConstBuffer> slices) override;
     bool     connect_completed() override;
     void     want_write(bool on) override;
 

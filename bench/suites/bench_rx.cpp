@@ -26,13 +26,15 @@
 #include "baseline/legacy_buffers.h"
 #include "support/net_mock.h"
 
-#include "librats/core/receive_buffer.h"
 #include "librats/wire/frame.h"
+
+#include <degitx/net/receive_buffer.hpp>
 
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -127,7 +129,7 @@ struct MeshRxNew {
     static constexpr std::size_t kRecvChunk       = 16 * 1024;
     static constexpr std::size_t kMaxEagerReserve = 1024 * 1024;
 
-    librats::ReceiveBuffer rx_;
+    degitx::net::ReceiveBuffer rx_;
     std::size_t            rx_need_ = 0;
 
     std::size_t read_size() const {
@@ -139,7 +141,7 @@ struct MeshRxNew {
     void process_blocks() {
         rx_need_ = 0;
         while (!rx_.empty()) {
-            const auto b = framer::try_take_block(rx_.data(), rx_.size());
+            const auto b = framer::try_take_block(librats::to_uint8(rx_.data()).data(), rx_.size());
             if (b.status == framer::Block::Incomplete) {
                 rx_need_ = b.needed;
                 break;
@@ -152,7 +154,7 @@ struct MeshRxNew {
 
     void on_readable(mock::RxKernel& k) {
         while (true) {
-            const librats::ByteSpan into = rx_.prepare(read_size());
+            const std::span<uint8_t> into = librats::to_uint8(rx_.prepare(read_size()));
             const std::ptrdiff_t   n     = k.recv(into.data(), into.size());
             if (n < 0) break;  // EWOULDBLOCK
             rx_.commit(std::size_t(n));
@@ -213,7 +215,7 @@ struct BtRxNew {
     static constexpr std::size_t kRecvChunk       = 64 * 1024;
     static constexpr std::size_t kMaxEagerReserve = 1024 * 1024;
 
-    librats::ReceiveBuffer rx_;
+    degitx::net::ReceiveBuffer rx_;
     std::size_t            rx_need_ = 0;
 
     std::size_t read_size() const {
@@ -225,7 +227,7 @@ struct BtRxNew {
     void parse() {
         rx_need_ = 0;
         while (rx_.size() >= 4) {
-            const std::uint32_t len = read_u32_be(rx_.data());
+            const std::uint32_t len = read_u32_be(librats::to_uint8(rx_.data()).data());
             if (rx_.size() < std::size_t(4) + len) {
                 rx_need_ = std::size_t(4) + len;
                 break;
@@ -234,14 +236,14 @@ struct BtRxNew {
                 rx_.consume(4);
                 continue;
             }
-            consume_body(rx_.data() + 5, len - 1);
+            consume_body(librats::to_uint8(rx_.data()).data() + 5, len - 1);
             rx_.consume(std::size_t(4) + len);
         }
     }
 
     void on_readable(mock::RxKernel& k) {
         for (;;) {
-            const librats::ByteSpan into = rx_.prepare(read_size());
+            const std::span<uint8_t> into = librats::to_uint8(rx_.prepare(read_size()));
             const std::ptrdiff_t   n     = k.recv(into.data(), into.size());
             if (n < 0) return;
             rx_.commit(std::size_t(n));

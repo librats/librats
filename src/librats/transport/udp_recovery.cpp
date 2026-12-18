@@ -581,8 +581,8 @@ void Recovery::pop_front() noexcept {
 void Recovery::release_memory() noexcept {
     if (in_flight_packets_ > 0) return;
     while (!sent_.empty()) pop_front();
-    sent_.release();
-    frames_.release();
+    sent_.shrink_to_fit();   // empty, so this gives the block back
+    if (frames_.empty()) frames_.shrink_to_fit();
 }
 
 void Recovery::sample_rtt(Clock::duration rtt, Clock::duration ack_delay) {

@@ -2,6 +2,7 @@
 #include "librats/core/log.h"
 
 #include <algorithm>
+#include <span>
 
 namespace librats {
 
@@ -82,7 +83,7 @@ bool StreamTransport::drive_handshake(ByteView body) {
 }
 
 void StreamTransport::queue_handshake(const Bytes& message) {
-    uint8_t* block = tx_.append_slot(framer::kLengthPrefixSize + message.size());
+    uint8_t* block = to_uint8(tx_.append_slot(framer::kLengthPrefixSize + message.size())).data();
     framer::encode_block_header(block, message.size());
     std::copy(message.begin(), message.end(), block + framer::kLengthPrefixSize);
 }
@@ -99,7 +100,7 @@ bool StreamTransport::on_readable() {
     // buffer is now empty) — the kqueue backend is edge-triggered, so stopping with
     // data still queued would leave the connection stalled until the *next* byte.
     while (true) {
-        const ByteSpan into = rx_.prepare(read_size());
+        const degitx::net::MutableBuffer into = rx_.prepare(read_size());
 
         const Link::IoResult r = link_->read(into);
         if (r.status == Link::Status::Closed) {
@@ -146,7 +147,9 @@ bool StreamTransport::process_blocks() {
     // A block is consumed before the next one is decoded (and before any read can
     // reallocate rx_ under the views into it).
     while (!rx_.empty()) {
-        const auto block = framer::try_take_block(rx_.data(), rx_.size());
+        // Writable: a body is opened where it lies.
+        const std::span<uint8_t> data = to_uint8(rx_.data());
+        const auto block = framer::try_take_block(data.data(), data.size());
         // Judged by the length prefix alone, as soon as it is in: what an anonymous
         // peer claims must not be what it gets to make us buffer.
         if (phase_ != Phase::Established &&
@@ -158,11 +161,9 @@ bool StreamTransport::process_blocks() {
         }
         if (block.status == framer::Block::Error) return fail(CloseReason::ProtocolError);
 
-        // Opened where it lies, so the body is reached through rx_'s writable view
-        // rather than the read-only one the block carries.
         const bool keep = (phase_ == Phase::Handshaking)
             ? drive_handshake(block.body)
-            : deliver(rx_.data() + framer::kLengthPrefixSize, block.body.size());
+            : deliver(data.data() + framer::kLengthPrefixSize, block.body.size());
         rx_.consume(block.consumed);
         if (!keep) return false;
     }
@@ -224,10 +225,10 @@ bool StreamTransport::write_out() {
 
         // The whole of tx_ in one write: a burst of blocks leaves in a single
         // syscall instead of one each.
-        ByteView slices[kMaxSendSlices];
-        const size_t count = tx_.gather(slices, kMaxSendSlices);
+        degitx::net::ConstBuffer slices[kMaxSendSlices];
+        const size_t count = tx_.gather(slices);
 
-        const Link::IoResult r = link_->write(slices, count);
+        const Link::IoResult r = link_->write({slices, count});
         if (r.status == Link::Status::Ok) { tx_.pop_front(r.bytes); continue; }
         if (r.status == Link::Status::WouldBlock) break;  // retried on the next writable event
         return fail(link_->error_reason());

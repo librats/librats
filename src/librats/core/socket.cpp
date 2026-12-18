@@ -658,9 +658,9 @@ std::optional<Address> get_peer_endpoint(socket_t socket) {
     return Address{*ip, port};
 }
 
-std::ptrdiff_t send_vectored(socket_t socket, const ByteView* slices, size_t count) {
+std::ptrdiff_t send_vectored(socket_t socket, std::span<const degitx::net::ConstBuffer> slices) {
+    size_t count = (std::min)(slices.size(), kMaxSendSlices);
     if (count == 0) return 0;
-    if (count > kMaxSendSlices) count = kMaxSendSlices;
 #if !defined(_WIN32) && defined(IOV_MAX)
     // sendmsg() rejects an iovec longer than IOV_MAX with EINVAL — which the callers
     // read as "the peer is gone" and would close a perfectly healthy connection over.
@@ -673,7 +673,7 @@ std::ptrdiff_t send_vectored(socket_t socket, const ByteView* slices, size_t cou
 #ifdef _WIN32
     WSABUF bufs[kMaxSendSlices];
     for (size_t i = 0; i < count; ++i) {
-        bufs[i].buf = reinterpret_cast<CHAR*>(const_cast<uint8_t*>(slices[i].data()));
+        bufs[i].buf = reinterpret_cast<CHAR*>(const_cast<std::byte*>(slices[i].data()));
         bufs[i].len = static_cast<ULONG>(slices[i].size());
     }
     DWORD sent = 0;
@@ -684,7 +684,7 @@ std::ptrdiff_t send_vectored(socket_t socket, const ByteView* slices, size_t cou
 #else
     struct iovec iov[kMaxSendSlices];
     for (size_t i = 0; i < count; ++i) {
-        iov[i].iov_base = const_cast<uint8_t*>(slices[i].data());
+        iov[i].iov_base = const_cast<std::byte*>(slices[i].data());
         iov[i].iov_len  = slices[i].size();
     }
     struct msghdr msg = {};

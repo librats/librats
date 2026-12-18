@@ -31,8 +31,9 @@
 #include "librats/bittorrent/reactor.h"
 #include "librats/bittorrent/types.h"
 #include "librats/core/bytes.h"
-#include "librats/core/chained_send_buffer.h"
-#include "librats/core/receive_buffer.h"
+
+#include <degitx/net/receive_buffer.hpp>
+#include <degitx/net/send_buffer.hpp>
 
 #include <chrono>
 #include <cstdint>
@@ -254,12 +255,12 @@ private:
     /// messages does not allocate a buffer each.
     Bytes                           enc_scratch_;
 
-    ReceiveBuffer     rx_;
+    degitx::net::ReceiveBuffer rx_;
     /// Wire size of the message rx_ is mid-way through (4-byte prefix included), once
     /// that prefix has been read; 0 when no message is in flight. Lets the next recv()
     /// size rx_ for the whole message in one go. Peer-declared, hence capped.
     std::size_t       rx_need_ = 0;
-    ChainedSendBuffer tx_;
+    degitx::net::SendBuffer tx_;
     bool              want_write_ = false;
 
     // Timeout bookkeeping, all evaluated by the periodic tick().

@@ -1792,7 +1792,7 @@ void UdpConnection::tick(Clock::time_point now) {
 
 // ── FrameSink ───────────────────────────────────────────────────────────────
 
-void UdpConnection::frames_acked(const RingBuffer<SentFrame>& log, size_t first, size_t count) {
+void UdpConnection::frames_acked(const degitx::RingBuffer<SentFrame>& log, size_t first, size_t count) {
     for (size_t i = 0; i < count; ++i) {
         const SentFrame& f = log[first + i];
         switch (f.kind) {
@@ -1820,7 +1820,7 @@ void UdpConnection::frames_acked(const RingBuffer<SentFrame>& log, size_t first,
     }
 }
 
-void UdpConnection::frames_lost(const RingBuffer<SentFrame>& log, size_t first, size_t count) {
+void UdpConnection::frames_lost(const degitx::RingBuffer<SentFrame>& log, size_t first, size_t count) {
     for (size_t i = 0; i < count; ++i) {
         const SentFrame& f = log[first + i];
         switch (f.kind) {

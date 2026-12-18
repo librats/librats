@@ -8,6 +8,7 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -71,7 +72,7 @@ struct Recorder : Stream::Observer {
         if (stalled || stream == nullptr) return;
         std::uint8_t buf[16384];
         for (;;) {
-            const auto r = stream->read(ByteSpan(buf, sizeof(buf)));
+            const auto r = stream->read(std::as_writable_bytes(std::span(buf)));
             if (r.status == Stream::Status::Ok) {
                 received.insert(received.end(), buf, buf + r.bytes);
                 continue;
@@ -215,8 +216,8 @@ struct Pair {
     }
 
     void write_from_a(const Bytes& data) {
-        const ByteView v(data);
-        a.write(&v, 1, net.now());
+        const degitx::net::ConstBuffer v = ByteView(data).as_bytes();
+        a.write({&v, 1}, net.now());
     }
 };
 
@@ -587,9 +588,10 @@ TEST(BtUtpStream, TransfersInBothDirectionsAtOnce) {
 
     const Bytes from_a = make_data(40000, 11);
     const Bytes from_b = make_data(40000, 22);
-    const ByteView va(from_a), vb(from_b);
-    p.a.write(&va, 1, p.net.now());
-    p.b.write(&vb, 1, p.net.now());
+    const degitx::net::ConstBuffer va = ByteView(from_a).as_bytes();
+    const degitx::net::ConstBuffer vb = ByteView(from_b).as_bytes();
+    p.a.write({&va, 1}, p.net.now());
+    p.b.write({&vb, 1}, p.net.now());
     p.net.run(2000);
 
     EXPECT_EQ(p.rb.received, from_a);
@@ -625,11 +627,10 @@ TEST(BtUtpStream, AStalledReaderStopsTheSender) {
 
     // Far more than either the receive buffer or the send high-water mark.
     const Bytes payload = make_data(4 * kRecvBufferCapacity);
-    const ByteView v(payload);
     std::size_t accepted = 0;
     for (int i = 0; i < 200; ++i) {
-        const ByteView rest(payload.data() + accepted, payload.size() - accepted);
-        const auto     r = p.a.write(&rest, 1, p.net.now());
+        const degitx::net::ConstBuffer rest = ByteView(payload.data() + accepted, payload.size() - accepted).as_bytes();
+        const auto     r = p.a.write({&rest, 1}, p.net.now());
         accepted += r.bytes;
         p.net.run(200);
         if (r.status == Stream::Status::WouldBlock) break;
@@ -654,8 +655,8 @@ TEST(BtUtpStream, ReopenedWindowResumesTheTransfer) {
     p.rb.stalled = true;
 
     const Bytes    payload = make_data(kRecvBufferCapacity + 64 * 1024);
-    const ByteView v(payload);
-    std::size_t    accepted = p.a.write(&v, 1, p.net.now()).bytes;
+    const degitx::net::ConstBuffer v = ByteView(payload).as_bytes();
+    std::size_t    accepted = p.a.write({&v, 1}, p.net.now()).bytes;
     p.net.run(3000);
     const std::size_t stalled_at = p.rb.received.size();
 
@@ -663,8 +664,8 @@ TEST(BtUtpStream, ReopenedWindowResumesTheTransfer) {
     p.rb.drain();  // drains what arrived; the window reopens
     p.net.run(5000);
 
-    const ByteView rest(payload.data() + accepted, payload.size() - accepted);
-    accepted += p.a.write(&rest, 1, p.net.now()).bytes;
+    const degitx::net::ConstBuffer rest = ByteView(payload.data() + accepted, payload.size() - accepted).as_bytes();
+    accepted += p.a.write({&rest, 1}, p.net.now()).bytes;
     p.net.run(10000);
 
     EXPECT_GT(p.rb.received.size(), stalled_at) << "the transfer never restarted";

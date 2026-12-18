@@ -55,11 +55,12 @@
  * entry point takes `now`), and belongs to one connection on one reactor thread.
  */
 
-#include "librats/core/ring_buffer.h"
 #include "librats/core/types.h"
 #include "librats/transport/congestion_control.h"
 #include "librats/transport/delivery_rate.h"
 #include "librats/transport/udp_wire.h"
+
+#include <degitx/core/ring_buffer.hpp>
 
 #include <chrono>
 #include <cstddef>
@@ -99,8 +100,8 @@ static_assert(sizeof(SentFrame) == 16, "one per frame in flight: keep it small")
 class FrameSink {
 public:
     virtual ~FrameSink() = default;
-    virtual void frames_acked(const RingBuffer<SentFrame>& log, size_t first, size_t count) = 0;
-    virtual void frames_lost(const RingBuffer<SentFrame>& log, size_t first, size_t count) = 0;
+    virtual void frames_acked(const degitx::RingBuffer<SentFrame>& log, size_t first, size_t count) = 0;
+    virtual void frames_lost(const degitx::RingBuffer<SentFrame>& log, size_t first, size_t count) = 0;
     /// Data given up on is still waiting to be sent again: a loss episode is not
     /// over while what it lost is still owed.
     virtual bool repairs_pending() const = 0;
@@ -270,7 +271,7 @@ public:
     /// a probe with nothing new to say repeats, so its acknowledgement lands past
     /// every hole in front of it. False when there is none.
     bool newest_in_flight(size_t& first, size_t& count) const noexcept;
-    const RingBuffer<SentFrame>& frames() const noexcept { return frames_; }
+    const degitx::RingBuffer<SentFrame>& frames() const noexcept { return frames_; }
 
     // ── State ───────────────────────────────────────────────────────────────
 
@@ -405,8 +406,8 @@ private:
     bool              queue_stood_ = false;
 
     // — the sent log: sent_[i] is packet log_base_ + i —
-    RingBuffer<SentPacket> sent_;
-    RingBuffer<SentFrame>  frames_;
+    degitx::RingBuffer<SentPacket> sent_;
+    degitx::RingBuffer<SentFrame>  frames_;
     uint64_t         log_base_    = 0;
     uint64_t         frames_base_ = 0;   ///< absolute index of frames_[0]
     uint64_t         frames_mark_ = 0;   ///< absolute index where the packet being built starts

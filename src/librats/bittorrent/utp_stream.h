@@ -61,9 +61,12 @@
 #include "librats/core/address.h"
 #include "librats/core/bytes.h"
 
+#include <degitx/net/io.hpp>
+
 #include <chrono>
 #include <cstdint>
 #include <deque>
+#include <span>
 #include <string>
 #include <unordered_map>
 
@@ -227,9 +230,9 @@ public:
 
     /// Drain in-order received bytes. Eof once the peer's FIN has been reached and
     /// everything before it delivered.
-    IoResult read(ByteSpan into);
+    IoResult read(degitx::net::MutableBuffer into);
     /// Queue bytes for transmission, taking as many as the send buffer will hold.
-    IoResult write(const ByteView* slices, std::size_t count, Clock::time_point now);
+    IoResult write(std::span<const degitx::net::ConstBuffer> slices, Clock::time_point now);
     /// Orderly shutdown: flush what is queued, then FIN. Idempotent.
     void close(Clock::time_point now);
     /// Abort: tell the peer the connection is gone and stop immediately.

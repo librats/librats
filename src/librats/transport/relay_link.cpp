@@ -120,7 +120,7 @@ uint32_t Circuit::writable_event() const noexcept {
 
 // ── Driven by the Connection ────────────────────────────────────────────────
 
-Link::IoResult Circuit::read(ByteSpan into) {
+Link::IoResult Circuit::read(degitx::net::MutableBuffer into) {
     const size_t available = inbox_.size() - inbox_read_;
     const size_t n = (std::min)(available, into.size());
     if (n > 0) {
@@ -150,7 +150,7 @@ Link::IoResult Circuit::read(ByteSpan into) {
     return {0, Link::Status::WouldBlock};
 }
 
-Link::IoResult Circuit::write(const ByteView* slices, size_t count) {
+Link::IoResult Circuit::write(std::span<const degitx::net::ConstBuffer> slices) {
     if (state_ == State::Closed) return {0, Link::Status::Error};
     // Pending: opened but not yet accepted. Nothing may go out — and nothing tries
     // to, since the Connection is still Connecting.
@@ -170,10 +170,10 @@ Link::IoResult Circuit::write(const ByteView* slices, size_t count) {
     ByteView parts[kMaxParts];
     size_t   nparts = 0;
     size_t   taken  = 0;
-    for (size_t i = 0; i < count && taken < budget && nparts < kMaxParts; ++i) {
+    for (size_t i = 0; i < slices.size() && taken < budget && nparts < kMaxParts; ++i) {
         if (slices[i].empty()) continue;
         const size_t take = (std::min)(slices[i].size(), budget - taken);
-        parts[nparts++] = ByteView(slices[i].data(), take);
+        parts[nparts++] = to_uint8(slices[i].first(take));
         taken += take;
     }
     if (taken == 0) return {0, Link::Status::WouldBlock};

@@ -17,15 +17,17 @@
  */
 
 #include "librats/core/bytes.h"
-#include "librats/core/receive_buffer.h"
-#include "librats/core/ring_buffer.h"
 #include "librats/transport/udp_wire.h"
+
+#include <degitx/core/ring_buffer.hpp>
+#include <degitx/net/receive_buffer.hpp>
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -207,7 +209,7 @@ private:
 
     /// Chunk i covers [(first_chunk_ + i) * kChunk, +kChunk). Raw storage, never
     /// zeroed: only bytes that were written are ever read.
-    RingBuffer<std::unique_ptr<uint8_t[]>> chunks_;
+    degitx::RingBuffer<std::unique_ptr<uint8_t[]>> chunks_;
     uint64_t          first_chunk_ = 0;
     uint64_t          base_     = 0;    ///< everything below is acknowledged
     uint64_t          sent_end_ = 0;    ///< everything below has been sent at least once
@@ -216,7 +218,7 @@ private:
     RangeSet          lost_;            ///< to be sent again
     uint64_t          lost_bytes_ = 0;
     /// Ends of messages above base_, oldest first, and the last end at or below it.
-    RingBuffer<uint64_t> ends_;
+    degitx::RingBuffer<uint64_t> ends_;
     uint64_t          floor_ = 0;
 };
 
@@ -286,14 +288,14 @@ private:
     uint64_t                  msg_end_   = 0;   ///< where it ends, once its length is in
     bool                      have_len_  = false;
     std::map<uint64_t, Bytes> held_;    ///< out of order, disjoint, keyed by offset
-    ReceiveBuffer             inbox_;   ///< in order, not yet parsed into messages
+    degitx::net::ReceiveBuffer inbox_;   ///< in order, not yet parsed into messages
 };
 
 template <typename Fn>
 bool RecvStream::deliver(size_t max_message, Fn&& fn, bool& stopped) {
     stopped = false;
     size_t at = 0;
-    const uint8_t* data = inbox_.data();
+    const uint8_t* data = to_uint8(inbox_.data()).data();
     const size_t   size = inbox_.size();
     bool ok = true;
     while (at < size) {
@@ -307,7 +309,7 @@ bool RecvStream::deliver(size_t max_message, Fn&& fn, bool& stopped) {
         at += head + static_cast<size_t>(len);
         // The handler closed the connection from inside the delivery, and the
         // inbox went with it: there is nothing left to walk or to consume.
-        if (inbox_.data() != data || inbox_.size() != size) { stopped = true; return ok; }
+        if (to_uint8(inbox_.data()).data() != data || inbox_.size() != size) { stopped = true; return ok; }
         if (!more) { stopped = true; break; }
     }
     inbox_.consume(at);
