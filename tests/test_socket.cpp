@@ -611,6 +611,31 @@ TEST_F(SocketTest, UdpSegmentedSendArrivesAsTheSameDatagramsEitherWay) {
     }
 }
 
+// A datagram that does not fit is that datagram's problem: on Windows it used to be reported as a
+// dead socket, and ten of them in a row stopped mDNS for good.
+TEST_F(SocketTest, UdpDatagramLargerThanTheBufferIsNotASocketError) {
+    const socket_t receiver = create_udp_socket(0, "127.0.0.1", AddressFamily::IPv4);
+    const socket_t sender = create_udp_socket(0, "127.0.0.1", AddressFamily::IPv4);
+    ASSERT_TRUE(is_valid_socket(receiver) && is_valid_socket(sender));
+    sockaddr_storage bound{};
+    socklen_t bound_size = sizeof(bound);
+    ASSERT_EQ(getsockname(receiver, reinterpret_cast<sockaddr*>(&bound), &bound_size), 0);
+    const Address to = address_from_sockaddr(bound).value();
+
+    ASSERT_EQ(send_udp_data(sender, Bytes(2000, 1), to, AddressFamily::IPv4), 2000);
+    ASSERT_EQ(send_udp_data(sender, Bytes(50, 2), to, AddressFamily::IPv4), 50);
+    Address from;
+    bool failed = true;
+    const Bytes first = receive_udp_data(receiver, 100, from, 2000, RATS_INVALID_SOCKET, &failed);
+    EXPECT_FALSE(failed);
+    EXPECT_LE(first.size(), 100u);  // nothing on Windows, cut short elsewhere
+    EXPECT_EQ(receive_udp_data(receiver, 100, from, 2000, RATS_INVALID_SOCKET, &failed), Bytes(50, 2));
+    EXPECT_FALSE(failed);
+
+    close_socket(sender);
+    close_socket(receiver);
+}
+
 #ifdef __linux__
 // A device that cannot segment refuses the send outright (EIO; EINVAL for a
 // socket that skips checksums, which is how this test provokes it). Losing the

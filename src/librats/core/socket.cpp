@@ -1210,6 +1210,12 @@ std::vector<uint8_t> receive_udp_data(socket_t socket, size_t buffer_size, Addre
                              socket_error_string(error));
             return {};
         }
+        // A datagram larger than the buffer is lost, the socket is fine. (POSIX systems cut
+        // it to the buffer's size without saying so.)
+        if (error == WSAEMSGSIZE) {
+            DEGITX_LOG_DEBUG(kLogSocket, "Dropped a datagram larger than {} bytes", buffer_size);
+            return {};
+        }
 #else
         if (error == EAGAIN || error == EWOULDBLOCK) { return {}; }
         // EINTR is a signal, ECONNREFUSED an asynchronous ICMP unreachable for one

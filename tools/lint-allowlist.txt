@@ -16,6 +16,7 @@ src/librats/dht/krpc.cpp
 src/librats/dht/krpc.h
 src/librats/dht/persistence.cpp
 src/librats/dht/persistence.h
+src/librats/mdns
 src/librats/peer
 src/librats/security
 src/librats/subsystems/message_json.cpp
@@ -29,11 +30,13 @@ tests/test_address.h
 tests/test_address_codec.cpp
 tests/test_bytes.h
 tests/test_dht_krpc.cpp
+tests/test_dns_message.cpp
 tests/test_file_tree.cpp
 tests/test_files.h
 tests/test_frame.cpp
 tests/test_handshake.cpp
 tests/test_logging.cpp
+tests/test_mdns.cpp
 tests/test_network.cpp
 tests/test_peer_table.cpp
 tests/test_raw_peer.h

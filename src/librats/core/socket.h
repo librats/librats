@@ -425,7 +425,8 @@ std::optional<Address> address_from_sockaddr(const sockaddr_storage& addr);
  *                  "this socket will never deliver again" instead of spinning forever.
  *                  Errors that concern a signal or one destination rather than the
  *                  socket (EINTR, ECONNREFUSED / WSAECONNRESET, WSAENETRESET) count as
- *                  "nothing arrived" — same classification as recv_udp_from().
+ *                  "nothing arrived" — same classification as recv_udp_from(). So does
+ *                  a datagram larger than buffer_size on Windows (WSAEMSGSIZE).
  * @return Received data, empty vector on timeout, error or interrupt
  */
 std::vector<uint8_t> receive_udp_data(socket_t socket, size_t buffer_size, Address& sender_peer,

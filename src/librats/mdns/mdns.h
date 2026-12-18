@@ -1,271 +1,141 @@
 #pragma once
 
+// Finding other librats nodes on the local network: DNS-based service discovery (RFC 6763) over
+// multicast DNS (RFC 6762).
+
+#include "librats/core/address.h"
+#include "librats/core/bytes.h"
 #include "librats/core/result.h"
 #include "librats/core/socket.h"
 #include "librats/core/wakeup_pipe.h"
+#include "librats/mdns/dns_message.h"
 
 #include <degitx/core/random.hpp>
 
-#include <string>
-#include <vector>
-#include <memory>
-#include <functional>
-#include <thread>
 #include <atomic>
-#include <mutex>
 #include <chrono>
-#include <map>
-#include <cstdint>
 #include <condition_variable>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <vector>
 
 namespace librats {
 
-// mDNS protocol constants
-const uint16_t MDNS_PORT = 5353;
-const std::string MDNS_MULTICAST_IPv4 = "224.0.0.251";
-const std::string MDNS_MULTICAST_IPv6 = "ff02::fb";
-const std::string LIBRATS_SERVICE_TYPE = "_librats._tcp.local.";
-const std::string LIBRATS_SERVICE_INSTANCE_SUFFIX = ".local.";
-
-// DNS record types
-enum class DnsRecordType : uint16_t {
-    A = 1,
-    PTR = 12,
-    TXT = 16,
-    AAAA = 28,
-    SRV = 33
-};
-
-// DNS record classes
-enum class DnsRecordClass : uint16_t {
-    CLASS_IN = 1,
-    CLASS_IN_FLUSH = 0x8001  // Cache flush bit set
-};
-
-// mDNS message flags
-enum class MdnsFlags : uint16_t {
-    QUERY = 0x0000,
-    RESPONSE = 0x8000,
-    AUTHORITATIVE = 0x8400
-};
-
-// Discovered service structure
+// One running instance of a service, as it announced itself.
 struct MdnsService {
-    std::string service_name;      // e.g., "rats-node-abc123._librats._tcp.local."
-    std::string host_name;         // e.g., "MyComputer.local."
-    std::string ip_address;        // IPv4 or IPv6 address
-    uint16_t port;                 // Service port
-    std::map<std::string, std::string> txt_records;  // TXT record key-value pairs
+    std::string service_name; // "rats-abc123._librats._tcp.local"
+    std::string host_name;    // "my-computer.local"
+    Address address;
+    std::map<std::string, std::string> txt_records;
     std::chrono::steady_clock::time_point last_seen;
-    
-    MdnsService() : port(0) {}
-    
-    MdnsService(const std::string& name, const std::string& host, 
-                const std::string& ip, uint16_t p)
-        : service_name(name), host_name(host), ip_address(ip), port(p), 
-          last_seen(std::chrono::steady_clock::now()) {}
 };
 
-// DNS message header
-struct DnsHeader {
-    uint16_t transaction_id;
-    uint16_t flags;
-    uint16_t question_count;
-    uint16_t answer_count;
-    uint16_t authority_count;
-    uint16_t additional_count;
-    
-    DnsHeader() : transaction_id(0), flags(0), question_count(0), 
-                  answer_count(0), authority_count(0), additional_count(0) {}
-};
+// The instances of `service_type` that `message`, sent from `sender`, says enough about to reach:
+// a name, a port and an address. The address is the sender's if the records name it, or name
+// none; else the first one they do.
+[[nodiscard]] std::vector<MdnsService>
+find_services(const dns::Message& message, std::string_view service_type, const IpAddress& sender);
 
-// DNS question structure
-struct DnsQuestion {
-    std::string name;
-    DnsRecordType type;
-    DnsRecordClass record_class;
-    
-    DnsQuestion() : type(DnsRecordType::PTR), record_class(DnsRecordClass::CLASS_IN) {}
-    DnsQuestion(const std::string& n, DnsRecordType t, DnsRecordClass c) 
-        : name(n), type(t), record_class(c) {}
-};
-
-// DNS resource record structure
-struct DnsResourceRecord {
-    std::string name;
-    DnsRecordType type;
-    DnsRecordClass record_class;
-    uint32_t ttl;
-    std::vector<uint8_t> data;
-    size_t data_offset_in_packet;  // Offset of data in original packet for DNS compression
-    
-    DnsResourceRecord() : type(DnsRecordType::PTR), record_class(DnsRecordClass::CLASS_IN), ttl(120), data_offset_in_packet(0) {}
-    DnsResourceRecord(const std::string& n, DnsRecordType t, DnsRecordClass c, uint32_t ttl_val) 
-        : name(n), type(t), record_class(c), ttl(ttl_val), data_offset_in_packet(0) {}
-};
-
-// Complete DNS message structure
-struct DnsMessage {
-    DnsHeader header;
-    std::vector<DnsQuestion> questions;
-    std::vector<DnsResourceRecord> answers;
-    std::vector<DnsResourceRecord> authorities;
-    std::vector<DnsResourceRecord> additionals;
-    std::vector<uint8_t> raw_packet;  // Original packet for DNS compression resolution
-    
-    DnsMessage() = default;
-};
-
-// mDNS service discovery callback
+// Called for every announcement heard, on the receiver's thread, until stop() returns; is_new the
+// first time a name is heard. It must not call stop().
 using MdnsServiceCallback = std::function<void(const MdnsService& service, bool is_new)>;
 
+// Announces one service on the network and listens for others of its type.
 class MdnsClient {
 public:
-    explicit MdnsClient(const std::string& service_instance_name = "", uint16_t service_port = 0);
+    MdnsClient();
+    MdnsClient(const MdnsClient&) = delete;
+    MdnsClient& operator=(const MdnsClient&) = delete;
+    MdnsClient(MdnsClient&&) = delete;
+    MdnsClient& operator=(MdnsClient&&) = delete;
     ~MdnsClient();
-    
-    // Core functionality
-    /// Open the multicast socket on UDP 5353 and join the group. Running already
-    /// is success. @return the socket error, with what was being done.
-    [[nodiscard]] Status start();
-    void stop();
-    void shutdown_immediate();
-    bool is_running() const;
-    
-    // Service announcement
-    bool announce_service(const std::string& instance_name, uint16_t port, 
-                         const std::map<std::string, std::string>& txt_records = {});
-    void stop_announcing();
-    bool is_announcing() const;
-    
-    // Service discovery
+
+    // Before start().
     void set_service_callback(MdnsServiceCallback callback);
-    bool start_discovery();
-    void stop_discovery();
-    bool is_discovering() const;
-    
-    // Query for specific services
-    bool query_services();
-    
-    // Get discovered services
-    std::vector<MdnsService> get_discovered_services() const;
-    std::vector<MdnsService> get_recent_services(std::chrono::seconds max_age = std::chrono::seconds(300)) const;
-    void clear_old_services(std::chrono::seconds max_age = std::chrono::seconds(600));
-    
-    // Configuration
+    void set_service_type(const std::string& service_type); // "_librats._tcp.local" by default
     void set_announcement_interval(std::chrono::seconds interval);
     void set_query_interval(std::chrono::seconds interval);
-    void set_service_type(const std::string& service_type);
-    
+
+    // Opens the multicast socket on UDP 5353, joins the group and listens. Running already is
+    // success.
+    [[nodiscard]] Status start();
+    void stop();
+    [[nodiscard]] bool is_running() const;
+
+    // Announces the service now, every announcement interval, and to whoever asks. Announcing
+    // already: says this from now on. Characters a name cannot have become '-', and a name is cut
+    // to 63; it must be the only one of its kind on the network. Errc::invalid_argument for port
+    // 0 or a TXT record DNS cannot carry, Errc::invalid_state when not running.
+    [[nodiscard]] Status announce_service(const std::string& instance_name, std::uint16_t port,
+                                          const std::map<std::string, std::string>& txt = {});
+    void stop_announcing();
+    [[nodiscard]] bool is_announcing() const;
+
+    // Asks for services now and every query interval. Errc::invalid_state when not running.
+    [[nodiscard]] Status start_discovery();
+    void stop_discovery();
+    [[nodiscard]] bool is_discovering() const;
+
+    // Asks once.
+    [[nodiscard]] Status query_services();
+
+    // What was heard of, up to 1024 services. One not heard of for ten minutes is forgotten.
+    [[nodiscard]] std::vector<MdnsService> get_discovered_services() const;
+
 private:
-    // Core properties
-    std::string service_instance_name_;
-    uint16_t service_port_;
-    std::string service_type_;  // Dynamic service type (e.g., "_rats-search._tcp.local.")
-    std::map<std::string, std::string> txt_records_;
-    
-    // Network properties
-    socket_t multicast_socket_;
-    std::string local_hostname_;
-    std::string local_ip_address_;
-    
-    // Threading and state
-    std::atomic<bool> running_;
-    std::atomic<bool> announcing_;
-    std::atomic<bool> discovering_;
-    std::thread receiver_thread_;
-    std::thread announcer_thread_;
-    std::thread querier_thread_;
+    using Clock = std::chrono::steady_clock;
 
-    /// Lets stop() interrupt the receiver's blocking wait. Without it the loop
-    /// would have to poll the multicast socket on a timeout just to notice that
-    /// running_ went false, which costs a wakeup per interval forever — on a
-    /// client that is otherwise completely idle, that is the only work it does.
-    WakeupPipe receiver_wakeup_;
-
-    // Conditional variables for immediate shutdown
-    std::condition_variable shutdown_cv_;
-    std::mutex shutdown_mutex_;
-    
-    // Discovery state
-    mutable std::mutex services_mutex_;
-    std::map<std::string, MdnsService> discovered_services_;
-    MdnsServiceCallback service_callback_;
-    
-    // Timing configuration
-    std::chrono::seconds announcement_interval_;
-    std::chrono::seconds query_interval_;
-    
-    // Random number generator for response delays
-    mutable degitx::Xoshiro256PlusPlus rng_;  ///< response jitter
-    
-    // Socket operations
     Status create_multicast_socket();
     Status join_multicast_group();
-    bool leave_multicast_group();
     void close_multicast_socket();
-    
-    // Message handling threads
+    Status send_multicast_packet(const Bytes& packet) const;
+
     void receiver_loop();
     void announcer_loop();
     void querier_loop();
-    
-    // Packet processing
-    void handle_received_packet(const std::vector<uint8_t>& packet, const std::string& sender_ip);
-    void process_mdns_message(const DnsMessage& message, const std::string& sender_ip);
-    void process_query(const DnsMessage& query, const std::string& sender_ip);
-    void process_response(const DnsMessage& response, const std::string& sender_ip);
-    
-    // Service processing
-    void extract_service_from_response(const DnsMessage& response, const std::string& sender_ip);
-    static bool same_dns_name(std::string a, std::string b);
-    bool is_librats_service(const std::string& service_name) const;
+
+    // Waits until `when`. false: `active` or the client was stopped meanwhile.
+    bool wait_until(Clock::time_point when, const std::atomic<bool>& active);
+    // Clears `flag` so that no wait_until() on it misses that.
+    void clear(std::atomic<bool>& flag);
+
+    void handle_packet(ByteView packet, const IpAddress& sender);
+    void answer_query(const dns::Message& query);
     void add_or_update_service(const MdnsService& service);
-    
-    // Message creation
-    DnsMessage create_query_message();
-    DnsMessage create_announcement_message();
-    DnsMessage create_response_message(const DnsQuestion& question);
-    
-    // DNS record creation
-    DnsResourceRecord create_ptr_record(const std::string& service_type, const std::string& instance_name, uint32_t ttl = 120);
-    DnsResourceRecord create_srv_record(const std::string& instance_name, const std::string& hostname, uint16_t port, uint32_t ttl = 120);
-    DnsResourceRecord create_txt_record(const std::string& instance_name, const std::map<std::string, std::string>& txt_data, uint32_t ttl = 120);
-    DnsResourceRecord create_a_record(const std::string& hostname, const std::string& ip_address, uint32_t ttl = 120);
-    
-    // DNS serialization/deserialization
-    std::vector<uint8_t> serialize_dns_message(const DnsMessage& message);
-    bool deserialize_dns_message(const std::vector<uint8_t>& data, DnsMessage& message);
-    bool read_resource_records(const std::vector<uint8_t>& data, size_t& offset, 
-                               uint16_t count, std::vector<DnsResourceRecord>& records);
-    
-    // DNS name compression helpers
-    void write_dns_name(std::vector<uint8_t>& buffer, const std::string& name);
-    std::string read_dns_name(const std::vector<uint8_t>& buffer, size_t& offset);
-    void write_uint16(std::vector<uint8_t>& buffer, uint16_t value);
-    void write_uint32(std::vector<uint8_t>& buffer, uint32_t value);
-    uint16_t read_uint16(const std::vector<uint8_t>& buffer, size_t& offset);
-    uint32_t read_uint32(const std::vector<uint8_t>& buffer, size_t& offset);
-    
-    // TXT record helpers
-    std::vector<uint8_t> encode_txt_record(const std::map<std::string, std::string>& txt_data);
-    std::map<std::string, std::string> decode_txt_record(const std::vector<uint8_t>& txt_data);
-    
-    // SRV record helpers
-    std::vector<uint8_t> encode_srv_record(uint16_t priority, uint16_t weight, uint16_t port, const std::string& target);
-    bool decode_srv_record(const std::vector<uint8_t>& full_packet, size_t data_offset,
-                           uint16_t& priority, uint16_t& weight, uint16_t& port, std::string& target);
-    
-    // Utility functions
-    std::string get_local_hostname();
-    std::string get_local_ip_address();
-    std::string create_service_instance_name(const std::string& instance_name);
-    std::string extract_instance_name_from_service(const std::string& service_name);
-    bool send_multicast_packet(const std::vector<uint8_t>& packet);
-    
-    // Name validation
-    bool is_valid_dns_name(const std::string& name) const;
-    std::string normalize_dns_name(const std::string& name) const;
+    void forget_old_services();
+
+    std::string service_type_;
+    MdnsServiceCallback service_callback_;
+    std::chrono::seconds announcement_interval_{60};
+    std::chrono::seconds query_interval_{30};
+
+    std::string host_name_;
+    std::optional<IpAddress> local_ip_; // IPv4, of the interface the group is joined on
+    socket_t multicast_socket_ = RATS_INVALID_SOCKET;
+
+    std::mutex announcement_mutex_;
+    std::string own_name_; // of the announced service; empty before the first announcement
+    Bytes announcement_;
+
+    std::atomic<bool> running_{false};
+    std::atomic<bool> announcing_{false};
+    std::atomic<bool> discovering_{false};
+    std::mutex stop_mutex_;
+    std::condition_variable stop_cv_;
+    WakeupPipe receiver_wakeup_; // ends the receiver's wait, which has no timeout
+    std::thread receiver_thread_;
+    std::thread announcer_thread_;
+    std::thread querier_thread_;
+    degitx::Xoshiro256PlusPlus rng_; // the receiver's: how long to wait before an answer
+
+    mutable std::mutex services_mutex_;
+    std::map<std::string, MdnsService> discovered_services_;
 };
 
-} // namespace librats 
+} // namespace librats

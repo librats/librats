@@ -1,226 +1,222 @@
-#include <gtest/gtest.h>
-#include "test_status.h"
+// MdnsClient on the network: these tests multicast on the local link. What the messages hold is
+// tested without a network in test_dns_message.cpp.
+
+#include "librats/core/network.h"
+#include "librats/core/socket.h"
 #include "librats/mdns/mdns.h"
-#include "librats/core/socket.h"  // Add socket header for init/cleanup functions
+
+#include <gtest/gtest.h>
+
 #include <algorithm>
-#include <iostream>
-#include <thread>
 #include <chrono>
+#include <cstddef>
+#include <cstring>
+#include <map>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
+#include "test_status.h"
+
 using namespace librats;
+using namespace std::chrono_literals;
+
+namespace {
+
+template <class Predicate>
+bool wait_for(Predicate predicate, std::chrono::milliseconds timeout = 5s) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (!predicate()) {
+        if (std::chrono::steady_clock::now() > deadline) {
+            return false;
+        }
+        std::this_thread::sleep_for(5ms);
+    }
+    return true;
+}
+
+// What a client reported. Declared before the client, whose receiver calls into it until it stops.
+class Heard {
+public:
+    void listen_to(MdnsClient& client) {
+        client.set_service_callback([this](const MdnsService& service, bool) {
+            const std::lock_guard lock(mutex_);
+            services_.push_back(service);
+        });
+    }
+
+    std::size_t count(const std::string& name) {
+        const std::lock_guard lock(mutex_);
+        return static_cast<std::size_t>(std::ranges::count_if(
+            services_, [&](const MdnsService& s) { return s.service_name.starts_with(name); }));
+    }
+    MdnsService last(const std::string& name) {
+        const std::lock_guard lock(mutex_);
+        MdnsService found;
+        for (const MdnsService& service : services_) {
+            if (service.service_name.starts_with(name)) {
+                found = service;
+            }
+        }
+        return found;
+    }
+
+private:
+    std::mutex mutex_;
+    std::vector<MdnsService> services_;
+};
 
 class MdnsTest : public ::testing::Test {
 protected:
-    void SetUp() override {
-        // Initialize socket library before any socket operations
-        ASSERT_TRUE(init_socket_library()) << "Failed to initialize socket library";
-    }
-    
-    void TearDown() override {
-        // Cleanup socket library after tests
-        cleanup_socket_library();
-    }
+    // Unique, so that another run on the network cannot stand in for this one.
+    const std::string tag_ =
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count() % 1000000007);
+    const std::string type_ = "_t" + tag_ + "._tcp.local";
 };
 
-TEST_F(MdnsTest, BasicMdnsFunctionality) {
-    std::cout << "=== Testing Basic mDNS Functionality ===" << std::endl;
-    
-    // Create mDNS client
-    MdnsClient mdns("test-node", 8080);
-    
-    // Test starting the client
-    EXPECT_OK(mdns.start()) << "Failed to start mDNS client";
-    EXPECT_TRUE(mdns.is_running()) << "mDNS client should be running after start";
-    
-    std::cout << "✓ mDNS client started successfully" << std::endl;
-    
-    // Test service announcement
-    std::map<std::string, std::string> txt_records;
-    txt_records["version"] = "1.0";
-    txt_records["protocol"] = "test";
-    
-    EXPECT_TRUE(mdns.announce_service("test-node", 8080, txt_records)) 
-        << "Failed to announce service";
-    EXPECT_TRUE(mdns.is_announcing()) << "mDNS client should be announcing after announce_service";
-    
-    std::cout << "✓ Service announcement started" << std::endl;
-    
-    // Test service discovery
-    bool service_discovered = false;
-    mdns.set_service_callback([&service_discovered](const MdnsService& service, bool is_new) {
-        if (is_new) {
-            std::cout << "✓ Discovered service: " << service.service_name 
-                     << " at " << service.ip_address << ":" << service.port << std::endl;
-            service_discovered = true;
-        }
-    });
-    
-    EXPECT_TRUE(mdns.start_discovery()) << "Failed to start service discovery";
-    EXPECT_TRUE(mdns.is_discovering()) << "mDNS client should be discovering after start_discovery";
-    
-    std::cout << "✓ Service discovery started" << std::endl;
-    
-    // Query for services
-    EXPECT_TRUE(mdns.query_services()) << "Failed to send service query";
-    std::cout << "✓ Service query sent" << std::endl;
-    
-    // Wait a bit for network activity
-    std::this_thread::sleep_for(std::chrono::seconds(2));
-    
-    // Check discovered services
-    auto services = mdns.get_discovered_services();
-    std::cout << "✓ Retrieved " << services.size() << " discovered services" << std::endl;
-    
-    // Stop the client
-    mdns.stop();
-    EXPECT_FALSE(mdns.is_running()) << "mDNS client should not be running after stop";
-    
-    std::cout << "✓ mDNS client stopped successfully" << std::endl;
-    std::cout << "=== Basic mDNS Test Completed ===" << std::endl << std::endl;
+} // namespace
+
+TEST_F(MdnsTest, RunsAnnouncesAndStops) {
+    MdnsClient client;
+    EXPECT_EQ(client.announce_service("node", 8080), Errc::invalid_state);
+    EXPECT_EQ(client.start_discovery(), Errc::invalid_state);
+    EXPECT_EQ(client.query_services(), Errc::invalid_state);
+
+    ASSERT_OK(client.start());
+    EXPECT_TRUE(client.is_running());
+    EXPECT_EQ(client.announce_service("node", 0), Errc::invalid_argument);
+    EXPECT_EQ(client.announce_service("node", 8080, {{"k", std::string(300, 'v')}}),
+              Errc::invalid_argument);
+    EXPECT_FALSE(client.is_announcing());
+    ASSERT_OK(client.announce_service("node", 8080));
+    EXPECT_TRUE(client.is_announcing());
+    ASSERT_OK(client.start_discovery());
+    EXPECT_TRUE(client.is_discovering());
+
+    client.stop_announcing();
+    EXPECT_FALSE(client.is_announcing());
+    ASSERT_OK(client.announce_service("node", 8080)); // and again
+    client.stop();
+    EXPECT_FALSE(client.is_running() || client.is_announcing() || client.is_discovering());
+    ASSERT_OK(client.start());
+    client.stop();
 }
 
-TEST_F(MdnsTest, MdnsTxtRecords) {
-    std::cout << "=== Testing mDNS TXT Records ===" << std::endl;
-    
-    MdnsClient mdns("txt-test-node", 8090);
-    
-    // Start mDNS client
-    EXPECT_OK(mdns.start()) << "Failed to start mDNS client for TXT records test";
-    
-    // Create TXT records with various data
-    std::map<std::string, std::string> txt_records;
-    txt_records["version"] = "2.1.0";
-    txt_records["protocol"] = "librats";
-    txt_records["features"] = "encryption,dht,mdns";
-    txt_records["max_peers"] = "10";
-    txt_records["node_id"] = "test-node-12345";
-    
-    // Announce service with TXT records
-    EXPECT_TRUE(mdns.announce_service("txt-test-node", 8090, txt_records)) 
-        << "Failed to announce service with TXT records";
-    
-    std::cout << "✓ Service announced with TXT records" << std::endl;
-    
-    // Set up discovery callback to check TXT records
-    bool txt_records_verified = false;
-    mdns.set_service_callback([&txt_records_verified, &txt_records](const MdnsService& service, bool is_new) {
-        if (is_new && service.service_name.find("txt-test-node") != std::string::npos) {
-            std::cout << "Verifying TXT records for service: " << service.service_name << std::endl;
-            
-            for (const auto& pair : service.txt_records) {
-                std::cout << "  " << pair.first << " = " << pair.second << std::endl;
-                
-                // Verify some key TXT records
-                auto it = txt_records.find(pair.first);
-                if (it != txt_records.end() && it->second == pair.second) {
-                    std::cout << "  ✓ TXT record verified: " << pair.first << std::endl;
-                }
-            }
-            
-            txt_records_verified = true;
-        }
-    });
-    
-    // Start discovery
-    EXPECT_TRUE(mdns.start_discovery()) << "Failed to start discovery for TXT records test";
-    
-    // Wait for self-discovery (may not happen due to loopback filtering)
-    std::this_thread::sleep_for(std::chrono::seconds(3));
-    
-    std::cout << "✓ TXT records test completed" << std::endl;
-    
-    // Stop client
-    mdns.stop();
-    
-    std::cout << "=== mDNS TXT Records Test Completed ===" << std::endl << std::endl;
+// Two nodes on one host meet like any other two: they send from the same address, so nothing may
+// be filtered by it, and multicast has to loop back. Each one also hears its own announcement
+// and must not report it.
+TEST_F(MdnsTest, TwoClientsOnOneHostFindEachOther) {
+    // One name begins with the other: that does not make them one node.
+    const std::string name_a = "same-host-" + tag_;
+    const std::string name_b = name_a + "-b";
+    Heard by_a;
+    Heard by_b;
+    MdnsClient a;
+    MdnsClient b;
+    by_a.listen_to(a);
+    by_b.listen_to(b);
+    for (MdnsClient* client : {&a, &b}) {
+        client->set_service_type(type_);
+        ASSERT_OK(client->start());
+        ASSERT_OK(client->start_discovery());
+    }
+    ASSERT_OK(a.announce_service(name_a, 8201, {{"version", "2.1"}, {"flag", ""}}));
+    ASSERT_OK(b.announce_service(name_b, 8202));
+
+    EXPECT_TRUE(wait_for([&] { return by_a.count(name_b) > 0; })) << "a never saw b";
+    EXPECT_TRUE(wait_for([&] { return by_b.count(name_a + ".") > 0; })) << "b never saw a";
+    EXPECT_EQ(by_a.count(name_a + "."), 0U) << "a reported its own announcement";
+    EXPECT_EQ(by_b.count(name_b + "."), 0U) << "b reported its own announcement";
+
+    const MdnsService found = by_b.last(name_a + ".");
+    EXPECT_EQ(found.address.port, 8201);
+    EXPECT_FALSE(found.address.ip.is_unspecified());
+    EXPECT_EQ(found.txt_records,
+              (std::map<std::string, std::string>{{"version", "2.1"}, {"flag", ""}}));
+    EXPECT_EQ(b.get_discovered_services().size(), 1U);
 }
 
-// The receiver waits on the multicast socket with no timeout, so the only thing that
-// can end that wait is stop() signalling the wakeup pipe. This pins that: if the pipe
-// ever stops being wired up, the loop falls back to waiting out a poll interval and
-// stop() starts costing up to that interval instead of the round trip through a
-// loopback datagram.
-//
-// It is a latency assertion rather than a CPU one because the cost being avoided —
-// one wakeup per interval on an idle process — is too small to measure reliably in a
-// unit test, while the shutdown latency it also causes is not: with a 100 ms poll the
-// wait ends at a uniformly random point inside the interval, so ten stops landing
-// under 50 ms each has a ~1-in-1000 chance. Measured here, it is about 1 ms.
+// A name is cut to what DNS can carry, for the packet and for recognizing it alike.
+TEST_F(MdnsTest, KnowsItselfByALongName) {
+    const std::string name = std::string(80, 'x') + tag_;
+    Heard by_self;
+    Heard by_other;
+    MdnsClient self;
+    MdnsClient other;
+    by_self.listen_to(self);
+    by_other.listen_to(other);
+    for (MdnsClient* client : {&self, &other}) {
+        client->set_service_type(type_);
+        ASSERT_OK(client->start());
+    }
+    ASSERT_OK(self.announce_service(name, 8203));
+    EXPECT_TRUE(wait_for([&] { return by_other.count(std::string(63, 'x') + ".") > 0; }));
+    self.stop(); // after it has read what the other one heard
+    EXPECT_EQ(by_self.count("x"), 0U);
+}
+
+// A query gets one answer however many questions it has. There used to be one for each, sent
+// from the receiver's thread with a pause in front: a packet of 600 questions made a node
+// multicast for most of a minute, deaf to everything else.
+TEST_F(MdnsTest, AnswersAQueryOnce) {
+    const std::string name = "answers-" + tag_;
+    Heard heard;
+    MdnsClient node;
+    MdnsClient listener;
+    heard.listen_to(listener);
+    for (MdnsClient* client : {&node, &listener}) {
+        client->set_service_type(type_);
+        ASSERT_OK(client->start());
+    }
+    ASSERT_OK(node.announce_service(name, 8204));
+    ASSERT_TRUE(wait_for([&] { return heard.count(name) == 1; })) << "never announced";
+
+    dns::Message query;
+    query.questions.assign(100, {.name = type_, .type = dns::RecordType::Ptr});
+    const Bytes packet = dns::encode(query).value();
+    const socket_t sender = create_udp_socket(0, "", AddressFamily::IPv4);
+    ASSERT_TRUE(is_valid_socket(sender));
+    for (const IpAddress& ip : local_addresses()) { // out of the interface the clients are on
+        if (ip.is_v4() && !ip.is_loopback() && !ip.is_link_local()) {
+            in_addr out{};
+            std::memcpy(&out, ip.bytes().data(), sizeof(out));
+            setsockopt(sender, IPPROTO_IP, IP_MULTICAST_IF, reinterpret_cast<const char*>(&out),
+                       sizeof(out));
+            break;
+        }
+    }
+    const int ttl = 0; // this host only
+    setsockopt(sender, IPPROTO_IP, IP_MULTICAST_TTL, reinterpret_cast<const char*>(&ttl),
+               sizeof(ttl));
+    send_udp_data(sender, packet, Address{IpAddress::v4(224, 0, 0, 251), 5353},
+                  AddressFamily::IPv4);
+    close_socket(sender);
+
+    EXPECT_TRUE(wait_for([&] { return heard.count(name) == 2; })) << "no answer";
+    std::this_thread::sleep_for(500ms); // several pauses long
+    EXPECT_EQ(heard.count(name), 2U);
+}
+
+// Nothing in a client polls, so stop() is as quick as waking its threads. With the waits of 100
+// ms to 1 s there used to be, ten stops under 50 ms each would be next to impossible. Measured
+// here, it is about 1 ms.
 TEST_F(MdnsTest, StopDoesNotWaitOutAPollInterval) {
-    constexpr int    kCycles       = 10;
-    constexpr double kMaxStopMs    = 50.0;
-
     double worst_ms = 0.0;
-    for (int i = 0; i < kCycles; ++i) {
-        MdnsClient mdns("stop-latency-test", 8100);
-        ASSERT_OK(mdns.start()) << "cycle " << i;
-
-        // Give the receiver time to reach its wait; stopping before it parks would
-        // measure nothing.
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    for (int i = 0; i < 10; ++i) {
+        MdnsClient client;
+        client.set_service_type(type_);
+        ASSERT_OK(client.start()) << "cycle " << i;
+        ASSERT_OK(client.announce_service("stop-" + tag_, 8205));
+        ASSERT_OK(client.start_discovery());
+        std::this_thread::sleep_for(20ms); // until the threads wait; before that it proves nothing
 
         const auto before = std::chrono::steady_clock::now();
-        mdns.stop();
-        const double ms =
-            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - before).count();
-
-        EXPECT_FALSE(mdns.is_running()) << "cycle " << i;
-        worst_ms = (std::max)(worst_ms, ms);
+        client.stop();
+        const std::chrono::duration<double, std::milli> took =
+            std::chrono::steady_clock::now() - before;
+        worst_ms = (std::max)(worst_ms, took.count());
     }
-
-    EXPECT_LT(worst_ms, kMaxStopMs)
-        << "slowest stop() took " << worst_ms << " ms over " << kCycles
-        << " cycles — the receiver is waiting out a timeout instead of being woken";
-}
-
-// Two nodes on one host meet over mDNS like any other two: they send from the same
-// address, so nothing may be filtered by it, and multicast has to loop back. Each
-// one also hears its own announcement and must not report it.
-TEST_F(MdnsTest, TwoClientsOnOneHostFindEachOther) {
-    // Unique names, so another run on the network cannot stand in for the peer.
-    const std::string tag = std::to_string(
-        std::chrono::steady_clock::now().time_since_epoch().count() % 1000000007);
-    const std::string name_a = "same-host-a-" + tag;
-    const std::string name_b = "same-host-b-" + tag;
-
-    struct Seen {
-        std::mutex mutex;
-        std::vector<std::string> names;
-        bool has(const std::string& part) {
-            std::lock_guard<std::mutex> lock(mutex);
-            return std::any_of(names.begin(), names.end(),
-                               [&](const std::string& n) { return n.find(part) != std::string::npos; });
-        }
-    } seen_by_a, seen_by_b;
-
-    MdnsClient a(name_a, 8201);
-    MdnsClient b(name_b, 8202);
-    for (auto [client, seen] : {std::pair{&a, &seen_by_a}, std::pair{&b, &seen_by_b}}) {
-        client->set_service_callback([sink = seen](const MdnsService& service, bool) {
-            std::lock_guard<std::mutex> lock(sink->mutex);
-            sink->names.push_back(service.service_name);
-        });
-        ASSERT_OK(client->start());
-        ASSERT_TRUE(client->start_discovery());
-    }
-    ASSERT_TRUE(a.announce_service(name_a, 8201));
-    ASSERT_TRUE(b.announce_service(name_b, 8202));
-
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (std::chrono::steady_clock::now() < deadline &&
-           !(seen_by_a.has(name_b) && seen_by_b.has(name_a))) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
-
-    EXPECT_TRUE(seen_by_a.has(name_b)) << "a never saw b";
-    EXPECT_TRUE(seen_by_b.has(name_a)) << "b never saw a";
-    EXPECT_FALSE(seen_by_a.has(name_a)) << "a reported its own announcement";
-    EXPECT_FALSE(seen_by_b.has(name_b)) << "b reported its own announcement";
-
-    a.stop();
-    b.stop();
+    EXPECT_LT(worst_ms, 50.0);
 }

@@ -437,6 +437,8 @@ set(LIBRARY_SOURCES
     src/librats/dht/persistence.cpp
 
 # mdns/ — local-network service discovery
+    src/librats/mdns/dns_message.h
+    src/librats/mdns/dns_message.cpp
     src/librats/mdns/mdns.h
     src/librats/mdns/mdns.cpp
 
@@ -771,6 +773,7 @@ if(RATS_BUILD_TESTS)
         tests/test_socket.cpp
         tests/test_address.cpp
         tests/test_address_codec.cpp
+        tests/test_dns_message.cpp
         tests/test_network.cpp
         tests/test_http.cpp
         tests/test_dht.cpp
@@ -892,7 +895,8 @@ if(RATS_BUILD_TESTS)
         )
     endif()
     
-    # Add mDNS tests only on non-macOS platforms
+    # These use the network's multicast: not on macOS. tests/test_dns_message.cpp, which needs
+    # no network, runs everywhere.
     if(NOT APPLE)
         list(APPEND TEST_SOURCES tests/test_mdns.cpp)
         list(APPEND TEST_SOURCES tests/test_mdns_discovery.cpp)
