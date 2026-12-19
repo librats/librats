@@ -157,7 +157,7 @@ The event loop, its timers and the sockets of the transport are libdegitx's
 | Piece | Role |
 |-------|------|
 | `io_events.h` | What a connection is told about its path: readable, writable, broken. A socket says it through the event loop; a relayed circuit says the same without one. |
-| `socket.h`, `wakeup_pipe.h` | Socket wrappers for the modules that still run a blocking thread (DHT, mDNS, BitTorrent and its HTTP). |
+| `socket.h`, `wakeup_pipe.h` | Socket wrappers for the modules that still run a blocking thread (DHT, BitTorrent and its HTTP). |
 | `bytes.h` | `Bytes` (owning buffer) and `ByteView` (non-owning span). `ByteView` is how librats passes payloads around **without copying**. |
 | `event_bus.h` / `service_registry.h` | The two node-wide coordination buses (see [§5](#5-the-subsystem-contract)). |
 
@@ -559,7 +559,7 @@ Everything below is opt-in. Attach only what you need.
 | Subsystem | What it does | Talks via |
 |-----------|--------------|-----------|
 | **`DhtDiscovery`** (`subsystems/dht_discovery.h`) | Peer discovery over a Kademlia DHT — announces the port peers are to dial under a discovery hash (or several: `Config::keys`, changed as it runs by `set_keys()`, each announced, searched or both, a key new at once; nothing asked of a DHT that knows no node yet, so no announce is lost to the bootstrap; its own addresses, as a key it announces and searches hands them back, never dialed: `is_own()`) — over IPv4 the one the router forwards (`PortMapped`), else the one STUN sees the shared datagram socket at (asked from that socket, `ReflexiveAddressService`), else the listen port — and searches for peers, then dials them; one found and not connected is punched (`DialProfile::punch()`) every 5 s for two minutes after it was first found (or last found connected: a link that went is dialed for anew), found again or not, and after that once a round for as long as the DHT hands it out (`Redials`), so two nodes behind NATs that keep a port to every peer alike get through as their dials cross — one that comes online later at an address found before as well. Dual-stack IPv4/IPv6 (BEP 32). Compatible with the BitTorrent Mainline DHT. | own UDP/KRPC network; `network.connect()`; uses `DialService` + `ReflexiveAddressService`; publishes `DhtService` |
-| **`MdnsDiscovery`** (`subsystems/mdns_discovery.h`) | Local-network discovery via multicast DNS. Advertises the node as an mDNS service (named from its `PeerId`) and browses for the same service type, dialing what it finds. | multicast DNS; `network.connect()` |
+| **`MdnsDiscovery`** (`subsystems/mdns_discovery.h`) | Local-network discovery via multicast DNS. Advertises the node as an mDNS service (named from its `PeerId`) and browses for the same service type, on every network of the host, over IPv4 and IPv6, and anew when the networks change. Dials the nodes it hears of that are not connected: at once, also when one left and is heard again, and one that cannot be reached less and less often. No threads. | multicast DNS on UDP 5353; `network.connect()` |
 | **`PubSub`** (`subsystems/pubsub.h`) | A full **GossipSub** implementation: topic-based publish/subscribe with a per-topic mesh, eager forwarding, and lazy-pull recovery (IHAVE/IWANT). Runs its own heartbeat thread. | owns `MessageType::Gossip` |
 | **`FileTransfer`** (`subsystems/file_transfer.h`) | Files and directories streamed to a peer: offer/accept, whole-file SHA-256, pause/resume/cancel, continuing an interrupted file, atomic finalize (temp file → rename). A transfer has no thread: its work is done in short steps on the node's pool, and one that waits (for its window, or for room on the link) holds up no other. | owns `MessageType::FileChunk` |
 | **`PingService`** (`subsystems/ping_service.h`) | Liveness + RTT: periodically pings peers, who echo back, measuring round-trip time. | owns `MessageType::Ping` |
@@ -614,7 +614,7 @@ crashes under load. The rules:
 5. **A subsystem's periodic work goes on the node's control loop, its blocking work
    on the pool** (`ctx.runtime`; `PingService` is the example to copy). Several
    older ones still run a thread of their own (PubSub's heartbeat,
-   ReconnectionService's redial loop, mDNS) and reach the network
+   ReconnectionService's redial loop) and reach the network
    through the thread-safe `PeerNetwork` methods.
 
 Where synchronization *does* exist, it's deliberate and narrow: the task

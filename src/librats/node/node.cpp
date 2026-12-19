@@ -1470,7 +1470,8 @@ void Node::Impl::rebuild_advertised_addresses(const std::vector<IpAddress>& loca
     if (listen_port_ != 0) {
         for (const IpAddress& ip : local_ips) {
             if (ip.is_unspecified()) continue;
-            fresh.push_back(Address{ip, listen_port_});
+            // As peers read them, and tell us them (is_own_endpoint).
+            fresh.push_back(Address{without_zone(ip), listen_port_});
             if (fresh.size() >= IdentifyMessage::kMaxAddresses) break;
         }
     }

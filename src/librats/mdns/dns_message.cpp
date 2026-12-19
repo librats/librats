@@ -64,9 +64,6 @@ Status append_name(Bytes& out, std::string_view name) {
 }
 
 Status append_data(Bytes& out, const IpAddress& address) {
-    if (!address.is_v4()) {
-        return cannot_encode("an A record holds an IPv4 address");
-    }
     degitx::append_bytes(out, address.bytes());
     return {};
 }
@@ -101,8 +98,8 @@ Status append_data(Bytes& out, const Txt& txt) {
     return {};
 }
 
-constexpr RecordType type_of(const IpAddress& /*data*/) {
-    return RecordType::A;
+constexpr RecordType type_of(const IpAddress& address) {
+    return address.is_v4() ? RecordType::A : RecordType::Aaaa;
 }
 constexpr RecordType type_of(const Ptr& /*data*/) {
     return RecordType::Ptr;
@@ -221,9 +218,10 @@ bool read_record(ByteReader& in, ByteView packet, std::vector<Record>& out) {
     Record record{.name = std::move(*name), .data = {}, .ttl = *ttl};
     ByteReader data(*bytes);
     switch (static_cast<RecordType>(*type)) {
-    case RecordType::A: {
+    case RecordType::A:
+    case RecordType::Aaaa: {
         const auto address = IpAddress::from_bytes(*bytes);
-        if (!address || !address->is_v4()) {
+        if (!address || type_of(*address) != static_cast<RecordType>(*type)) {
             return false;
         }
         record.data = *address;

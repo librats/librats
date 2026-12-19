@@ -2,6 +2,7 @@
 #include "test_status.h"
 #include "test_paths.h"
 
+#include "librats/core/network.h"
 #include "librats/node/node.h"
 #include "librats/node/node_context.h"
 #include "librats/subsystems/hole_punch_service.h"
@@ -11,6 +12,7 @@
 #include <chrono>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -98,6 +100,38 @@ TEST(PexE2E, DiscoversPeerThroughCommonNode) {
 
     // The discovery is symmetric at the transport level: B now also sees A.
     EXPECT_TRUE(wait_for([&] { return b.peer(a.local_id()).has_value(); }));
+
+    a.stop();
+    b.stop();
+    hub.stop();
+}
+
+// A link-local address leads nowhere on another host, or without the zone that stays
+// behind on this one. What the hub passes on of a peer it has over one is another address.
+TEST(PexE2E, PassesOnNoLinkLocalAddress) {
+    std::optional<IpAddress> own;
+    for (const IpAddress& ip : local_addresses())
+        if (!own && ip.is_v6() && ip.is_link_local()) own = ip;
+    if (!own) GTEST_SKIP() << "no link-local IPv6 address here";
+
+    NodeConfig config = listening_config();
+    config.bind_address = "";
+    Node hub(config);
+    Node a(config);
+    Node b(config);
+    hub.add_subsystem(std::make_unique<PeerExchange>());
+    a.add_subsystem(std::make_unique<PeerExchange>());
+    ASSERT_OK(hub.start());
+    ASSERT_OK(a.start());
+    ASSERT_OK(b.start());
+
+    b.connect(Address{*own, hub.listen_port()});
+    ASSERT_TRUE(wait_for([&] {
+        const auto peer = hub.peer(b.local_id());
+        return peer && peer->info() && peer->info()->addresses.size() > 1;
+    }));
+    a.connect("127.0.0.1", hub.listen_port());
+    EXPECT_TRUE(wait_for([&] { return a.peer(b.local_id()).has_value(); }));
 
     a.stop();
     b.stop();

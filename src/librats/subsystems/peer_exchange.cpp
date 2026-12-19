@@ -230,6 +230,7 @@ void PeerExchange::remember_dial(const Address& addr, const PeerId& id) {
 const Address* PeerExchange::pick_shareable(const std::vector<Address>& addrs) const {
     for (const Address& a : addrs) {
         if (!is_dialable(a)) continue;
+        if (a.ip.is_v6() && a.ip.is_link_local()) continue;  // leads nowhere without our zone
         if (config_.public_only && !a.ip.is_public()) continue;
         return &a;
     }

@@ -45,7 +45,7 @@ Projects and companies building on librats:
 
 ### **Discovery & Networking**
 - **DHT Discovery**: peer discovery over a Kademlia DHT, fully compatible with the **BitTorrent Mainline DHT** — the largest distributed hash table in the world, with **millions of active nodes** (IPv4 + IPv6 / BEP 32)
-- **mDNS Discovery**: automatic local-network peer discovery with service advertisement
+- **mDNS Discovery**: nodes on the same local network find each other, over IPv4 and IPv6 and on every network the host is on
 - **IPv4/IPv6 Dual Stack**: binds dual-stack by default, so a single node accepts both IPv4 and IPv6 peers
 - **Peer Exchange (PEX)**: peers gossip known addresses to grow the mesh
 - **Automatic Reconnection**: re-dials dropped peers with exponential backoff; targets persist to disk when a `data_dir` is set; a peer whose link was lost (not closed) is dialed again where it was last known, for as long as asked

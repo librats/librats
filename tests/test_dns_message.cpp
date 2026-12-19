@@ -97,6 +97,23 @@ TEST(DnsMessageTest, EmptyTxtIsOneEmptyString) {
               response(1, hex("01 61 00 0010 8001 00000078 0001 00")));
 }
 
+TEST(DnsMessageTest, AddressesOfBothFamilies) {
+    const IpAddress v6 = IpAddress::parse("fe80::102").value();
+    dns::Message message;
+    message.response = true;
+    message.answers = {{.name = "a", .data = v6}};
+    const Bytes bytes = response(
+        1, hex("01 61 00 001c 8001 00000078 0010 fe80 0000 0000 0000 0000 0000 0000 0102"));
+    EXPECT_EQ(dns::encode(message).value(), bytes);
+    EXPECT_EQ(dns::decode(bytes).value(), message);
+    // An IPv4 address in a record for IPv6, and the other way round.
+    EXPECT_EQ(dns::decode(response(1, hex("01 61 00 001c 0001 00000078 0004 01020304"))),
+              Errc::parse_error);
+    EXPECT_EQ(dns::decode(response(1, hex("01 61 00 0001 0001 00000078 0010 fe80 0000 0000 0000") +
+                                          hex("0000 0000 0000 0102"))),
+              Errc::parse_error);
+}
+
 TEST(DnsMessageTest, TheRootsDotIsOptional) {
     dns::Message with;
     with.questions = {{.name = kType + "."}};
@@ -125,8 +142,6 @@ TEST(DnsMessageTest, RefusesWhatDnsCannotCarry) {
               Errc::invalid_argument);
     EXPECT_EQ(encoded({.name = "a", .data = dns::Txt{{"", "v"}}}), Errc::invalid_argument);
     EXPECT_EQ(encoded({.name = "a", .data = dns::Txt{{"k=", "v"}}}), Errc::invalid_argument);
-    EXPECT_EQ(encoded({.name = "a", .data = IpAddress::loopback(IpFamily::v6)}),
-              Errc::invalid_argument);
 
     dns::Txt large;
     for (int i = 0; i < 300; ++i) { // over 65535 bytes, which the record's length cannot say
@@ -289,6 +304,30 @@ TEST(MdnsServicesTest, TakesTheSendersAddressUnlessTheRecordsKnowBetter) {
     EXPECT_EQ(address_with({IpAddress::any(IpFamily::v4)}), kSender);
     EXPECT_EQ(address_with({IpAddress::loopback(IpFamily::v4)}), kSender);
     EXPECT_EQ(address_with({IpAddress::v4(224, 0, 0, 251)}), kSender);
+}
+
+// A link-local address is of use only with the interface it is on, which the records cannot say.
+TEST(MdnsServicesTest, KnowsALinkLocalSenderByTheAddressItLists) {
+    const IpAddress listed = IpAddress::parse("fe80::5").value();
+    const IpAddress sender = IpAddress::parse("fe80::5%3").value();
+    const IpAddress other = IpAddress::parse("fd00::5").value();
+    dns::Message message = announcement();
+    message.additionals = {{.name = "host.local", .data = kSender},
+                           {.name = "host.local", .data = listed}};
+    EXPECT_EQ(find_services(message, kType, sender).at(0).address, (Address{sender, 8080}));
+    EXPECT_EQ(find_services(message, kType, other).at(0).address, (Address{kSender, 8080}));
+    message.additionals = {{.name = "host.local", .data = listed}};
+    EXPECT_EQ(find_services(message, kType, other).at(0).address, (Address{other, 8080}));
+}
+
+// Two nodes on a Linux host without a network: the sender's address is none at all.
+TEST(MdnsServicesTest, FindsANodeOnThisHostOffline) {
+    dns::Message message = announcement();
+    message.additionals = {{.name = "host.local", .data = IpAddress::loopback(IpFamily::v4)}};
+    EXPECT_EQ(find_services(message, kType, IpAddress{}).at(0).address.ip,
+              IpAddress::loopback(IpFamily::v4));
+    message.additionals.clear();
+    EXPECT_TRUE(find_services(message, kType, IpAddress{}).empty());
 }
 
 TEST(MdnsServicesTest, IgnoresWhatCannotBeReachedOrIsNotOurs) {

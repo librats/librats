@@ -1,6 +1,6 @@
 #pragma once
 
-// DNS messages (RFC 1035) as mDNS service discovery uses them: questions, and the four record
+// DNS messages (RFC 1035) as mDNS service discovery uses them: questions, and the five record
 // types that describe a service. Records of any other type are skipped when reading.
 //
 // Names are text, labels joined by '.', without the dot of the root. DNS compares them without
@@ -29,6 +29,7 @@ enum class RecordType : std::uint16_t {
     A = 1,
     Ptr = 12,
     Txt = 16,
+    Aaaa = 28,
     Srv = 33,
     Any = 255, // in a question only
 };
@@ -40,7 +41,8 @@ struct Question {
     friend bool operator==(const Question&, const Question&) = default;
 };
 
-// A: an IPv4 address. PTR: the name of one instance of a service. SRV: where that instance
+// A and AAAA: an IPv4 and an IPv6 address, without the zone a link-local one needs: that is the
+// reader's to know. PTR: the name of one instance of a service. SRV: where that instance
 // runs. TXT: what it says about itself, key to value.
 struct Ptr {
     std::string instance;
@@ -73,8 +75,7 @@ struct Message {
 };
 
 // Errc::invalid_argument for what DNS cannot carry: a label over 63 bytes or an empty one, a name
-// over 255, a TXT entry over 255 or without a key, an IPv6 address, a message over
-// kMaxMessageSize.
+// over 255, a TXT entry over 255 or without a key, a message over kMaxMessageSize.
 [[nodiscard]] Result<Bytes> encode(const Message& message);
 
 // Reads a message anybody may have sent. Errc::parse_error unless all of it can be read.

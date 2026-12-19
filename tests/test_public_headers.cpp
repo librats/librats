@@ -5,6 +5,7 @@
 #include "librats/node/node.h"
 #include "librats/subsystems/file_transfer.h"
 #include "librats/subsystems/hole_punch.h"
+#include "librats/subsystems/mdns_discovery.h"
 #include "librats/subsystems/message_json.h"
 #include "librats/subsystems/peer_exchange.h"
 #include "librats/subsystems/ping_service.h"

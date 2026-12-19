@@ -15,6 +15,9 @@
 #include <degitx/net/address.hpp>
 #include <degitx/net/ip_address.hpp>
 
+#include <algorithm>
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <format>
 #include <optional>
@@ -30,6 +33,18 @@ using degitx::net::IpFamily;
 // Whether `address` can be dialed at all: an IP other than the wildcard, and a port.
 [[nodiscard]] constexpr bool is_dialable(const Address& address) noexcept {
     return address.port != 0 && !address.ip.is_unspecified();
+}
+
+// `ip` as another host knows it: the zone of a link-local address is this host's own number for
+// one of its interfaces, so it is in no message, and an address out of one is compared without it.
+[[nodiscard]] inline IpAddress without_zone(const IpAddress& ip) noexcept {
+    if (ip.scope_id() == 0) {
+        return ip;
+    }
+    std::array<std::uint8_t, 16> bytes{};
+    std::ranges::transform(ip.bytes(), bytes.begin(),
+                           [](std::byte b) { return std::to_integer<std::uint8_t>(b); });
+    return IpAddress::v6(bytes);
 }
 
 // What a socket is bound for.

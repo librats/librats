@@ -39,6 +39,8 @@ src/librats/peer
 src/librats/security
 src/librats/subsystems/file_transfer.cpp
 src/librats/subsystems/file_transfer.h
+src/librats/subsystems/mdns_discovery.cpp
+src/librats/subsystems/mdns_discovery.h
 src/librats/subsystems/message_json.cpp
 src/librats/subsystems/message_json.h
 src/librats/subsystems/ping_service.cpp
@@ -69,6 +71,8 @@ tests/test_logging.cpp
 tests/test_handlers.cpp
 tests/test_loopback.h
 tests/test_mdns.cpp
+tests/test_mdns_discovery.cpp
+tests/test_multicast.h
 tests/test_network.cpp
 tests/test_peer_table.cpp
 tests/test_port_mapping_service.cpp

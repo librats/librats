@@ -5,11 +5,13 @@
 #include "librats/node/identify.h"
 #include "librats/node/node.h"
 #include "librats/core/address.h"
+#include "librats/core/network.h"
 #include "librats/peer/peer.h"
 #include "test_address.h"
 
 #include <algorithm>
 #include <chrono>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -240,6 +242,30 @@ TEST(IdentifyE2E, DatagramPeersReportTheObservedPortToo) {
         const auto endpoints = client.nat_status().external_udp_endpoints();
         return std::find(endpoints.begin(), endpoints.end(), client_endpoint) != endpoints.end();
     })) << "the client never learned the endpoint its datagram socket is seen at";
+    EXPECT_EQ(client.nat_status().udp_mapping(), NatMapping::Open);
+
+    server.stop();
+    client.stop();
+}
+
+// A link-local address reaches the wire without its zone, which is this host's own
+// number for an interface. Compared with the zone on, a peer met over one (mDNS finds
+// them) looked like a peer behind a NAT, and two of them like a NAT not to be punched.
+TEST(IdentifyE2E, ALinkLocalPeerIsNotBehindANat) {
+    std::optional<IpAddress> own;
+    for (const IpAddress& ip : local_addresses())
+        if (!own && ip.is_v6() && ip.is_link_local()) own = ip;
+    if (!own) GTEST_SKIP() << "no link-local IPv6 address here";
+
+    NodeConfig cfg = listening_config();
+    cfg.bind_address = "";
+    Node server(cfg);
+    Node client(cfg);
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
+
+    client.connect(Address{*own, server.listen_port()});
+    ASSERT_TRUE(wait_for([&] { return client.nat_status().observation_count() == 1; }));
     EXPECT_EQ(client.nat_status().udp_mapping(), NatMapping::Open);
 
     server.stop();
