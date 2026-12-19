@@ -18,6 +18,7 @@
 #include "test_address.h"
 #include "test_loopback.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstring>

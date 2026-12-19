@@ -149,3 +149,46 @@ TEST(SubsystemTest, PortMappingDisabledIsNoOp) {
     node.stop();
     SUCCEED();
 }
+
+namespace {
+
+// Uses the node at every point of its life it can, its own destruction included.
+class LastWord final : public Subsystem {
+public:
+    LastWord(size_t& said, PeerId& id) : said_(&said), id_(&id) {}
+    ~LastWord() override { speak(); }
+
+    void attach(NodeContext& ctx) override { network_ = &ctx.network; }
+    Status start() override { return {}; }
+    void stop() override { speak(); }
+
+private:
+    void speak() {
+        if (network_ == nullptr) return;
+        static_cast<void>(network_->broadcast(MessageType::App, {}));  // nobody is there to hear
+        *id_ = network_->local_id();
+        ++*said_;
+    }
+
+    PeerNetwork* network_ = nullptr;
+    size_t*      said_;
+    PeerId*      id_;
+};
+
+} // namespace
+
+// The node a subsystem was given works for as long as the subsystem lives, also while
+// the node itself is being destroyed.
+TEST(SubsystemTest, TheNetworkOutlivesTheSubsystem) {
+    size_t said = 0;
+    PeerId spoke_as;
+    PeerId id;
+    {
+        Node node(listening_config());
+        id = node.local_id();
+        node.add_subsystem(std::make_unique<LastWord>(said, spoke_as));
+        ASSERT_OK(node.start());
+    }  // not stopped first: the destructor does it
+    EXPECT_EQ(said, 2u);
+    EXPECT_EQ(spoke_as, id);
+}

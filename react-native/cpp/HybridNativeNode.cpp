@@ -26,6 +26,7 @@
 #include <degitx/json/parse.hpp>
 #include <degitx/json/writer.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <limits>
 #include <stdexcept>

@@ -191,7 +191,7 @@ on a lock.
 
 The connection owns the lifecycle and the backpressure policy; its **transport**
 does the work and reports back through `TransportSink`. It reports everything to
-a `ConnectionDelegate` (which `Node` implements) and never touches the
+a `ConnectionDelegate` (which the node implements) and never touches the
 event loop.
 
 ### Two transports behind one interface
@@ -438,9 +438,12 @@ logic lives in the layers, not here. Concretely, `Node`:
 
 - owns the `ReactorPool`, the `SecurityProvider`, the `PeerTable`, the
   `MessageRouter`, the `EventBus` and the `ServiceRegistry`;
-- **is** the `ConnectionDelegate` the reactors report to (`on_established`,
-  `on_frame`, `on_closed`, `admit_inbound`);
 - **is** the `PeerNetwork` that subsystems are handed (see below);
+- keeps what it is made of to itself. `Node::Impl` (in `node.cpp`) holds all of the
+  above, is the `ConnectionDelegate` the reactors report to (`on_established`,
+  `on_frame`, `on_closed`, `admit_inbound`) and publishes `DialService` and
+  `CircuitService`. A program that includes `node.h` sees no reactor, connection or
+  socket, which `tests/test_public_headers.cpp` checks;
 - exposes the small async API: `connect`, `send`, `broadcast`, `on`,
   `on_peer_connected`, `peers`, `add_subsystem`, `start`, `stop`.
 
@@ -464,7 +467,7 @@ the move fires `on_peer_rerouted`, for whoever said something on connect to say 
 again (identify is sent again on the survivor by the node itself).
 
 A link the rule turns down is not closed at once but held a while (5 s) as the
-peer's **standby** (`Node::hold_standby`): the link kept may be one gone dead — the
+peer's **standby** (`Node::Impl::hold_standby`): the link kept may be one gone dead — the
 peer moved (another network, a VPN switched on) and neither end hears the other on
 it, while a link dialed to where it is now comes up beside it. The kept link going
 unanswered for a second, or four round trips on a longer path (`PathStats::answers`), or closing as links that die do

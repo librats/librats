@@ -56,6 +56,7 @@
 #include <degitx/log/logger.hpp>
 #include <degitx/log/sinks.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>

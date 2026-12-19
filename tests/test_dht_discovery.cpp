@@ -11,6 +11,7 @@
 #include "test_files.h"
 #include "test_address.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <memory>

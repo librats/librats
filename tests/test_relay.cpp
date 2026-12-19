@@ -9,6 +9,7 @@
 #include "librats/subsystems/relay.h"
 #include "librats/wire/frame.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>

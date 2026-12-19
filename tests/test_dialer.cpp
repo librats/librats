@@ -65,7 +65,7 @@ public:
 
     void dial(const std::string& host, uint16_t port) { dialer_->dial(host, port); }
 
-    // — ConnectionDelegate: the same forwarding Node::on_established/on_closed do —
+    // — ConnectionDelegate: the same forwarding Node::Impl::on_established/on_closed do —
     void on_established(Connection& conn) override {
         ++established_;
         if (conn.role() == ConnRole::Outbound)

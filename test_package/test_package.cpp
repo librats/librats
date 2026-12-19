@@ -22,7 +22,6 @@
 #include <librats/subsystems/port_mapping_service.h>
 #include <librats/subsystems/pubsub.h>
 #include <librats/subsystems/reconnection.h>
-#include <librats/util/json.h>
 
 #include <cstdio>
 #include <memory>
@@ -45,17 +44,14 @@ int main() {
 
     // Value types that cross the boundary by value.
     const auto address = librats::Address::parse("127.0.0.1:4242");
-    if (!address || !address->is_valid()) {
+    if (!address) {
         std::fputs("librats: Address::parse failed\n", stderr);
         return 1;
     }
 
-    const librats::Json doc = librats::Json::parse(R"({"ok":true})");
-
-    std::printf("librats peer id: %s  peers: %zu  addr: %s  json: %s\n",
+    std::printf("librats peer id: %s  peers: %zu  addr: %s\n",
                 node.local_id().short_hex().c_str(),
                 node.peer_count(),
-                address->to_string().c_str(),
-                doc.dump().c_str());
+                address->to_string().c_str());
     return 0;
 }

@@ -13,6 +13,7 @@
 #include "test_address.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <functional>

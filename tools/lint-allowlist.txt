@@ -22,6 +22,7 @@ src/librats/dht/krpc.h
 src/librats/dht/persistence.cpp
 src/librats/dht/persistence.h
 src/librats/mdns
+src/librats/node/node.h
 src/librats/node/runtime.cpp
 src/librats/node/runtime.h
 src/librats/node/tasks.cpp
@@ -57,6 +58,7 @@ tests/test_loopback.h
 tests/test_mdns.cpp
 tests/test_network.cpp
 tests/test_peer_table.cpp
+tests/test_public_headers.cpp
 tests/test_raw_peer.h
 tests/test_runtime.cpp
 tests/test_status.h

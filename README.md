@@ -541,7 +541,7 @@ void on_peer_rerouted(PeerEventHandler cb);      // (const Peer&) — moved to a
 void on_peer_path(PeerPathHandler cb);           // (const Peer&, const PathStats&) — see Path statistics
 void on_live_outcome(MessageType type, LiveOutcomeHandler cb);  // (const Peer&, tag, delivered) — see Live messages
 void on_dial_failed(DialFailedHandler cb);       // (const Address&) — a connect() that never came up
-void on(std::string_view channel, MessageRouter::Handler cb);  // (const Peer&, ByteView)
+void on(std::string_view channel, MessageHandler cb);  // (const Peer&, ByteView)
 
 // Node-scoped coordination shared with subsystems
 EventBus&        events();      // fire-and-forget, one→many (e.g. NetworkChanged)

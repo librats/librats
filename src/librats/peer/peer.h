@@ -16,7 +16,7 @@
 #include "librats/core/types.h" // SendOptions
 #include "librats/peer/peer_id.h"
 #include "librats/peer/peer_info.h"
-#include "librats/peer/peer_table.h" // PeerRoute
+#include "librats/peer/peer_route.h"
 #include "librats/util/rats_export.h"
 
 #include <optional>

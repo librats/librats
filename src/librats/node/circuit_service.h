@@ -50,7 +50,7 @@
 #include "librats/core/result.h"
 #include "librats/core/types.h"
 #include "librats/peer/peer_id.h"
-#include "librats/peer/peer_table.h"   // PeerRoute
+#include "librats/peer/peer_route.h"
 #include "librats/transport/link.h"
 #include "librats/transport/relay_link.h"   // ForwardedCircuit
 

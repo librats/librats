@@ -1,13 +1,24 @@
 #include "librats/node/node.h"
+#include "librats/core/handlers.h"
+#include "librats/core/log.h"
+#include "librats/core/network.h"
+#include "librats/core/socket.h"   // init_socket_library, for the modules still on it
+#include "librats/node/circuit_service.h"
+#include "librats/node/dial_service.h"
+#include "librats/node/dialer.h"
 #include "librats/node/host_events.h"
 #include "librats/node/identify.h"
-#include "librats/subsystems/message_json.h"
+#include "librats/node/reflexive_probe.h"
+#include "librats/peer/peer_table.h"
+#include "librats/security/handshaker.h"
+#include "librats/security/identity.h"
 #include "librats/security/noise_security.h"
 #include "librats/security/plaintext_security.h"
-#include "librats/core/log.h"
-#include "librats/core/socket.h"   // init_socket_library, for the modules still on it
+#include "librats/subsystems/message_json.h"
+#include "librats/transport/connection.h"
+#include "librats/transport/reactor_pool.h"
 #include "librats/util/network_monitor.h"
-#include "librats/core/network.h"
+#include "librats/wire/message_router.h"
 
 #include <degitx/async/event_loop.hpp>
 #include <degitx/core/assert.hpp>
@@ -17,13 +28,216 @@
 #include <degitx/sys/paths.hpp>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <format>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <span>
+#include <string>
+#include <thread>
+#include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace librats {
+
+// What a Node is made of. It is what the reactors report to, and publishes the two
+// services that reach into the transport; none of it shows in node.h.
+class Node::Impl final : public ConnectionDelegate, public DialService, public CircuitService {
+public:
+    Impl(Node& node, NodeConfig config);
+
+    Status start();
+    void   stop();
+
+    void   connect(const std::string& host, uint16_t port);
+    size_t standbys() const;
+    std::optional<Peer>  peer(const PeerId& id);
+    std::vector<Address> observed_addresses() const;
+    bool   peer_writable(const PeerId& id) const;
+    void   set_send_ceiling(const PeerId& id, uint64_t bits_per_second);
+
+    // — DialService: dial one endpoint over one wire, bypassing the transport race
+    //   (see node/dial_service.h; used by hole punching) —
+    Status dial_direct(const Address& addr, TransportKind kind,
+                     const DialProfile& profile) override;
+
+    // — CircuitService: make a relayed byte stream an ordinary peer connection
+    //   (see node/circuit_service.h; used by the relay module) —
+    Result<PeerRoute>        adopt_circuit(const PeerId& carrier, std::unique_ptr<Link> link,
+                                           ConnRole role, bool connected) override;
+    void                     wake_circuit(PeerRoute route, IoEvents events) override;
+    void                     close_circuit(PeerRoute route, CloseReason reason) override;
+    Result<PeerRoute>        dial_relayed(const PeerId& carrier, uint64_t cid,
+                                          ForwardedCircuit circuit) override;
+    Result<PeerRoute>        expect_relayed(const PeerId& carrier, uint64_t cid,
+                                            ForwardedCircuit circuit) override;
+    Status                   forward_datagrams(const PeerId& dialer, const PeerId& responder,
+                                               uint64_t cid,
+                                               std::shared_ptr<std::atomic<uint64_t>> bytes,
+                                               uint64_t rate, uint64_t burst) override;
+    void                     stop_forwarding(uint64_t cid) override;
+
+    // ConnectionDelegate (reactor thread)
+    bool admit_inbound() override;
+    void on_established(Connection& conn) override;
+    void on_frame(Connection& conn, const Frame& frame) override;
+    void on_closed(Connection& conn, CloseReason reason) override;
+    void on_writable_changed(Connection& conn, bool writable) override;
+    void on_path_sample(Connection& conn, const PathStats& stats) override;
+    void on_moved(Connection& conn) override;
+    void on_live_outcome(Connection& conn, const LiveOutcome& outcome) override;
+    void on_dial_aborted(uint8_t reactor_index, ConnId id,
+                         const std::string& host, uint16_t port) override;
+
+    /// Stop the first `started` subsystems, in reverse, and let no handler of any of
+    /// them run from here on.
+    void stop_subsystems(size_t started);
+    /// Open the listeners the config asks for, keeping both transports on one
+    /// port, and give them to the first reactor. Sets listen_port_/transports_.
+    Status open_listeners();
+    /// Close every connection and socket and join the reactors: the network half of
+    /// stop(), and of undoing a start() that a subsystem failed.
+    void close_network();
+    /// Report a target every dial attempt failed on (called by the Dialer).
+    void report_dial_failed(const std::string& host, uint16_t port);
+    /// The route to `id` when it is a peer reached directly over UDP.
+    std::optional<PeerRoute> datagram_route(const PeerId& id) const;
+
+    Peer make_peer(const PeerId& id, PeerRoute route) { return Peer(id, route, node_); }
+    /// Queue one message on a peer's route, from any thread: `owed` is the peer's
+    /// in-transit counter, already charged for it.
+    void route_send(PeerRoute route, FrameHeader header, Bytes payload, Deadline deadline,
+                    uint64_t tag, uint8_t rank, std::shared_ptr<std::atomic<size_t>> owed);
+    /// The send behind both public overloads.
+    bool send_to(const PeerId& to, FrameHeader header, ByteView payload, SendOptions options);
+    bool broadcast_all(FrameHeader header, ByteView payload, SendOptions options);
+    /// Bytes a peer may have queued (in the connection) or in transit to its
+    /// reactor before send() starts answering "no room". Derived from the same
+    /// config knob that sets the hard limit, so the two cannot drift apart.
+    size_t send_low_water() const noexcept;
+    void route_close(PeerRoute route);
+    /// Close a link the peer has another for (CloseReason::DuplicateConn).
+    void close_duplicate(PeerRoute route);
+    /// Hand a connection that now carries a peer's traffic what goes with the
+    /// peer: its in-transit counter and its send ceiling. Reactor thread.
+    void take_up(Connection& conn);
+
+    // — standby: a duplicate held in case the link it lost to has gone dead —
+    /// Hold `route`, a connection the peer table turned down, as the peer's
+    /// standby, in place of any it had.
+    void hold_standby(const PeerInfo& info, PeerRoute route);
+    /// Look at the peer's live link in kStandbyCheck, on its reactor.
+    void watch_standby(const PeerId& id, uint64_t watch);
+    /// The look itself: the live link gone unanswered hands over to the
+    /// standby; the standby past its time is closed. On reactor `reactor`.
+    void check_standby(const PeerId& id, uint8_t reactor, uint64_t watch);
+    /// The peer's standby takes the place of its live link, `from`; closed
+    /// unless it is closing already. Whether there was one to.
+    bool take_over(const PeerId& id, PeerRoute from, bool close_from);
+
+    // — identify: how peers learn each other's dialable addresses (reactor thread) —
+    void                 send_identify(Connection& conn);            ///< on establish
+    void                 handle_identify(Connection& conn, const Frame& frame);  ///< Control frame
+    std::vector<Address> advertised_addresses() const;              ///< our dialable addrs (sent in identify)
+    void                 rebuild_advertised_addresses(const std::vector<IpAddress>& local_ips);
+    void                 record_observed_address(const Address& addr);
+    /// Whether `addr` is an endpoint this node holds itself — i.e. a peer reporting
+    /// it saw us there saw no NAT in between. Compares against the advertised set.
+    bool                 is_own_endpoint(const Address& addr) const;
+
+    void start_network_monitor();   ///< spin up the monitor + maintenance thread
+    void stop_network_monitor();    ///< stop the monitor, drain + join maintenance
+    void maintenance_loop();        ///< off-monitor thread: emits NetworkChanged
+
+    Node&                             node_;        ///< the facade, as subsystems and handlers see it
+    NodeConfig                        config_;
+    Identity                          identity_;
+    std::unique_ptr<SecurityProvider> security_;
+    PeerTable                     peers_;
+    MessageRouter                     router_;
+    EventBus                          events_;      ///< host/cross-module notifications
+    ServiceRegistry                   services_;    ///< capability lookup between modules
+    Runtime                           runtime_;     ///< the first reactor's loop and the pool, for the subsystems
+    std::unique_ptr<ReactorPool>      reactors_;
+    std::unique_ptr<Dialer>           dialer_;      ///< transport choice + fallback race
+
+    struct Attached {
+        std::unique_ptr<Subsystem> subsystem;
+        HandlerGate                gate;  ///< for what attach() registered: open while it runs
+    };
+    std::vector<std::unique_ptr<Attached>> subsystems_;
+    /// How many of subsystems_ have been attached. What attach() registers
+    /// (handlers, event subscriptions, services) lives as long as the node, so a
+    /// restart must not attach again — only one added since the last start.
+    size_t                                 attached_ = 0;
+
+    // Host network-change watch. The monitor signals on its own thread; the
+    // maintenance thread does the (possibly blocking) EventBus emit off it, so
+    // subscribers may run slow recovery without stalling change detection.
+    std::unique_ptr<NetworkMonitor> monitor_;
+    std::thread                     maintenance_thread_;
+    std::mutex                      maintenance_mutex_;
+    std::condition_variable         maintenance_cv_;
+    std::vector<IpAddress>          pending_addresses_;
+    bool                            maintenance_pending_ = false;
+    bool                            maintenance_stop_    = false;
+
+    uint16_t            listen_port_   = 0;   ///< bound by both transports
+    uint8_t             transports_    = 0;   ///< PeerTransports bitmask actually running
+    std::atomic<bool>   running_{false};
+    std::atomic<size_t> max_peers_{0};  ///< established-peer cap; 0 = unlimited
+
+    HandlerList<const Peer&>                     peer_connected_;
+    HandlerList<const PeerId&, CloseReason>      peer_disconnected_;
+    HandlerList<const Address&>                  dial_failed_;
+    HandlerList<const Peer&>                     peer_writable_;
+    HandlerList<const Peer&>                     peer_rerouted_;
+    HandlerList<const Peer&>                     peer_moved_;
+    HandlerList<const Peer&, const PathStats&>   peer_path_;
+    HandlerList<const Peer&, const LiveOutcome&> live_outcome_;
+
+    // Standbys by peer: what a duplicate connection the peer table turned down
+    // is, while it is held (hold_standby).
+    struct Standby {
+        PeerInfo                              info;
+        PeerRoute                             route;
+        std::chrono::steady_clock::time_point until;
+        uint64_t                              watch = 0;  ///< its check_standby() chain
+    };
+    mutable std::mutex                                       standby_mutex_;
+    std::unordered_map<PeerId, Standby, PeerId::Hash>       standbys_;
+    uint64_t                                                 standby_watches_ = 0;
+
+    // Send ceilings by peer (set_send_ceiling), for the link that carries it now
+    // and any it moves to.
+    mutable std::mutex                                       ceilings_mutex_;
+    std::unordered_map<PeerId, uint64_t, PeerId::Hash>      ceilings_;
+
+    // Our own addresses as peers observe us (their reported IP + our listen port).
+    mutable std::mutex   observed_mutex_;
+    std::vector<Address> observed_addresses_;
+
+    // The datagram half of the same knowledge, which is a different thing: what a
+    // peer sees on a UDP link is our NAT's mapping of the one shared socket, port
+    // included, and several peers' views of it are what say whether that mapping is
+    // stable enough to punch through. Published as ExternalAddressService.
+    NatStatus            nat_status_;
+    // And asked of STUN, from that socket, before any peer has said: published as
+    // ReflexiveAddressService.
+    ReflexiveProbe       reflexive_;
+
+    // The dialable addresses we advertise to peers in identify. Derived from local
+    // interfaces (and, in future, promoted observed addresses). Rebuilt once at
+    // start() and on NetworkMonitor changes — never re-enumerated per connection,
+    // since interface enumeration is a syscall and the send path is hot.
+    mutable std::mutex   advertised_mutex_;
+    std::vector<Address> advertised_addresses_;
+};
 
 namespace {
 
@@ -135,8 +349,9 @@ void check_degitx_build() {
 
 } // namespace
 
-Node::Node(NodeConfig config)
-    : config_(std::move(config)),
+Node::Impl::Impl(Node& node, NodeConfig config)
+    : node_(node),
+      config_(std::move(config)),
       identity_(load_or_create_identity(config_.data_dir)),
       security_(make_security(config_, identity_)),
       reactors_(std::make_unique<ReactorPool>(config_.reactor_threads, *this, *security_)),
@@ -159,8 +374,8 @@ Node::Node(NodeConfig config)
                                        });
 
     // Published here rather than in start(): a subsystem resolves what it needs
-    // during attach(), which runs before start(), and both of these are node state
-    // that exists from construction. Neither extends Node's public surface — they
+    // during attach(), which runs before start(), and all of these are node state
+    // that exists from construction. None extends Node's public surface — they
     // are narrow capabilities a module asks for by interface (see
     // node/dial_service.h, node/nat_status.h).
     services_.provide<DialService>(this);
@@ -169,15 +384,9 @@ Node::Node(NodeConfig config)
     services_.provide<ReflexiveAddressService>(&reflexive_);
 }
 
-Node::~Node() {
-    stop();
-}
-
 // ── Lifecycle ───────────────────────────────────────────────────────────────
 
-MessageJson* Node::json() noexcept { return subsystem<MessageJson>(); }
-
-Status Node::open_listeners() {
+Status Node::Impl::open_listeners() {
     // Attempts at finding a port that is free for BOTH transports. A clash
     // between the two is unlikely (TCP and UDP have separate port spaces) but it
     // is not impossible, and silently landing on mismatched ports would make
@@ -343,7 +552,7 @@ Status Node::open_listeners() {
                              config_.bind_address.empty() ? "any address" : config_.bind_address)};
 }
 
-Status Node::start() {
+Status Node::Impl::start() {
     if (running_.exchange(true)) return Error{Errc::invalid_state, "the node is already running"};
     init_socket_library();
 
@@ -379,7 +588,7 @@ Status Node::start() {
     // event/service tables are fully built with no concurrent writes. Once per
     // subsystem for the node's life: what it registers is never cleared, so
     // attaching again on a restart would deliver every event to it twice.
-    NodeContext ctx{*this, events_, services_, runtime_};
+    NodeContext ctx{node_, events_, services_, runtime_};
     for (; attached_ < subsystems_.size(); ++attached_) {
         const HandlerGate::Owner owner(subsystems_[attached_]->gate);
         subsystems_[attached_]->subsystem->attach(ctx);
@@ -415,7 +624,7 @@ Status Node::start() {
     return {};
 }
 
-void Node::stop() {
+void Node::Impl::stop() {
     if (!running_.exchange(false)) return;
     dialer_->stop();                        // no more fallback attempts get started
     stop_network_monitor();                 // no more NetworkChanged after this
@@ -424,7 +633,7 @@ void Node::stop() {
     DEGITX_LOG_INFO(kLogNode, "Node {} stopped", identity_.id.short_hex());
 }
 
-void Node::stop_subsystems(size_t started) {
+void Node::Impl::stop_subsystems(size_t started) {
     // In reverse attach order, so a subsystem that depends on an earlier one (e.g.
     // Bittorrent borrowing DhtDiscovery's DhtClient) tears down before the
     // dependency it borrowed is itself stopped and destroyed.
@@ -436,7 +645,7 @@ void Node::stop_subsystems(size_t started) {
     }
 }
 
-void Node::close_network() {
+void Node::Impl::close_network() {
     reactors_->stop();                      // close connections and sockets; join reactors
     runtime_.stop();
     {
@@ -453,7 +662,7 @@ void Node::close_network() {
 // the (possibly slow) EventBus emit. Subscribers — PortMappingService, DhtDiscovery,
 // … — react independently without the monitor knowing they exist.
 
-void Node::start_network_monitor() {
+void Node::Impl::start_network_monitor() {
     if (!config_.enable_network_monitor) return;
 
     maintenance_stop_ = false;
@@ -472,7 +681,7 @@ void Node::start_network_monitor() {
     });
 }
 
-void Node::stop_network_monitor() {
+void Node::Impl::stop_network_monitor() {
     monitor_.reset();  // joins the monitor thread → no further hand-offs
 
     {
@@ -483,7 +692,7 @@ void Node::stop_network_monitor() {
     if (maintenance_thread_.joinable()) maintenance_thread_.join();
 }
 
-void Node::maintenance_loop() {
+void Node::Impl::maintenance_loop() {
     for (;;) {
         std::vector<IpAddress> addresses;
         {
@@ -511,15 +720,13 @@ void Node::maintenance_loop() {
 
 // ── Connections ─────────────────────────────────────────────────────────────
 
-void Node::connect(const Address& address) { connect(address.ip.to_string(), address.port); }
-
-void Node::connect(const std::string& host, uint16_t port) {
+void Node::Impl::connect(const std::string& host, uint16_t port) {
     // The dialer owns the transport choice: preferred first, the other raced in
     // after the fallback delay, loser dropped. See node/dialer.h.
     dialer_->dial(host, port);
 }
 
-Status Node::dial_direct(const Address& addr, TransportKind kind, const DialProfile& profile) {
+Status Node::Impl::dial_direct(const Address& addr, TransportKind kind, const DialProfile& profile) {
     if (!is_dialable(addr)) return Error{Errc::invalid_argument, "not a dialable address"};
     if (kind == TransportKind::Udp && !reactors_->has_udp())
         return Error{Errc::unsupported, "this node has no datagram socket"};
@@ -542,7 +749,7 @@ Status Node::dial_direct(const Address& addr, TransportKind kind, const DialProf
 
 // ── CircuitService: a relayed byte stream becomes a peer connection ─────────
 
-Result<PeerRoute> Node::adopt_circuit(const PeerId& carrier, std::unique_ptr<Link> link,
+Result<PeerRoute> Node::Impl::adopt_circuit(const PeerId& carrier, std::unique_ptr<Link> link,
                                       ConnRole role, bool connected) {
     if (!link) return Error{Errc::invalid_argument, "no link to adopt"};
 
@@ -568,24 +775,24 @@ Result<PeerRoute> Node::adopt_circuit(const PeerId& carrier, std::unique_ptr<Lin
     return PeerRoute{carrier_route->reactor, id};
 }
 
-void Node::wake_circuit(PeerRoute route, IoEvents events) {
+void Node::Impl::wake_circuit(PeerRoute route, IoEvents events) {
     reactors_->by_index(route.reactor).wake(route.conn, events);
 }
 
-void Node::close_circuit(PeerRoute route, CloseReason reason) {
+void Node::Impl::close_circuit(PeerRoute route, CloseReason reason) {
     reactors_->by_index(route.reactor).close(route.conn, reason);
 }
 
 // A circuit whose relay forwards datagrams lives entirely on the mux's reactor:
 // the carriers are datagram connections, and so is the connection the circuit is.
 
-std::optional<PeerRoute> Node::datagram_route(const PeerId& id) const {
+std::optional<PeerRoute> Node::Impl::datagram_route(const PeerId& id) const {
     const auto info = peers_.info(id);
     if (!info || info->transport != TransportKind::Udp) return std::nullopt;
     return peers_.route(id);
 }
 
-Result<PeerRoute> Node::dial_relayed(const PeerId& carrier, uint64_t cid,
+Result<PeerRoute> Node::Impl::dial_relayed(const PeerId& carrier, uint64_t cid,
                                      ForwardedCircuit circuit) {
     const auto route = datagram_route(carrier);
     if (!route) return Error{Errc::not_connected, "the carrier is not a datagram peer"};
@@ -595,7 +802,7 @@ Result<PeerRoute> Node::dial_relayed(const PeerId& carrier, uint64_t cid,
     return PeerRoute{route->reactor, id};
 }
 
-Result<PeerRoute> Node::expect_relayed(const PeerId& carrier, uint64_t cid,
+Result<PeerRoute> Node::Impl::expect_relayed(const PeerId& carrier, uint64_t cid,
                                        ForwardedCircuit circuit) {
     const auto route = datagram_route(carrier);
     if (!route) return Error{Errc::not_connected, "the carrier is not a datagram peer"};
@@ -607,7 +814,7 @@ Result<PeerRoute> Node::expect_relayed(const PeerId& carrier, uint64_t cid,
     return PeerRoute{route->reactor, id};
 }
 
-Status Node::forward_datagrams(const PeerId& dialer, const PeerId& responder, uint64_t cid,
+Status Node::Impl::forward_datagrams(const PeerId& dialer, const PeerId& responder, uint64_t cid,
                                std::shared_ptr<std::atomic<uint64_t>> bytes, uint64_t rate,
                                uint64_t burst) {
     const auto from = datagram_route(dialer);
@@ -619,11 +826,11 @@ Status Node::forward_datagrams(const PeerId& dialer, const PeerId& responder, ui
     return {};
 }
 
-void Node::stop_forwarding(uint64_t cid) {
+void Node::Impl::stop_forwarding(uint64_t cid) {
     reactors_->first().stop_forwarding(cid);
 }
 
-void Node::report_dial_failed(const std::string& host, uint16_t port) {
+void Node::Impl::report_dial_failed(const std::string& host, uint16_t port) {
     // Only a numeric target can be handed on as an Address; a dial by hostname has
     // no dialable Address to report (peers cannot use our resolver), and the
     // subscribers of this event — a reconnection policy, say — deal in addresses.
@@ -633,7 +840,7 @@ void Node::report_dial_failed(const std::string& host, uint16_t port) {
     dial_failed_.call(addr);
 }
 
-std::optional<Peer> Node::peer(const PeerId& id) {
+std::optional<Peer> Node::Impl::peer(const PeerId& id) {
     auto route = peers_.route(id);
     if (!route) return std::nullopt;
     return make_peer(id, *route);
@@ -662,15 +869,7 @@ uint8_t rank_of(const SendOptions& options) {
 
 } // namespace
 
-bool Node::send(const PeerId& to, std::string_view channel, ByteView payload, SendOptions options) {
-    return send_to(to, FrameHeader{MessageType::App, 0, MessageRouter::channel_id(channel)}, payload, options);
-}
-
-bool Node::broadcast(std::string_view channel, ByteView payload, SendOptions options) {
-    return broadcast_all(FrameHeader{MessageType::App, 0, MessageRouter::channel_id(channel)}, payload, options);
-}
-
-bool Node::send_to(const PeerId& to, FrameHeader header, ByteView payload, SendOptions options) {
+bool Node::Impl::send_to(const PeerId& to, FrameHeader header, ByteView payload, SendOptions options) {
     // Route and writability in one lookup. The answer is the queue's state as of
     // now rather than after this message lands — the send itself is handed to the
     // owning reactor and completes there — which is all a backpressure hint can
@@ -687,7 +886,7 @@ bool Node::send_to(const PeerId& to, FrameHeader header, ByteView payload, SendO
     return dest->writable && in_transit <= send_low_water();
 }
 
-bool Node::broadcast_all(FrameHeader header, ByteView payload, SendOptions options) {
+bool Node::Impl::broadcast_all(FrameHeader header, ByteView payload, SendOptions options) {
     // To each peer once, over its live route. Not to every connection a reactor
     // holds: a peer's second link — a standby (hold_standby), or the loser of a
     // race not torn down yet — is Established too, and a frame sent on it as well
@@ -707,7 +906,7 @@ bool Node::broadcast_all(FrameHeader header, ByteView payload, SendOptions optio
     return peers_.all_writable();
 }
 
-bool Node::peer_writable(const PeerId& id) const {
+bool Node::Impl::peer_writable(const PeerId& id) const {
     const auto dest = peers_.destination(id);
     if (!dest) return false;
     // Both halves of the backlog, exactly as send() weighs them: what the reactor
@@ -720,25 +919,9 @@ bool Node::peer_writable(const PeerId& id) const {
            dest->owed->load(std::memory_order_relaxed) <= send_low_water();
 }
 
-// ── PeerNetwork (subsystems) ─────────────────────────────────────────────────
-
-bool Node::send(const PeerId& to, MessageType type, ByteView payload, SendOptions options) {
-    return send_to(to, FrameHeader{type, 0, 0}, payload, options);
-}
-
-bool Node::broadcast(MessageType type, ByteView payload, SendOptions options) {
-    return broadcast_all(FrameHeader{type, 0, 0}, payload, options);
-}
-
-std::vector<PeerId> Node::connected_peers() const {
-    std::vector<PeerId> ids;
-    for (const auto& info : peers_.snapshot()) ids.push_back(info.id);
-    return ids;
-}
-
 // ── Routed send/close (used by Node and Peer) ───────────────────────────────
 
-void Node::route_send(PeerRoute route, FrameHeader header, Bytes payload, Deadline deadline,
+void Node::Impl::route_send(PeerRoute route, FrameHeader header, Bytes payload, Deadline deadline,
                       uint64_t tag, uint8_t rank, std::shared_ptr<std::atomic<size_t>> owed) {
     Reactor& reactor = reactors_->by_index(route.reactor);
     ConnId conn = route.conn;
@@ -755,7 +938,7 @@ void Node::route_send(PeerRoute route, FrameHeader header, Bytes payload, Deadli
     });
 }
 
-void Node::set_send_ceiling(const PeerId& id, uint64_t bits_per_second) {
+void Node::Impl::set_send_ceiling(const PeerId& id, uint64_t bits_per_second) {
     {
         std::lock_guard lock(ceilings_mutex_);
         if (bits_per_second == 0) {
@@ -775,23 +958,23 @@ void Node::set_send_ceiling(const PeerId& id, uint64_t bits_per_second) {
     });
 }
 
-size_t Node::send_low_water() const noexcept {
+size_t Node::Impl::send_low_water() const noexcept {
     const size_t limit = config_.send_queue_limit != 0 ? config_.send_queue_limit
                                                        : Connection::kDefaultSendHighWater;
     return limit / 4;
 }
 
-void Node::route_close(PeerRoute route) {
+void Node::Impl::route_close(PeerRoute route) {
     reactors_->by_index(route.reactor).close(route.conn, CloseReason::LocalClose);
 }
 
-void Node::close_duplicate(PeerRoute route) {
+void Node::Impl::close_duplicate(PeerRoute route) {
     reactors_->by_index(route.reactor).close(route.conn, CloseReason::DuplicateConn);
 }
 
 // ── ConnectionDelegate (reactor thread) ─────────────────────────────────────
 
-bool Node::admit_inbound() {
+bool Node::Impl::admit_inbound() {
     // Coarse gate at accept time: refuse new inbound when at capacity, before any
     // handshake cost. The exact per-peer cap (which can tell a reconnect of a
     // known peer from a brand-new one) is enforced in on_established below.
@@ -799,7 +982,7 @@ bool Node::admit_inbound() {
     return cap == 0 || peers_.size() < cap;
 }
 
-void Node::on_established(Connection& conn) {
+void Node::Impl::on_established(Connection& conn) {
     if (config_.send_queue_limit != 0) conn.set_send_high_water(config_.send_queue_limit);
 
     // Settle the dial race first: this attempt won its target, so any sibling
@@ -889,7 +1072,7 @@ void Node::on_established(Connection& conn) {
     }
 }
 
-void Node::take_up(Connection& conn) {
+void Node::Impl::take_up(Connection& conn) {
     // Hand the peer's in-transit counter to the connection that now carries its
     // traffic, so the send queue's marks weigh what callers have offered as well
     // as what is already queued — the two halves of one backlog, and the reason a
@@ -920,7 +1103,7 @@ void Node::take_up(Connection& conn) {
 // links that die do, hands over to it — both ends notice, each by its own
 // link — and past kStandbyFor it is closed after all.
 
-void Node::hold_standby(const PeerInfo& info, PeerRoute route) {
+void Node::Impl::hold_standby(const PeerInfo& info, PeerRoute route) {
     // One standby a peer: of two, the one the peer table's rules prefer — as at
     // the other end, which holds the same two.
     const bool prefer_outbound = identity_.id < info.id;
@@ -943,12 +1126,12 @@ void Node::hold_standby(const PeerInfo& info, PeerRoute route) {
     watch_standby(info.id, watch);
 }
 
-size_t Node::standbys() const {
+size_t Node::Impl::standbys() const {
     std::lock_guard lock(standby_mutex_);
     return standbys_.size();
 }
 
-void Node::watch_standby(const PeerId& id, uint64_t watch) {
+void Node::Impl::watch_standby(const PeerId& id, uint64_t watch) {
     const auto live = peers_.route(id);
     if (!live) return;  // gone: on_closed dealt with its standby
     Reactor& reactor = reactors_->by_index(live->reactor);
@@ -957,7 +1140,7 @@ void Node::watch_standby(const PeerId& id, uint64_t watch) {
     });
 }
 
-void Node::check_standby(const PeerId& id, uint8_t reactor, uint64_t watch) {
+void Node::Impl::check_standby(const PeerId& id, uint8_t reactor, uint64_t watch) {
     if (!running_.load()) return;
     const auto now = std::chrono::steady_clock::now();
     std::optional<PeerRoute> expired;
@@ -991,7 +1174,7 @@ void Node::check_standby(const PeerId& id, uint8_t reactor, uint64_t watch) {
         kStandbyCheck, [this, id, reactor, watch] { check_standby(id, reactor, watch); });
 }
 
-bool Node::take_over(const PeerId& id, PeerRoute from, bool close_from) {
+bool Node::Impl::take_over(const PeerId& id, PeerRoute from, bool close_from) {
     Standby standby;
     {
         std::lock_guard lock(standby_mutex_);
@@ -1018,7 +1201,7 @@ bool Node::take_over(const PeerId& id, PeerRoute from, bool close_from) {
     return true;
 }
 
-void Node::on_frame(Connection& conn, const Frame& frame) {
+void Node::Impl::on_frame(Connection& conn, const Frame& frame) {
     // Control is the node's own plane (identify); it never reaches the app router.
     if (frame.header.type == MessageType::Control) {
         handle_identify(conn, frame);
@@ -1032,7 +1215,7 @@ void Node::on_frame(Connection& conn, const Frame& frame) {
     }
 }
 
-void Node::on_closed(Connection& conn, CloseReason reason) {
+void Node::Impl::on_closed(Connection& conn, CloseReason reason) {
     // Tell the dial race this attempt is out. If it was the last one and none
     // succeeded, the dialer reports the target as failed — a redial policy
     // (ReconnectionService) needs to know its in-flight dial resolved, or it would
@@ -1087,7 +1270,7 @@ void Node::on_closed(Connection& conn, CloseReason reason) {
     peer_disconnected_.call(id, reason);
 }
 
-void Node::on_writable_changed(Connection& conn, bool writable) {
+void Node::Impl::on_writable_changed(Connection& conn, bool writable) {
     // Only an established peer has a table entry to record this against; a
     // connection still handshaking cannot be sent to anyway.
     if (conn.remote_id().is_zero()) return;
@@ -1101,7 +1284,7 @@ void Node::on_writable_changed(Connection& conn, bool writable) {
     peer_writable_.call(make_peer(conn.remote_id(), route));
 }
 
-void Node::on_path_sample(Connection& conn, const PathStats& stats) {
+void Node::Impl::on_path_sample(Connection& conn, const PathStats& stats) {
     if (conn.remote_id().is_zero()) return;
     const PeerRoute route{conn.reactor_index(), conn.id()};
     // A connection that lost the duplicate race is still sampled until it is
@@ -1110,14 +1293,14 @@ void Node::on_path_sample(Connection& conn, const PathStats& stats) {
     peer_path_.call(make_peer(conn.remote_id(), route), stats);
 }
 
-void Node::on_live_outcome(Connection& conn, const LiveOutcome& outcome) {
+void Node::Impl::on_live_outcome(Connection& conn, const LiveOutcome& outcome) {
     if (conn.remote_id().is_zero()) return;
     // Whichever of a peer's links the message went on: it was sent to the peer.
     live_outcome_.call(make_peer(conn.remote_id(), PeerRoute{conn.reactor_index(), conn.id()}),
                        outcome);
 }
 
-void Node::on_moved(Connection& conn) {
+void Node::Impl::on_moved(Connection& conn) {
     // One end's address changed under the connection, so what each side told the
     // other it sees is stale: the peer's own endpoint (its NatStatus, what a punch
     // aims at) and our view of where it can be dialled. Identify again — both
@@ -1133,7 +1316,7 @@ void Node::on_moved(Connection& conn) {
     peer_moved_.call(make_peer(conn.remote_id(), route));
 }
 
-void Node::on_dial_aborted(uint8_t reactor_index, ConnId id,
+void Node::Impl::on_dial_aborted(uint8_t reactor_index, ConnId id,
                            const std::string& /*host*/, uint16_t /*port*/) {
     // The attempt died before there was ever a Connection (unresolvable host, no
     // socket). It resolves exactly like a connection that closed without
@@ -1149,7 +1332,7 @@ void Node::on_dial_aborted(uint8_t reactor_index, ConnId id,
 // peer's advertised listen port with the IP it sees to recover the dialable
 // address, and learns its own public address from the peer's observation.
 
-void Node::send_identify(Connection& conn) {
+void Node::Impl::send_identify(Connection& conn) {
     IdentifyMessage msg;
     msg.listen_port = listen_port_;
     msg.addresses   = advertised_addresses();
@@ -1176,7 +1359,7 @@ void Node::send_identify(Connection& conn) {
     conn.send(FrameHeader{MessageType::Control, 0, 0}, ByteView(payload));
 }
 
-void Node::handle_identify(Connection& conn, const Frame& frame) {
+void Node::Impl::handle_identify(Connection& conn, const Frame& frame) {
     const auto msg = IdentifyMessage::decode(frame.payload);
     if (!msg) {
         DEGITX_LOG_DEBUG(kLogNode, "Ignoring malformed identify from {}",
@@ -1238,7 +1421,7 @@ void Node::handle_identify(Connection& conn, const Frame& frame) {
     }
 }
 
-bool Node::is_own_endpoint(const Address& addr) const {
+bool Node::Impl::is_own_endpoint(const Address& addr) const {
     std::lock_guard<std::mutex> lock(advertised_mutex_);
     // The advertised set is every local interface IP paired with our listen port —
     // so a match means the peer reached us without anything rewriting the endpoint
@@ -1247,12 +1430,12 @@ bool Node::is_own_endpoint(const Address& addr) const {
            advertised_addresses_.end();
 }
 
-std::vector<Address> Node::advertised_addresses() const {
+std::vector<Address> Node::Impl::advertised_addresses() const {
     std::lock_guard<std::mutex> lock(advertised_mutex_);
     return advertised_addresses_;  // hot path: just hand back the stored snapshot
 }
 
-void Node::rebuild_advertised_addresses(const std::vector<IpAddress>& local_ips) {
+void Node::Impl::rebuild_advertised_addresses(const std::vector<IpAddress>& local_ips) {
     // Pair each local interface IP with our listen port. A non-listening node has
     // nothing dialable to advertise. Called off the hot path: once at start() and
     // again whenever the NetworkMonitor reports the interface set changed.
@@ -1268,7 +1451,7 @@ void Node::rebuild_advertised_addresses(const std::vector<IpAddress>& local_ips)
     advertised_addresses_ = std::move(fresh);
 }
 
-void Node::record_observed_address(const Address& addr) {
+void Node::Impl::record_observed_address(const Address& addr) {
     std::lock_guard<std::mutex> lock(observed_mutex_);
     if (std::find(observed_addresses_.begin(), observed_addresses_.end(), addr) != observed_addresses_.end())
         return;
@@ -1277,12 +1460,116 @@ void Node::record_observed_address(const Address& addr) {
     DEGITX_LOG_DEBUG(kLogNode, "Observed own address {} (reported by a peer)", addr.to_string());
 }
 
-std::vector<Address> Node::observed_addresses() const {
+std::vector<Address> Node::Impl::observed_addresses() const {
     std::lock_guard<std::mutex> lock(observed_mutex_);
     return observed_addresses_;
 }
 
-// ── Peer handle methods (defined here for the full Node type) ────────────────
+// ── The facade ──────────────────────────────────────────────────────────────
+
+Node::Node(NodeConfig config) : impl_(std::make_unique<Impl>(*this, std::move(config))) {}
+
+Node::~Node() {
+    impl_->stop();
+    // A subsystem may still use the node as it is destroyed, and the node reaches
+    // everything through impl_, which a unique_ptr may clear before it deletes what it
+    // held (libc++ does). So they go first, while it is all there.
+    impl_->subsystems_.clear();
+}
+
+void Node::own_subsystem(std::unique_ptr<Subsystem> subsystem) {
+    impl_->subsystems_.push_back(std::make_unique<Impl::Attached>());
+    impl_->subsystems_.back()->subsystem = std::move(subsystem);
+}
+
+Subsystem* Node::find_subsystem(bool (*matches)(Subsystem&)) const noexcept {
+    for (const auto& attached : impl_->subsystems_)
+        if (matches(*attached->subsystem)) return attached->subsystem.get();
+    return nullptr;
+}
+
+MessageJson* Node::json() noexcept { return subsystem<MessageJson>(); }
+
+Status Node::start() { return impl_->start(); }
+void   Node::stop() { impl_->stop(); }
+
+const PeerId&      Node::local_id() const noexcept { return impl_->identity_.id; }
+uint16_t           Node::listen_port() const noexcept { return impl_->listen_port_; }
+uint8_t            Node::transports() const noexcept { return impl_->transports_; }
+const std::string& Node::protocol() const noexcept { return impl_->config_.protocol; }
+EventBus&          Node::events() noexcept { return impl_->events_; }
+ServiceRegistry&   Node::services() noexcept { return impl_->services_; }
+const NatStatus&   Node::nat_status() const noexcept { return impl_->nat_status_; }
+
+void Node::connect(const Address& address) { connect(address.ip.to_string(), address.port); }
+void Node::connect(const std::string& host, uint16_t port) { impl_->connect(host, port); }
+
+size_t                   Node::peer_count() const noexcept { return impl_->peers_.size(); }
+size_t                   Node::standbys() const { return impl_->standbys(); }
+std::vector<PeerInfo>    Node::peers() const { return impl_->peers_.snapshot(); }
+std::optional<Peer>      Node::peer(const PeerId& id) { return impl_->peer(id); }
+std::vector<Address>     Node::observed_addresses() const { return impl_->observed_addresses(); }
+std::optional<PathStats> Node::path_stats(const PeerId& id) const { return impl_->peers_.path(id); }
+
+std::vector<PeerId> Node::connected_peers() const {
+    std::vector<PeerId> ids;
+    for (const auto& info : impl_->peers_.snapshot()) ids.push_back(info.id);
+    return ids;
+}
+
+size_t Node::max_peers() const noexcept { return impl_->max_peers_.load(std::memory_order_relaxed); }
+void   Node::set_max_peers(size_t n) noexcept { impl_->max_peers_.store(n, std::memory_order_relaxed); }
+bool   Node::peer_limit_reached() const noexcept {
+    const size_t cap = max_peers();
+    return cap != 0 && peer_count() >= cap;
+}
+
+bool Node::send(const PeerId& to, std::string_view channel, ByteView payload, SendOptions options) {
+    const FrameHeader header{MessageType::App, 0, MessageRouter::channel_id(channel)};
+    return impl_->send_to(to, header, payload, options);
+}
+
+bool Node::broadcast(std::string_view channel, ByteView payload, SendOptions options) {
+    const FrameHeader header{MessageType::App, 0, MessageRouter::channel_id(channel)};
+    return impl_->broadcast_all(header, payload, options);
+}
+
+bool Node::send(const PeerId& to, MessageType type, ByteView payload, SendOptions options) {
+    return impl_->send_to(to, FrameHeader{type, 0, 0}, payload, options);
+}
+
+bool Node::broadcast(MessageType type, ByteView payload, SendOptions options) {
+    return impl_->broadcast_all(FrameHeader{type, 0, 0}, payload, options);
+}
+
+bool Node::peer_writable(const PeerId& id) const { return impl_->peer_writable(id); }
+
+void Node::set_send_ceiling(const PeerId& id, uint64_t bits_per_second) {
+    impl_->set_send_ceiling(id, bits_per_second);
+}
+
+void Node::on(std::string_view channel, MessageHandler cb) {
+    impl_->router_.on_channel(channel, std::move(cb));
+}
+void Node::on(MessageType type, MessageHandler cb) { impl_->router_.on_type(type, std::move(cb)); }
+void Node::on_with_deadline(MessageType type, DeadlineMessageHandler cb) {
+    impl_->router_.on_type(type, std::move(cb));
+}
+
+void Node::on_peer_connected(PeerEventHandler cb) { impl_->peer_connected_.add(std::move(cb)); }
+void Node::on_peer_disconnected(PeerDisconnectHandler cb) { impl_->peer_disconnected_.add(std::move(cb)); }
+void Node::on_dial_failed(DialFailedHandler cb) { impl_->dial_failed_.add(std::move(cb)); }
+void Node::on_peer_writable(PeerEventHandler cb) { impl_->peer_writable_.add(std::move(cb)); }
+void Node::on_peer_rerouted(PeerEventHandler cb) { impl_->peer_rerouted_.add(std::move(cb)); }
+void Node::on_peer_moved(PeerEventHandler cb) { impl_->peer_moved_.add(std::move(cb)); }
+void Node::on_peer_path(PeerPathHandler cb) { impl_->peer_path_.add(std::move(cb)); }
+void Node::on_live_outcome(MessageType type, LiveOutcomeHandler cb) {
+    impl_->live_outcome_.add([type, cb = std::move(cb)](const Peer& peer, const LiveOutcome& outcome) {
+        if (outcome.type == type) cb(peer, outcome.tag, outcome.delivered);
+    });
+}
+
+// ── Peer handle methods (defined here for the full Node) ────────────────
 
 bool Peer::send(std::string_view channel, ByteView payload, SendOptions options) const {
     // Deliberately by id, not by this handle's route. The route existed to skip the
@@ -1297,11 +1584,11 @@ bool Peer::send(std::string_view channel, ByteView payload, SendOptions options)
 }
 
 void Peer::disconnect() const {
-    node_->route_close(route_);
+    node_->impl_->route_close(route_);
 }
 
 std::optional<PeerInfo> Peer::info() const {
-    return node_->peers_.info(id_);
+    return node_->impl_->peers_.info(id_);
 }
 
 } // namespace librats

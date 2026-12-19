@@ -824,6 +824,7 @@ if(RATS_BUILD_TESTS)
         tests/test_event_bus.cpp
         tests/test_handlers.cpp
         tests/test_runtime.cpp
+        tests/test_public_headers.cpp
         tests/test_subsystem.cpp
         tests/test_pubsub.cpp
         tests/test_peer_exchange.cpp

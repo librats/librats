@@ -100,7 +100,6 @@
 #include "librats/node/peer_network.h"
 #include "librats/peer/peer_id.h"
 #include "librats/subsystems/relay_service.h"
-#include "librats/transport/relay_link.h"   // Circuit::kDefaultWindow
 
 #include <atomic>
 #include <chrono>
@@ -213,7 +212,7 @@ public:
         /// the credit window it advertises (see transport/relay_link.h). Raising it
         /// makes such a peer faster on a long path and asks the relay to hold more.
         /// A circuit whose datagrams the relay forwards has no window.
-        uint32_t window = Circuit::kDefaultWindow;
+        uint32_t window = 256 * 1024;
 
         /// When a relayed peer connects, ask HolePunch to try it directly, so the
         /// circuit is replaced by a direct link as soon as one is possible. Costs

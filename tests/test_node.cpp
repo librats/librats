@@ -485,7 +485,7 @@ TEST(NodeTest, WhatWasSaidOnALinkThatLostTheRaceIsSaidAgain) {
 }
 
 // A second link to a peer that loses to the one it already has is held open as a
-// standby for a few seconds (Node::hold_standby), with nothing sent on it. A
+// standby for a few seconds (Node::Impl::hold_standby), with nothing sent on it. A
 // broadcast must respect that: it reaches the peer once, over its live link —
 // not once per open connection, which delivered every broadcast twice while a
 // standby was held (seen when mDNS and a manual connect() met the same peer).

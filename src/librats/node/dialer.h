@@ -58,7 +58,8 @@
  */
 
 #include "librats/core/types.h"
-#include "librats/peer/peer_table.h"   // PeerRoute
+#include "librats/peer/peer_info.h"    // PeerTransports
+#include "librats/peer/peer_route.h"
 #include "librats/transport/reactor_pool.h"
 
 #include <chrono>
