@@ -65,7 +65,7 @@ Projects and companies building on librats:
 ### **File Transfer**
 - **Streaming transfers**: files streamed in order over the reliable peer connection — bounded memory regardless of file size
 - **Directory transfer**: whole directory trees sent recursively as one transfer
-- **Backpressure**: windowed flow control keeps the sender from outrunning the receiver
+- **Backpressure**: windowed flow control keeps the sender from outrunning the receiver or the link; transfers do not wait for each other
 - **Integrity**: a whole-file SHA-256 verified before delivery (each chunk is already authenticated by the encrypted session)
 - **Atomic delivery**: data lands in a temp file and is renamed to its destination only after verification
 - **Transfer control**: pause, resume, and cancel from either side, with real-time progress callbacks
@@ -557,8 +557,8 @@ its queue growing. Three things bound that, and they are the whole contract:
   means *this message was queued like any other, nothing was dropped* — but stop.
   It is the queue passing its low-water mark (a quarter of
   `NodeConfig::send_queue_limit`, so 2 MiB by default).
-- **`on_peer_writable` says the room is back**, and `peer_writable()` asks the same
-  question without sending — for a caller that must wait on a thread of its own.
+- **`on_peer_writable` says the room is back**: it follows every `false`, unless the
+  peer disconnects first. `peer_writable()` asks the same question without sending.
 - **Keep sending regardless and the peer is dropped**, with
   `CloseReason::SlowConsumer` handed to `on_peer_disconnected` so you can tell that
   apart from a peer that simply left. It takes offering *another* message while the

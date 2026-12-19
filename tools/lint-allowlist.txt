@@ -29,6 +29,8 @@ src/librats/node/tasks.cpp
 src/librats/node/tasks.h
 src/librats/peer
 src/librats/security
+src/librats/subsystems/file_transfer.cpp
+src/librats/subsystems/file_transfer.h
 src/librats/subsystems/message_json.cpp
 src/librats/subsystems/message_json.h
 src/librats/subsystems/ping_service.cpp

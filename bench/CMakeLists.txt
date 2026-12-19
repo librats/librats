@@ -316,6 +316,10 @@ if(BENCH_TRANSPORT)
         target_link_libraries(bench_node PRIVATE psapi)  # GetProcessMemoryInfo
     endif()
 
+    # FileTransfer end to end: files sent between two nodes over loopback.
+    add_bench(bench_file SOURCES suites/bench_file.cpp)
+    target_link_libraries(bench_file PRIVATE rats Threads::Threads)
+
     # The datagram transport against a modelled path (delay, queue, loss) in
     # virtual time. No sockets and no threads — UdpConnection takes `now` as a
     # parameter, so the whole congestion controller runs deterministically.

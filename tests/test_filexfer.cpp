@@ -1227,3 +1227,421 @@ TEST(FilexferTest, SendsNamesBeyondAscii) {
     test::remove(src);
     test::remove(dst);
 }
+
+// Transfers do not wait for each other: receivers that take nothing used to hold every sending
+// thread there was, and nobody else got a file.
+TEST(FilexferTest, StalledReceiversDoNotHoldUpTheOthers) {
+    const std::string src = librats_test::scratch_name("ft_stall_src"), dst = librats_test::scratch_name("ft_stall_dst");
+    const auto content = make_pattern(1024 * 1024);
+    ASSERT_OK(test::write_file(src, content));
+    test::remove(dst);
+
+    FileTransfer::Config config;
+    config.window_bytes = 128 * 1024;
+    Node sender(listening_config());
+    auto* files = sender.add_subsystem(std::make_unique<FileTransfer>(config));
+    ASSERT_OK(sender.start());
+
+    std::vector<std::unique_ptr<test::RawPeer>> stalled;
+    for (int i = 0; i < 6; ++i) {
+        stalled.push_back(std::make_unique<test::RawPeer>(MessageType::FileChunk));
+        test::RawPeer& raw = *stalled.back();
+        raw.connect(sender);
+        const auto id = files->send_file(raw.id(), src);
+        ASSERT_OK(id);
+        Bytes accept{2};
+        put_u64(accept, *id);
+        accept.push_back(1);
+        raw.send(sender, accept);
+        EXPECT_FALSE(raw.next_op(0, 3).empty()) << "stalled receiver " << i << " never got its first chunk";
+    }
+
+    Node receiver(dialing_config());
+    auto* receive = receiver.add_subsystem(std::make_unique<FileTransfer>("."));
+    std::atomic<bool> done{false}, ok{false};
+    receive->on_offer([&](const FileTransfer::Offer& o) { EXPECT_OK(receive->accept(o.from, o.id, dst)); });
+    receive->on_complete([&](const PeerId&, uint64_t, bool success, const std::string&) { ok = success; done = true; });
+    ASSERT_OK(receiver.start());
+    receiver.connect("127.0.0.1", sender.listen_port());
+    ASSERT_TRUE(wait_for([&] { return sender.peer(receiver.local_id()).has_value(); }));
+    ASSERT_OK(files->send_file(receiver.local_id(), src));
+    EXPECT_TRUE(wait_for([&] { return done.load(); }, 10s));
+    EXPECT_TRUE(ok.load());
+    EXPECT_EQ(read_all(dst), content);
+    sender.stop();
+    receiver.stop();
+    test::remove(src);
+    test::remove(dst);
+}
+
+// Each transfer has a window of its own, and together they are more than a link takes: the peer was
+// dropped as a slow consumer, and every transfer with it.
+TEST(FilexferTest, ManyTransfersDoNotOverrunTheLink) {
+    constexpr int kFiles = 12;
+    const std::string src = librats_test::scratch_name("ft_over_src"), dst = librats_test::scratch_name("ft_over_dst");
+    const auto content = make_pattern(2 * 1024 * 1024);
+    ASSERT_OK(test::write_file(src, content));
+
+    for (const TransportKind wire : {TransportKind::Tcp, TransportKind::Udp}) {
+        SCOPED_TRACE(to_string(wire));
+        NodeConfig config = dialing_config();
+        config.preferred_transport = wire;
+        config.transport_fallback_ms = 0;
+        config.send_queue_limit = 512 * 1024;
+        Node receiver(listening_config()), sender(config);
+        auto* receive = receiver.add_subsystem(std::make_unique<FileTransfer>("."));
+        auto* send = sender.add_subsystem(std::make_unique<FileTransfer>("."));
+        std::atomic<int> done{0}, ok{0}, lost{0};
+        receive->on_offer([&](const FileTransfer::Offer& o) {
+            EXPECT_OK(receive->accept(o.from, o.id, dst + std::to_string(o.id)));
+        });
+        receive->on_complete([&](const PeerId&, uint64_t, bool success, const std::string&) { if (success) ++ok; ++done; });
+        sender.on_peer_disconnected([&](const PeerId&, CloseReason) { ++lost; });
+        ASSERT_OK(receiver.start());
+        ASSERT_OK(sender.start());
+        sender.connect("127.0.0.1", receiver.listen_port());
+        ASSERT_TRUE(wait_for([&] { return sender.peer_count() == 1 && receiver.peer_count() == 1; }));
+        for (int i = 0; i < kFiles; ++i) ASSERT_OK(send->send_file(receiver.local_id(), src));
+        EXPECT_TRUE(wait_for([&] { return done == kFiles || lost > 0; }, 30s));
+        EXPECT_EQ(lost.load(), 0) << "the peer was dropped";
+        EXPECT_EQ(ok.load(), kFiles);
+        sender.stop();
+        receiver.stop();
+        for (int i = 1; i <= kFiles; ++i) {
+            EXPECT_EQ(read_all(dst + std::to_string(i)), content);
+            test::remove(dst + std::to_string(i));
+        }
+    }
+    test::remove(src);
+}
+
+// The two ends are configured apart: a receiver that says what it has every 256 KiB left a sender
+// that stops after 64 KiB waiting for good.
+TEST(FilexferTest, AWindowSmallerThanTheReceiversProgressInterval) {
+    const std::string src = librats_test::scratch_name("ft_window_src"), dst = librats_test::scratch_name("ft_window_dst");
+    const auto content = make_pattern(1024 * 1024);
+    ASSERT_OK(test::write_file(src, content));
+    test::remove(dst);
+
+    FileTransfer::Config small;
+    small.window_bytes = 64 * 1024;
+    Node receiver(listening_config()), sender(dialing_config());
+    auto* receive = receiver.add_subsystem(std::make_unique<FileTransfer>("."));
+    auto* send = sender.add_subsystem(std::make_unique<FileTransfer>(small));
+    std::atomic<bool> done{false}, ok{false};
+    receive->on_offer([&](const FileTransfer::Offer& o) { EXPECT_OK(receive->accept(o.from, o.id, dst)); });
+    receive->on_complete([&](const PeerId&, uint64_t, bool success, const std::string&) { ok = success; done = true; });
+    ASSERT_OK(receiver.start());
+    ASSERT_OK(sender.start());
+    sender.connect("127.0.0.1", receiver.listen_port());
+    ASSERT_TRUE(wait_for([&] { return sender.peer_count() == 1 && receiver.peer_count() == 1; }));
+    ASSERT_OK(send->send_file(receiver.local_id(), src));
+    EXPECT_TRUE(wait_for([&] { return done.load(); }, 10s));
+    EXPECT_TRUE(ok.load());
+    EXPECT_EQ(read_all(dst), content);
+    sender.stop();
+    receiver.stop();
+    test::remove(src);
+    test::remove(dst);
+}
+
+namespace {
+
+// The messages a sender would write, for a peer that does not keep to the rules.
+Bytes raw_offer(uint64_t id, bool directory, uint64_t total, const std::vector<std::pair<std::string, uint64_t>>& files) {
+    Bytes out{1};
+    put_u64(out, id);
+    out.push_back(directory ? 1 : 0);
+    put_u64(out, total);
+    put_name(out, "name");
+    put_u32(out, static_cast<uint32_t>(files.size()));
+    for (const auto& [path, size] : files) {
+        put_name(out, path);
+        put_u64(out, size);
+    }
+    return out;
+}
+Bytes raw_chunk(uint64_t id, uint64_t offset, size_t size) {
+    Bytes out{3};
+    put_u64(out, id);
+    put_u32(out, 0);
+    put_u64(out, offset);
+    out.resize(out.size() + size, 'x');
+    return out;
+}
+Bytes raw_message(uint8_t op, uint64_t id, const Bytes& body = {}) {
+    Bytes out{op};
+    put_u64(out, id);
+    out.insert(out.end(), body.begin(), body.end());
+    return out;
+}
+
+}  // namespace
+
+// An application decides by the size it is shown, and by the one file it is shown.
+TEST(FilexferTest, RefusesAnOfferThatDoesNotAddUp) {
+    Node node(listening_config());
+    auto* files = node.add_subsystem(std::make_unique<FileTransfer>("."));
+    std::atomic<int> offers{0};
+    files->on_offer([&](const FileTransfer::Offer&) { ++offers; });
+    ASSERT_OK(node.start());
+    test::RawPeer raw(MessageType::FileChunk);
+    raw.connect(node);
+
+    constexpr uint64_t kHalf = uint64_t{1} << 63;
+    const std::vector<Bytes> wrong = {
+        raw_offer(1, true, 10, {{"a", 5}, {"b", 6}}),          // more than it says
+        raw_offer(2, true, 10, {{"a", 5}, {"b", 4}}),          // less
+        raw_offer(3, true, 10, {{"a", kHalf}, {"b", kHalf}, {"c", 10}}),  // the sum overflows to it
+        raw_offer(4, false, 10, {{"a", 5}, {"b", 5}}),         // two files, and no directory
+        raw_offer(5, false, 0, {}),                            // none
+        raw_offer(6, true, 5, {{"../a", 5}}),                  // out of the destination
+    };
+    for (size_t i = 0; i < wrong.size(); ++i) {
+        raw.send(node, wrong[i]);
+        EXPECT_EQ(raw.next(), raw_message(2, i + 1, {0})) << i + 1;
+    }
+    EXPECT_EQ(offers.load(), 0);
+    raw.send(node, raw_offer(7, true, 11, {{"a", 5}, {"b", 6}}));
+    EXPECT_TRUE(wait_for([&] { return offers == 1; }));
+    node.stop();
+}
+
+// Whatever a sender does out of turn ends its transfer, and leaves no file.
+TEST(FilexferTest, AChunkOutOfTurnEndsTheTransfer) {
+    const std::string dst = librats_test::scratch_name("ft_turn");
+    Node node(listening_config());
+    auto* files = node.add_subsystem(std::make_unique<FileTransfer>("."));
+    std::atomic<int> failed{0};
+    files->on_offer([&](const FileTransfer::Offer& o) { EXPECT_OK(files->accept(o.from, o.id, dst)); });
+    files->on_complete([&](const PeerId&, uint64_t, bool ok, const std::string&) { if (!ok) ++failed; });
+    ASSERT_OK(node.start());
+    test::RawPeer raw(MessageType::FileChunk);
+    raw.connect(node);
+
+    Bytes other_file = raw_chunk(4, 0, 5);
+    other_file[12] = 1;
+    Bytes early_end = raw_message(4, 5, Bytes(4 + 32));
+    const std::vector<Bytes> wrong = {raw_chunk(1, 5, 5), raw_chunk(2, 0, 11), raw_chunk(3, 0, 0), other_file, early_end};
+    for (size_t i = 0; i < wrong.size(); ++i) {
+        const uint64_t id = i + 1;
+        raw.send(node, raw_offer(id, false, 10, {{"f", 10}}));
+        ASSERT_EQ(raw.next(), raw_message(2, id, {1}));
+        raw.send(node, wrong[i]);
+        EXPECT_EQ(raw.next(), raw_message(6, id, {0})) << id;
+    }
+    EXPECT_TRUE(wait_for([&] { return failed == static_cast<int>(wrong.size()); }));
+    EXPECT_FALSE(test::exists(dst));
+    node.stop();
+}
+
+// What a sender that waits for nobody can make us keep is limited. The disk stands still here
+// because on_progress does.
+TEST(FilexferTest, ASenderThatIgnoresItsWindowIsCutOff) {
+    const std::string dst = librats_test::scratch_name("ft_flood");
+    Node node(listening_config());
+    auto* files = node.add_subsystem(std::make_unique<FileTransfer>("."));
+    std::atomic<bool> release{false}, failed{false};
+    files->on_offer([&](const FileTransfer::Offer& o) { EXPECT_OK(files->accept(o.from, o.id, dst)); });
+    files->on_progress([&](const FileTransfer::Progress&) { wait_for([&] { return release.load(); }, 60s); });
+    files->on_complete([&](const PeerId&, uint64_t, bool ok, const std::string&) { failed = !ok; });
+    ASSERT_OK(node.start());
+
+    Node flood(dialing_config());
+    std::atomic<bool> refused{false}, accepted{false};
+    flood.on(MessageType::FileChunk, [&](const Peer&, ByteView m) {
+        const Bytes message = m.to_bytes();
+        if (message == raw_message(2, 1, {1})) accepted = true;
+        if (message == raw_message(6, 1, {0})) refused = true;
+    });
+    ASSERT_OK(flood.start());
+    flood.connect("127.0.0.1", node.listen_port());
+    ASSERT_TRUE(wait_for([&] { return flood.peer(node.local_id()) && node.peer(flood.local_id()); }));
+    constexpr uint64_t kSize = uint64_t{1} << 30;
+    constexpr size_t   kChunk = 1024 * 1024;
+    flood.send(node.local_id(), MessageType::FileChunk, ByteView(raw_offer(1, false, kSize, {{"f", kSize}})));
+    ASSERT_TRUE(wait_for([&] { return accepted.load(); }));
+    uint64_t sent = 0;
+    while (!refused && sent < kSize / 4) {
+        if (!wait_for([&] { return refused || flood.peer_writable(node.local_id()); })) break;
+        flood.send(node.local_id(), MessageType::FileChunk, ByteView(raw_chunk(1, sent, kChunk)));
+        sent += kChunk;
+    }
+    EXPECT_TRUE(wait_for([&] { return refused.load(); })) << "took " << sent << " B without a word";
+    release = true;
+    EXPECT_TRUE(wait_for([&] { return failed.load(); }));
+    flood.stop();
+    node.stop();
+    EXPECT_FALSE(test::exists(dst));
+}
+
+// on_progress and on_complete of one transfer come one at a time and in order, and by the time of
+// on_complete nothing of the transfer is left: the application may start it anew at once.
+TEST(FilexferTest, OnCompleteIsTheLastWord) {
+    const std::string src = librats_test::scratch_name("ft_last_src"), dst = librats_test::scratch_name("ft_last_dst");
+    ASSERT_OK(test::write_file(src, make_pattern(4 * 1024 * 1024)));
+    Pair p = make_pair();
+    const std::string temp = degitx::sys::join_path(".", p.client->local_id().to_hex() + ".1.0.part");
+    std::atomic<int> inside{0}, together{0}, after{0}, done{0};
+    std::atomic<bool> cancelled{false}, temp_seen{false}, temp_left{false};
+    const auto enter = [&] { if (inside.fetch_add(1) != 0) ++together; if (done > 0) ++after; };
+    p.recv->on_offer([&](const FileTransfer::Offer& o) { EXPECT_OK(p.recv->accept(o.from, o.id, dst)); });
+    p.recv->on_progress([&](const FileTransfer::Progress& pr) {
+        enter();
+        if (!cancelled.exchange(true)) {
+            temp_seen = test::exists(temp);
+            EXPECT_OK(p.recv->cancel(pr.peer, pr.id));
+            EXPECT_EQ(p.recv->cancel(pr.peer, pr.id), Errc::not_found);
+        }
+        std::this_thread::sleep_for(5ms);
+        --inside;
+    });
+    p.recv->on_complete([&](const PeerId&, uint64_t, bool ok, const std::string&) {
+        enter();
+        EXPECT_FALSE(ok);
+        temp_left = test::exists(temp);
+        --inside;
+        ++done;
+    });
+    ASSERT_TRUE(bring_up(p));
+    ASSERT_OK(p.send->send_file(p.server->local_id(), src));
+    ASSERT_TRUE(wait_for([&] { return done == 1; }));
+    std::this_thread::sleep_for(50ms);
+    EXPECT_TRUE(temp_seen.load());
+    EXPECT_FALSE(temp_left.load());
+    EXPECT_EQ(together.load(), 0);
+    EXPECT_EQ(after.load(), 0);
+    EXPECT_EQ(done.load(), 1);
+    test::remove(src);
+}
+
+// The pause overtakes the answer to the offer, which is given on another thread.
+TEST(FilexferTest, AcceptedAndPausedAtOnce) {
+    const std::string src = librats_test::scratch_name("ft_ap_src"), dst = librats_test::scratch_name("ft_ap_dst");
+    const auto content = make_pattern(300 * 1024);
+    ASSERT_OK(test::write_file(src, content));
+    Pair p = make_pair();
+    std::atomic<bool> done{false}, ok{false}, paused{false};
+    p.recv->on_offer([&](const FileTransfer::Offer& o) {
+        EXPECT_OK(p.recv->accept(o.from, o.id, dst));
+        EXPECT_OK(p.recv->pause(o.from, o.id));
+        paused = true;
+    });
+    p.recv->on_complete([&](const PeerId&, uint64_t, bool success, const std::string&) { ok = success; done = true; });
+    ASSERT_TRUE(bring_up(p));
+    const auto id = p.send->send_file(p.server->local_id(), src);
+    ASSERT_OK(id);
+    ASSERT_TRUE(wait_for([&] { return paused.load(); }));
+    // Paused there too, and not before long: a resume from that side is then accepted.
+    EXPECT_TRUE(wait_for([&] { return p.send->resume(p.server->local_id(), *id).has_value(); }));
+    EXPECT_TRUE(wait_for([&] { return done.load(); }));
+    EXPECT_TRUE(ok.load());
+    EXPECT_EQ(read_all(dst), content);
+    test::remove(src);
+    test::remove(dst);
+}
+
+// A sender that cannot go on says so, and the receiver does not wait for its timeout.
+TEST(FilexferTest, AFileGoneMissingEndsBothSides) {
+    const std::string src = librats_test::scratch_name("ft_gone_src"), dst = librats_test::scratch_name("ft_gone_dst");
+    ASSERT_OK(test::write_file(src, make_pattern(1000)));
+    Pair p = make_pair();
+    std::atomic<int> failed{0};
+    const auto count = [&](const PeerId&, uint64_t, bool ok, const std::string&) { if (!ok) ++failed; };
+    p.recv->on_offer([&](const FileTransfer::Offer& o) {
+        test::remove(src);
+        EXPECT_OK(p.recv->accept(o.from, o.id, dst));
+    });
+    p.recv->on_complete(count);
+    p.send->on_complete(count);
+    ASSERT_TRUE(bring_up(p));
+    ASSERT_OK(p.send->send_file(p.server->local_id(), src));
+    EXPECT_TRUE(wait_for([&] { return failed == 2; }, 10s));
+    EXPECT_FALSE(test::exists(dst));
+}
+
+// Deadlines: an offer nobody answers, seen from both sides, and a receiver that falls silent.
+TEST(FilexferTest, WhatStandsStillIsGivenUp) {
+    const std::string src = librats_test::scratch_name("ft_still");
+    ASSERT_OK(test::write_file(src, make_pattern(1000)));
+    FileTransfer::Config config;
+    config.offer_timeout_secs = 1;
+    config.transfer_timeout_secs = 1;
+    Node node(listening_config());
+    auto* files = node.add_subsystem(std::make_unique<FileTransfer>(config));
+    std::mutex m;
+    std::vector<std::string> ended;
+    files->on_offer([](const FileTransfer::Offer&) {});
+    files->on_complete([&](const PeerId&, uint64_t, bool ok, const std::string& path) {
+        EXPECT_FALSE(ok);
+        const std::lock_guard<std::mutex> lock(m);
+        ended.push_back(path);
+    });
+    ASSERT_OK(node.start());
+    test::RawPeer raw(MessageType::FileChunk);
+    raw.connect(node);
+
+    raw.send(node, raw_offer(1, false, 5, {{"f", 5}}));
+    EXPECT_EQ(raw.next(), raw_message(2, 1, {0})) << "ignored by the application: rejected";
+    const auto id = files->send_file(raw.id(), src);
+    ASSERT_OK(id);
+    EXPECT_EQ(raw.next()[0], 1);
+    EXPECT_EQ(raw.next(), raw_message(7, *id)) << "ignored by the receiver: taken back";
+    const auto next = files->send_file(raw.id(), src);
+    ASSERT_OK(next);
+    EXPECT_EQ(raw.next()[0], 1);
+    raw.send(node, raw_message(2, *next, {1}));
+    EXPECT_EQ(raw.next()[0], 3);
+    EXPECT_EQ(raw.next()[0], 4);
+    EXPECT_EQ(raw.next(), raw_message(7, *next)) << "accepted, and then silence";
+    EXPECT_TRUE(wait_for([&] { const std::lock_guard<std::mutex> lock(m); return ended.size() == 3; }));
+    {
+        const std::lock_guard<std::mutex> lock(m);
+        EXPECT_EQ(ended, (std::vector<std::string>{"", src, src}));
+    }
+    node.stop();
+    test::remove(src);
+}
+
+// A node stopped with transfers under way stops at once, leaves no temporary files, and transfers
+// again once it is started again.
+TEST(FilexferTest, StopsInTheMiddleAndStartsAgain) {
+    const std::string src = librats_test::scratch_name("ft_mid_src"), dst = librats_test::scratch_name("ft_mid_dst");
+    const std::string temps = librats_test::scratch_name("ft_mid_temp");
+    const auto content = make_pattern(8 * 1024 * 1024);
+    ASSERT_OK(test::write_file(src, content));
+    Node receiver(listening_config());
+    auto* receive = receiver.add_subsystem(std::make_unique<FileTransfer>(temps));
+    std::atomic<int> accepted{0}, ok{0};
+    std::atomic<bool> moving{false};
+    receive->on_offer([&](const FileTransfer::Offer& o) {
+        EXPECT_OK(receive->accept(o.from, o.id, dst + std::to_string(++accepted)));
+    });
+    receive->on_progress([&](const FileTransfer::Progress&) { moving = true; });
+    receive->on_complete([&](const PeerId&, uint64_t, bool success, const std::string&) { if (success) ++ok; });
+    for (int round = 0; round < 3; ++round) {
+        SCOPED_TRACE(round);
+        ASSERT_OK(receiver.start());
+        Node sender(dialing_config());
+        auto* send = sender.add_subsystem(std::make_unique<FileTransfer>("."));
+        ASSERT_OK(sender.start());
+        sender.connect("127.0.0.1", receiver.listen_port());
+        ASSERT_TRUE(wait_for([&] { return sender.peer_count() == 1 && receiver.peer_count() == 1; }));
+        moving = false;
+        ok = 0;
+        for (int i = 0; i < 3; ++i) ASSERT_OK(send->send_file(receiver.local_id(), src));
+        ASSERT_TRUE(wait_for([&] { return moving.load(); }));
+        if (round == 2) {
+            EXPECT_TRUE(wait_for([&] { return ok == 3; }));
+            EXPECT_EQ(read_all(dst + std::to_string(accepted)), content);
+        }
+        const auto before = std::chrono::steady_clock::now();
+        if (round == 1) sender.stop();
+        receiver.stop();
+        EXPECT_LT(std::chrono::steady_clock::now() - before, 2s);
+        EXPECT_TRUE(std::filesystem::is_empty(temps));
+    }
+    for (int i = 1; i <= accepted; ++i) test::remove(dst + std::to_string(i));
+    test::remove(src);
+    test::remove(temps);
+}

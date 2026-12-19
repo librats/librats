@@ -1129,10 +1129,7 @@ void StorageManager::schedule_snapshot(const PeerId& peer, bool requested_by_pee
 //=============================================================================
 
 void StorageManager::sync_thread_loop() {
-    // How long to leave a link that had no room before asking it again. There is
-    // no event for bytes a caller handed over that the reactor never had to
-    // queue, so writability is polled rather than waited on — see
-    // PeerNetwork::peer_writable.
+    // How long to leave a link that had no room before asking it again.
     constexpr auto kBlockedPoll = std::chrono::milliseconds(20);
     const auto     never        = (std::chrono::steady_clock::time_point::max)();
 

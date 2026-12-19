@@ -91,14 +91,27 @@ public:
     /// it moved. Applies only while `route` is still the peer's live route.
     void set_endpoint(const PeerId& id, PeerRoute route, std::optional<Address> endpoint);
 
+    /// What callers of send() have handed over to a peer's reactor that it has not
+    /// taken up yet. The queue itself lives on the reactor thread and Entry::writable
+    /// only ever reports what the reactor has already seen, so a caller in a tight
+    /// loop could hand over megabytes before a single one of them was counted.
+    /// Charged by the caller and discharged by the reactor task, so the answer to
+    /// "is there room?" covers both halves.
+    struct InTransit {
+        std::atomic<size_t> bytes{0};
+        /// Somebody was told "no room" and waits to hear of an opening. Set by the
+        /// caller, taken back by whoever reports one (Node::Impl::has_room).
+        std::atomic<bool> refused{false};
+    };
+
     /// A peer's live route together with whether its send queue has room, in one
     /// lookup — the send path needs both and should not pay for two.
     struct Destination {
         PeerRoute route;
         bool writable = true;
-        /// The peer's in-transit counter (see Entry::owed). Shared, not copied,
-        /// so the caller charges the same counter the reactor task discharges.
-        std::shared_ptr<std::atomic<size_t>> owed;
+        /// Shared, not copied, so the caller charges the same counter the reactor
+        /// task discharges.
+        std::shared_ptr<InTransit> in_transit;
     };
     std::optional<Destination> destination(const PeerId& id) const;
 
@@ -150,13 +163,9 @@ private:
         /// does not own. Advisory by nature — it is a snapshot of a queue that is
         /// draining as it is read, which is exactly what a backpressure hint is.
         bool writable = true;
-        /// Bytes handed to the owning reactor by send() that it has not taken up
-        /// yet. The queue itself lives on the reactor thread and `writable` above
-        /// only ever reports what the reactor has already seen — so a caller in a
-        /// tight loop could hand over megabytes before a single one of them was
-        /// counted. This is that backlog, incremented by the caller and decremented
-        /// by the reactor task, so the answer covers both halves.
-        std::shared_ptr<std::atomic<size_t>> owed = std::make_shared<std::atomic<size_t>>(0);
+        /// The peer's, whatever link it is on: it goes over to the one that replaces
+        /// this.
+        std::shared_ptr<InTransit> in_transit = std::make_shared<InTransit>();
         /// Latest path sample of the live route; `valid` false until one arrives.
         PathStats path{};
     };

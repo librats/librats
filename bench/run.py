@@ -10,7 +10,7 @@ them, and the arguments each suite ran with. Run it again on the same machine
 after a change and hand both directories to compare.py.
 
 Repetitions are per suite: the micro-suites are cheap and get more rounds, the
-live ones (bench_transport, bench_node) are slow and noisy and get fewer, and
+live ones (bench_transport, bench_file, bench_node) are slow and noisy and get fewer, and
 bench_path is deterministic by construction (one seed is one reference run).
 """
 
@@ -34,8 +34,9 @@ SUITES = {
     "bench_path": [],
     "bench_node": [],
     "bench_transport": [],
+    "bench_file": [],
 }
-LIVE = {"bench_transport", "bench_node"}
+LIVE = {"bench_transport", "bench_file", "bench_node"}
 DETERMINISTIC = {"bench_path"}
 
 
@@ -61,7 +62,7 @@ def main():
     ap.add_argument("--out", required=True, help="directory to write the results to")
     ap.add_argument("--repetitions", type=int, default=7, help="rounds for the micro-suites (default 7)")
     ap.add_argument("--live-repetitions", type=int, default=3,
-                    help="rounds for bench_transport and bench_node (default 3)")
+                    help="rounds for bench_transport, bench_file and bench_node (default 3)")
     ap.add_argument("--only", nargs="*", default=None, help="run only these suites")
     ap.add_argument("--skip", nargs="*", default=[], help="skip these suites")
     args = ap.parse_args()

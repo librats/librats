@@ -23,7 +23,8 @@
  * enabling after start returns RATS_ERR_ALREADY_STARTED.
  *
  * Threading: every call may be made from any thread. Callbacks run on an
- * internal reactor thread — keep them short and never block in them. Register
+ * internal reactor thread (file progress and completion on a pool thread) — keep
+ * them short and never block in them. Register
  * them before rats_start(); the node-level ones refuse afterwards
  * (RATS_ERR_ALREADY_STARTED). Strings and structs handed to a callback are valid
  * only for the duration of the call. A callback must not stop or destroy its own
@@ -378,7 +379,8 @@ RATS_API rats_error_t rats_on_peer_disconnected(rats_t node, rats_disconnect_cb 
  *  rats_connect() or by a discovery subsystem. `address` is "ip:port"; a dial by
  *  hostname is not reported. */
 RATS_API rats_error_t rats_on_dial_failed(rats_t node, rats_dial_failed_cb cb, void* user);
-/** A peer whose queue had filled has drained back under its mark. */
+/** There is room for a peer again. Follows every rats_peer_writable() that
+ *  returned 0 for a connected peer, or its disconnect does. */
 RATS_API rats_error_t rats_on_peer_writable(rats_t node, rats_peer_cb cb, void* user);
 /** A path sample of every connected peer, every path_sample_ms (100 ms if 0).
  *  Registering one turns sampling on. Runs once per peer per interval. */

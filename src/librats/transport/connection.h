@@ -168,7 +168,7 @@ public:
     bool writable() const noexcept { return !over_low_water_; }
 
     /// Adopt the peer's in-transit counter: bytes a caller has handed to this
-    /// reactor that have not reached send() yet (see PeerTable::Entry::owed).
+    /// reactor that have not reached send() yet (see PeerTable::InTransit).
     ///
     /// They are as much of the backlog as the queue itself — held in the reactor's
     /// task queue rather than in the transport, and on their way here — so the marks
@@ -176,8 +176,8 @@ public:
     /// would answer separately: a caller told "no room" because its charge crossed
     /// the mark would be waiting for an opening from a queue that never crossed
     /// anything, and so would never be told the room came back.
-    void set_in_transit(std::shared_ptr<const std::atomic<size_t>> owed) noexcept {
-        in_transit_ = std::move(owed);
+    void set_in_transit(std::shared_ptr<const std::atomic<size_t>> bytes) noexcept {
+        in_transit_ = std::move(bytes);
     }
 
     /// What this connection is carrying: queued in the transport plus still on its

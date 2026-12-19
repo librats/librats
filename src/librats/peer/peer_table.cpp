@@ -85,7 +85,7 @@ PeerTable::AddOutcome PeerTable::add(const PeerInfo& info, PeerRoute route, bool
     //                        stale or already dead, so the newcomer is the live one.
     if (prevails(info, cur.info, prefer_outbound)) {
         const PeerRoute loser = cur.route;
-        cur = Entry{.info = info, .route = route};
+        cur = Entry{.info = info, .route = route, .in_transit = cur.in_transit};
         return {.result = AddResult::Replaced, .close = loser};
     }
     return {.result = AddResult::Rejected,
@@ -121,7 +121,7 @@ bool PeerTable::supersede(const PeerInfo& info, PeerRoute current, PeerRoute rou
     if (it == peers_.end() || it->second.route != current) {
         return false;
     }
-    it->second = Entry{.info = info, .route = route};
+    it->second = Entry{.info = info, .route = route, .in_transit = it->second.in_transit};
     return true;
 }
 
@@ -131,8 +131,9 @@ std::optional<PeerTable::Destination> PeerTable::destination(const PeerId& id) c
     if (it == peers_.end()) {
         return std::nullopt;
     }
-    return Destination{
-        .route = it->second.route, .writable = it->second.writable, .owed = it->second.owed};
+    return Destination{.route = it->second.route,
+                       .writable = it->second.writable,
+                       .in_transit = it->second.in_transit};
 }
 
 bool PeerTable::all_writable() const {
@@ -147,6 +148,9 @@ void PeerTable::set_writable(const PeerId& id, PeerRoute route, bool writable) {
         return;
     }
     it->second.writable = writable;
+    if (writable) {
+        it->second.in_transit->refused = false; // the caller reports this opening
+    }
 }
 
 bool PeerTable::set_path(const PeerId& id, PeerRoute route, const PathStats& stats) {

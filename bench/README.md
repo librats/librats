@@ -33,6 +33,7 @@ bench/
 │   │                        (loopback, or between two hosts over a real path)
 │   ├── bench_path.cpp    the datagram transport against a modelled path —
 │   │                     delay, drop-tail queue and loss, in virtual time
+│   ├── bench_file.cpp    FileTransfer between two live Nodes over loopback
 │   └── bench_node.cpp    a node doing nothing: threads, wakeups, CPU, start/stop
 ├── run.py            run every suite, keep the JSON (one directory per run)
 ├── compare.py        compare two such directories, with the rounds' spread
@@ -484,6 +485,20 @@ meant to burn nearly nothing over a few seconds; read `cycles_per_s` there.
 `--idle=<s>` sets the idle window (5 s), `--settle=<s>` the wait after `start()`
 before it (2 s).
 
+## The file suite — `bench_file`
+
+`FileTransfer` end to end: two nodes over loopback, one sending files to the other,
+read, hashed, encrypted, sent, written, hashed again and moved into place. The files
+are in the system's cache, so it measures the code and not a disk.
+
+| record | workload |
+|---|---|
+| `one<tcp>`, `one<udp>` | one file of `--mib=<n>` (256) |
+| `many<tcp>` | sixteen at once, the same bytes in all |
+| `tree<tcp>` | a directory of 2000 files of 4 KiB: what is done per file |
+
+Each gives the time per MiB, and `mb_per_s` and `cpu_s_per_gib` (both ends together).
+
 ## Comparing builds — `run.py`, `compare.py`
 
 ```bash
@@ -496,7 +511,7 @@ python bench/compare.py bench/results/<label> bench/results/<label2>
 `run.py` runs every suite it finds with JSON output and writes
 `<suite>.json`, the console report `<suite>.txt`, and `meta.json` (commit, dirty
 tree, compiler, machine, arguments). The micro-suites get 7 rounds, the live
-ones (`bench_transport`, `bench_node`) 3, and `bench_path` one, since it is
+ones (`bench_transport`, `bench_file`, `bench_node`) 3, and `bench_path` one, since it is
 deterministic.
 
 `compare.py` matches records by name and compares the median of their rounds.

@@ -211,12 +211,8 @@ public:
     /// actually looked at what it was given, rather than being told "go on"
     /// because nothing observable has changed yet.
     ///
-    /// It stays a hint about a queue that drains as it is read, so the ordinary
-    /// flow is unchanged: the signal to stop is the return of send(), and the
-    /// signal to resume is on_peer_writable. This is for a caller that must wait
-    /// for room on a thread of its own — the event alone cannot serve it, because
-    /// a queue that filled *only* with bytes still in transit never crossed
-    /// anything on the connection and so raises no event when they drain.
+    /// It stays a hint about a queue that drains as it is read. A false from here
+    /// is followed by on_peer_writable, as a false from send() is.
     bool peer_writable(const PeerId& id) const override;
 
     // — events (register before start(); invoked on a reactor thread). Multiple
@@ -227,10 +223,10 @@ public:
     void on_peer_disconnected(PeerDisconnectHandler cb) override;
     /// Subscribe to failed-outbound-dial events. The handler runs on a reactor thread.
     void on_dial_failed(DialFailedHandler cb) override;
-    /// Subscribe to "this peer can be written to again" — fired when a peer whose
-    /// send queue had filled past its mark has drained back under it. The other
-    /// half of send() returning false; an application that never checks that
-    /// return never needs this. The handler runs on a reactor thread.
+    /// Subscribe to "this peer can be written to again". The other half of send()
+    /// or peer_writable() returning false for a connected peer: each such answer is
+    /// followed by this, once there is room, or by the disconnect. It may also come
+    /// when nobody was refused. The handler runs on a reactor thread.
     void on_peer_writable(PeerEventHandler cb) override;
     /// Subscribe to "this peer's traffic moved to another connection" (see
     /// PeerNetwork::on_peer_rerouted). The handler runs on a reactor thread.

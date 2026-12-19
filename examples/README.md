@@ -30,7 +30,7 @@ cmake --build build-examples -j
 | `chat`        | `01_chat.cpp`                 | A bare `Node`: encrypted transport + raw channel messaging, manual dialing. |
 | `pubsub`      | `02_pubsub.cpp`               | The `PubSub` (GossipSub) subsystem — topic mesh that relays across hops. |
 | `typed_messaging` | `03_typed_messaging.cpp`  | `MessageJson` typed JSON messages, keyed by the authenticated sender. |
-| `file_transfer` | `04_file_transfer.cpp`      | `FileTransfer` — streaming a file with CRC32/SHA-256 integrity + progress. |
+| `file_transfer` | `04_file_transfer.cpp`      | `FileTransfer` — streaming a file with a SHA-256 integrity check + progress. |
 | `dht_discovery` | `05_dht_discovery.cpp`      | `DhtDiscovery` — automatic peer discovery over the Kademlia DHT. |
 | `bittorrent_download` | `06_bittorrent_download.cpp` | Downloading a magnet link (requires `RATS_BITTORRENT`). |
 | `backpressure` | `07_backpressure.cpp`        | Streaming flat out without being dropped: `send()`'s return value, `on_peer_writable`, and what ignoring them costs. |

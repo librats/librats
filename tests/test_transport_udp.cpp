@@ -1297,6 +1297,47 @@ TEST(TransportUdpTest, PeerWritableWeighsBytesTheReactorHasNotTakenUpYet) {
     server.stop();
 }
 
+// Whoever is told "no room" is told when there is room again, however the two threads fall: the
+// bytes that made it "no" may be gone by the time the answer arrives.
+TEST(TransportUdpTest, NoRoomIsAlwaysFollowedByAnOpening) {
+    for (const TransportKind wire : {TransportKind::Tcp, TransportKind::Udp}) {
+        SCOPED_TRACE(to_string(wire));
+        NodeConfig server_cfg = base_config();
+        NodeConfig client_cfg = base_config();
+        client_cfg.enable_listen = false;
+        client_cfg.preferred_transport = wire;
+        client_cfg.transport_fallback_ms = 0;
+        client_cfg.send_queue_limit = 1024 * 1024;  // "no" from 256 KiB on
+        Node server(server_cfg), client(client_cfg);
+        server.on("bulk", [](const Peer&, ByteView) {});
+        std::atomic<int> openings{0}, lost{0};
+        client.on_peer_writable([&](const Peer&) { ++openings; });
+        client.on_peer_disconnected([&](const PeerId&, CloseReason) { ++lost; });
+        ASSERT_OK(server.start());
+        ASSERT_OK(client.start());
+        client.connect("127.0.0.1", server.listen_port());
+        ASSERT_TRUE(wait_for([&] { return client.peer_count() == 1 && server.peer_count() == 1; }));
+
+        const PeerId peer = client.peers().front().id;
+        const std::string chunk(60 * 1024, 'c');
+        const auto end = std::chrono::steady_clock::now() + 1s;
+        int refused = 0;
+        while (std::chrono::steady_clock::now() < end) {
+            const int seen = openings;
+            if (client.send(peer, "bulk", ByteView(chunk))) continue;
+            ++refused;
+            const auto limit = std::chrono::steady_clock::now() + 5s;
+            while (openings == seen && std::chrono::steady_clock::now() < limit) std::this_thread::yield();
+            ASSERT_GT(openings.load(), seen) << "refusal " << refused << " was never taken back; room now: "
+                                             << client.peer_writable(peer);
+        }
+        EXPECT_GT(refused, 0);
+        EXPECT_EQ(lost.load(), 0);
+        client.stop();
+        server.stop();
+    }
+}
+
 TEST(TransportUdpTest, TwoNodesConnectOverUdp) {
     NodeConfig server_cfg = base_config();
     server_cfg.enable_tcp = false;              // UDP is the only way in

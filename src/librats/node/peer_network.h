@@ -99,18 +99,15 @@ public:
     // There is no on_peer_disconnected for a connection that never came up, so this
     // is the only signal a redial policy gets that an in-flight dial has resolved.
     virtual void                on_dial_failed(DialFailedHandler handler) = 0;
-    /// A peer whose send queue had filled up has drained back under its mark, so
-    /// sending to it may resume. The counterpart of send() returning false; a
-    /// subsystem that never checks that return never needs this either. Runs on a
+    /// There is room for a peer again. Every send() or peer_writable() answered
+    /// false for a connected peer is followed by this, or by its disconnect, so a
+    /// sender may stop and simply wait (the answer may overtake it: note that you
+    /// wait before you ask). It may also come when nobody was refused. Runs on a
     /// reactor thread. Default: not offered (nothing subscribes).
     virtual void                on_peer_writable(PeerEventHandler /*handler*/) {}
     /// The same question send() answers — "has this peer room for more?" — asked
-    /// without sending anything. For a subsystem that paces a long fan-out from a
-    /// thread of its own (StorageManager streaming a snapshot): the event alone
-    /// cannot serve it, because a queue filled *only* with bytes handed to send()
-    /// that the reactor has not taken up yet never crossed anything on the
-    /// connection, so nothing raises on_peer_writable when they drain. Safe to
-    /// poll — it weighs those in-flight bytes too. False for an unknown peer.
+    /// without sending anything, weighing the bytes still on their way to the
+    /// reactor too. False for an unknown peer.
     /// Default: always writable, all a mock that merely moves messages can claim.
     virtual bool                peer_writable(const PeerId& /*id*/) const { return true; }
     /// A connected peer's traffic moved to another connection: a cross-connect or a

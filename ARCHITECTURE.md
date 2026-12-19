@@ -561,7 +561,7 @@ Everything below is opt-in. Attach only what you need.
 | **`DhtDiscovery`** (`subsystems/dht_discovery.h`) | Peer discovery over a Kademlia DHT — announces the port peers are to dial under a discovery hash (or several: `Config::keys`, changed as it runs by `set_keys()`, each announced, searched or both, a key new at once; nothing asked of a DHT that knows no node yet, so no announce is lost to the bootstrap; its own addresses, as a key it announces and searches hands them back, never dialed: `is_own()`) — over IPv4 the one the router forwards (`PortMapped`), else the one STUN sees the shared datagram socket at (asked from that socket, `ReflexiveAddressService`), else the listen port — and searches for peers, then dials them; one found and not connected is punched (`DialProfile::punch()`) every 5 s for two minutes after it was first found (or last found connected: a link that went is dialed for anew), found again or not, and after that once a round for as long as the DHT hands it out (`Redials`), so two nodes behind NATs that keep a port to every peer alike get through as their dials cross — one that comes online later at an address found before as well. Dual-stack IPv4/IPv6 (BEP 32). Compatible with the BitTorrent Mainline DHT. | own UDP/KRPC network; `network.connect()`; uses `DialService` + `ReflexiveAddressService`; publishes `DhtService` |
 | **`MdnsDiscovery`** (`subsystems/mdns_discovery.h`) | Local-network discovery via multicast DNS. Advertises the node as an mDNS service (named from its `PeerId`) and browses for the same service type, dialing what it finds. | multicast DNS; `network.connect()` |
 | **`PubSub`** (`subsystems/pubsub.h`) | A full **GossipSub** implementation: topic-based publish/subscribe with a per-topic mesh, eager forwarding, and lazy-pull recovery (IHAVE/IWANT). Runs its own heartbeat thread. | owns `MessageType::Gossip` |
-| **`FileTransfer`** (`subsystems/file_transfer.h`) | Bidirectional file/directory streaming with per-chunk CRC32 + whole-file SHA-256, backpressure, pause/resume/cancel, offer/accept, atomic finalize (temp file → rename). | owns `MessageType::FileChunk` |
+| **`FileTransfer`** (`subsystems/file_transfer.h`) | Files and directories streamed to a peer: offer/accept, whole-file SHA-256, pause/resume/cancel, continuing an interrupted file, atomic finalize (temp file → rename). A transfer has no thread: its work is done in short steps on the node's pool, and one that waits (for its window, or for room on the link) holds up no other. | owns `MessageType::FileChunk` |
 | **`PingService`** (`subsystems/ping_service.h`) | Liveness + RTT: periodically pings peers, who echo back, measuring round-trip time. | owns `MessageType::Ping` |
 | **`PortMappingService`** (`subsystems/port_mapping_service.h`) | Auto-forwards the listen port through the home router via **UPnP IGD** and **NAT-PMP** (both, in parallel). Each mapping with a public address is told on the EventBus (`PortMapped`), for discovery to announce. | NAT protocols; reads `listen_port()`; emits `PortMapped` |
 | **`HolePunch`** (`subsystems/hole_punch.h`) | UDP hole punching. Arranges through a shared peer that two NATed nodes dial each other at the same instant (the timing derived from the relayed round trip, as in DCUtR), so each side's outbound Initial opens the mapping the other's needs. The punch packet is the ordinary dial's Initial under a denser retry profile — no new wire format below the rendezvous. Published as `HolePunchService` so a discovery module can hand over an id it could not reach. | owns `MessageType::Punch`; uses `DialService` + `ExternalAddressService`; provides `HolePunchService` |
@@ -594,10 +594,11 @@ crashes under load. The rules:
 
 1. **Every event callback runs on a reactor thread.** `on_peer_connected`,
    `on_peer_disconnected`, `on("channel", …)`, every `on(MessageType, …)` handler
-   — all of them. So:
+   — all of them. (The exception: `FileTransfer` reports progress and completion
+   from the node's pool.) So:
    - **Register them before `start()`.** After `start()` the reactors are live.
    - **Keep them non-blocking.** A handler that blocks stalls every other
-     connection on that reactor. Offload heavy work to your subsystem's own thread.
+     connection on that reactor. Blocking work goes on the node's pool (rule 5).
    - **Don't assume which thread you're on** beyond "a reactor thread."
 
 2. **`connect` / `send` / `broadcast` are non-blocking and thread-safe.** They post

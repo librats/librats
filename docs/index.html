@@ -236,7 +236,7 @@
                         <i class="fas fa-file"></i>
                     </div>
                     <h3>File and Directory Transfer</h3>
-                    <p>Files streamed in order with bounded memory, whole directories as one transfer. Per-chunk CRC32 and a whole-file SHA-256 are verified before the file lands. Offer/accept, progress, pause, resume and cancel.</p>
+                    <p>Files streamed in order with bounded memory, whole directories as one transfer. A whole-file SHA-256 is verified before the file lands. Offer/accept, progress, pause, resume and cancel.</p>
                     <div class="feature-badge">Verified</div>
                 </div>
                 <div class="feature-card">
@@ -541,8 +541,8 @@ int main() {
         }
     });
 
-    // Auto-accept incoming offers into ./downloads. Per-chunk CRC32 and a
-    // whole-file SHA-256 are verified before each file is moved into place.
+    // Auto-accept incoming offers into ./downloads. A whole-file
+    // SHA-256 is verified before each file is moved into place.
     files-&gt;on_offer([&](const FileTransfer::Offer& offer) {
         std::cout &lt;&lt; "📥 Incoming: " &lt;&lt; offer.name
                   &lt;&lt; " from " &lt;&lt; offer.from.short_hex() &lt;&lt; std::endl;

@@ -109,10 +109,16 @@ public:
     std::optional<PeerRoute> datagram_route(const PeerId& id) const;
 
     Peer make_peer(const PeerId& id, PeerRoute route) { return Peer(id, route, node_); }
-    /// Queue one message on a peer's route, from any thread: `owed` is the peer's
-    /// in-transit counter, already charged for it.
-    void route_send(PeerRoute route, FrameHeader header, Bytes payload, Deadline deadline,
-                    uint64_t tag, uint8_t rank, std::shared_ptr<std::atomic<size_t>> owed);
+    /// Queue one message on a peer's route, from any thread. `dest.in_transit` is
+    /// charged for it already.
+    void route_send(const PeerId& to, const PeerTable::Destination& dest, FrameHeader header,
+                    Bytes payload, SendOptions options);
+    /// Whether `to`, seen at `dest`, takes more. After a "no", on_peer_writable
+    /// follows as soon as it does, or the peer is gone.
+    bool has_room(const PeerId& to, const PeerTable::Destination& dest) const;
+    /// On a reactor thread, when what is on its way to a peer became less or the peer
+    /// moved to another link: tells on_peer_writable if somebody waits for that.
+    void report_opening(const PeerId& id);
     /// The send behind both public overloads.
     bool send_to(const PeerId& to, FrameHeader header, ByteView payload, SendOptions options);
     bool broadcast_all(FrameHeader header, ByteView payload, SendOptions options);
@@ -879,11 +885,10 @@ bool Node::Impl::send_to(const PeerId& to, FrameHeader header, ByteView payload,
     // Charged before the hand-off and discharged by the reactor task, so a caller
     // in a tight loop is answered on what it has actually offered rather than on
     // what the reactor has managed to look at so far.
-    const size_t in_transit =
-        dest->owed->fetch_add(payload.size(), std::memory_order_relaxed) + payload.size();
-    route_send(dest->route, header, payload.to_bytes(), deadline_of(options), tag_of(options),
-               rank_of(options), dest->owed);
-    return dest->writable && in_transit <= send_low_water();
+    dest->in_transit->bytes += payload.size();
+    const bool room = has_room(to, *dest);
+    route_send(to, *dest, header, payload.to_bytes(), options);
+    return room;
 }
 
 bool Node::Impl::broadcast_all(FrameHeader header, ByteView payload, SendOptions options) {
@@ -908,33 +913,53 @@ bool Node::Impl::broadcast_all(FrameHeader header, ByteView payload, SendOptions
 
 bool Node::Impl::peer_writable(const PeerId& id) const {
     const auto dest = peers_.destination(id);
-    if (!dest) return false;
-    // Both halves of the backlog, exactly as send() weighs them: what the reactor
-    // has already queued (`writable`) *and* what a caller has handed over that the
-    // reactor has not taken up yet (`owed`). Reporting only the first would answer
-    // "there is room" to a caller that has just filled the queue itself and is
-    // waiting to hear otherwise — the queue it filled has not been looked at yet,
-    // so nothing about it has changed, and no event is coming either.
-    return dest->writable &&
-           dest->owed->load(std::memory_order_relaxed) <= send_low_water();
+    return dest && has_room(id, *dest);
+}
+
+bool Node::Impl::has_room(const PeerId& to, const PeerTable::Destination& dest) const {
+    // Both halves of the backlog: what the reactor has already queued (`writable`)
+    // *and* what a caller has handed over that the reactor has not taken up yet.
+    // Reporting only the first would answer "there is room" to a caller that has
+    // just filled the queue itself.
+    const auto room = [this](const PeerTable::Destination& d) {
+        return d.writable && d.in_transit->bytes <= send_low_water();
+    };
+    if (room(dest)) return true;
+    // Asked again once it is known that somebody waits: what made it "no" may have
+    // gone in between, with nobody to tell.
+    dest.in_transit->refused = true;
+    const auto now = peers_.destination(to);
+    return now && room(*now);
+}
+
+void Node::Impl::report_opening(const PeerId& id) {
+    const auto dest = peers_.destination(id);
+    if (!dest || !dest->writable || dest->in_transit->bytes > send_low_water()) return;
+    if (!dest->in_transit->refused.exchange(false)) return;
+    // Posted, never called from here: this may be inside the very send() that was
+    // answered "no", on a thread holding locks of its caller's.
+    reactors_->by_index(dest->route.reactor).post([this, id] {
+        if (const auto route = peers_.route(id)) peer_writable_.call(make_peer(id, *route));
+    });
 }
 
 // ── Routed send/close (used by Node and Peer) ───────────────────────────────
 
-void Node::Impl::route_send(PeerRoute route, FrameHeader header, Bytes payload, Deadline deadline,
-                      uint64_t tag, uint8_t rank, std::shared_ptr<std::atomic<size_t>> owed) {
-    Reactor& reactor = reactors_->by_index(route.reactor);
-    ConnId conn = route.conn;
-    reactor.execute([&reactor, conn, header, payload = std::move(payload), deadline, tag, rank,
-                     owed = std::move(owed)] {
+void Node::Impl::route_send(const PeerId& to, const PeerTable::Destination& dest, FrameHeader header,
+                            Bytes payload, SendOptions options) {
+    Reactor& reactor = reactors_->by_index(dest.route.reactor);
+    reactor.execute([this, &reactor, conn = dest.route.conn, to, header, payload = std::move(payload),
+                     deadline = deadline_of(options), tag = tag_of(options), rank = rank_of(options),
+                     in_transit = dest.in_transit] {
         // Discharged whether or not the connection is still there, and *before*
         // the frame is queued rather than after: from here on these bytes are
         // counted by the send queue instead, and the connection weighs both
         // together (Connection::backlog). Discharging afterwards would leave a
         // window where they were counted twice — and, worse, one where they were
         // counted by neither, which is what an opening must never be reported on.
-        if (owed) owed->fetch_sub(payload.size(), std::memory_order_relaxed);
+        in_transit->bytes -= payload.size();
         if (auto* c = reactor.find(conn)) c->send(header, ByteView(payload), deadline, tag, rank);
+        if (in_transit->refused && in_transit->bytes <= send_low_water()) report_opening(to);
     });
 }
 
@@ -1069,6 +1094,7 @@ void Node::Impl::on_established(Connection& conn) {
         DEGITX_LOG_INFO(kLogNode, "Peer {} moved to another link (over {})",
                         conn.remote_id().short_hex(), to_string(conn.transport()));
         peer_rerouted_.call(make_peer(conn.remote_id(), route));
+        report_opening(conn.remote_id());
     }
 }
 
@@ -1080,7 +1106,7 @@ void Node::Impl::take_up(Connection& conn) {
     // route check keeps the loser of a race off the survivor's counter.
     const auto dest = peers_.destination(conn.remote_id());
     if (!dest || dest->route != PeerRoute{conn.reactor_index(), conn.id()}) return;
-    conn.set_in_transit(dest->owed);
+    conn.set_in_transit({dest->in_transit, &dest->in_transit->bytes});
     // And the ceiling its sends were given, which goes with the peer.
     uint64_t ceiling = 0;
     {
@@ -1197,6 +1223,7 @@ bool Node::Impl::take_over(const PeerId& id, PeerRoute from, bool close_from) {
         take_up(*conn);
         send_identify(*conn);
         peer_rerouted_.call(make_peer(id, route));
+        report_opening(id);
     });
     return true;
 }
