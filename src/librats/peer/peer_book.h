@@ -55,9 +55,8 @@ public:
     /// that cannot be used (a wrong type, no valid ip and port) is skipped; a file that is not
     /// a JSON array of objects is an error (Errc::parse_error, saying where) and adds nothing.
     Status load();
-    /// Writes the records to the backing file (no-op without a path). The error says what
-    /// failed. Not atomic: a crash during the write can leave a truncated file, which the next
-    /// load() reports and skips.
+    /// Replaces the backing file with the records (no-op without a path). A crash at any point
+    /// leaves the file as it was or as it is to be. The error says what failed.
     Status save() const;
 
     /// A successful connection: refresh timestamps, bump connect_count, clear fails.

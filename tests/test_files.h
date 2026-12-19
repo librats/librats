@@ -8,11 +8,16 @@
 #include <degitx/sys/file.hpp>
 
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
+
+#ifdef _WIN32
+#include <share.h>
+#endif
 
 namespace librats::test {
 
@@ -39,5 +44,34 @@ inline void remove(const std::string& path) {
     std::error_code error;
     std::filesystem::remove_all(fs_path(path), error);
 }
+
+// A file that cannot be read while this exists; but the superuser can on POSIX.
+class Unreadable {
+public:
+    explicit Unreadable(const std::string& path) : path_(fs_path(path)) {
+#ifdef _WIN32
+        open_ = ::_wfsopen(path_.c_str(), L"r", _SH_DENYRW);
+#else
+        std::filesystem::permissions(path_, std::filesystem::perms::none);
+#endif
+    }
+    Unreadable(const Unreadable&) = delete;
+    Unreadable& operator=(const Unreadable&) = delete;
+    ~Unreadable() {
+#ifdef _WIN32
+        if (open_ != nullptr) {
+            std::fclose(open_);
+        }
+#else
+        std::filesystem::permissions(path_, std::filesystem::perms::owner_all);
+#endif
+    }
+
+private:
+    std::filesystem::path path_;
+#ifdef _WIN32
+    std::FILE* open_ = nullptr;
+#endif
+};
 
 } // namespace librats::test

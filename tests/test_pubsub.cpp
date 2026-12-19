@@ -1,10 +1,9 @@
-#include <gtest/gtest.h>
-#include "test_status.h"
-#include "test_paths.h"
-#include "test_raw_peer.h"
+// PubSub: among nodes, and against a peer that speaks its messages by hand.
 
 #include "librats/node/node.h"
 #include "librats/subsystems/pubsub.h"
+
+#include <gtest/gtest.h>
 
 #include <algorithm>
 #include <atomic>
@@ -15,6 +14,12 @@
 #include <thread>
 #include <vector>
 
+#include "test_bytes.h"
+#include "test_meddled_network.h"
+#include "test_paths.h"
+#include "test_raw_peer.h"
+#include "test_status.h"
+
 using namespace librats;
 using namespace std::chrono_literals;
 
@@ -24,13 +29,17 @@ template <typename Pred>
 bool wait_for(Pred pred, std::chrono::milliseconds timeout = 10s) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     while (std::chrono::steady_clock::now() < deadline) {
-        if (pred()) return true;
+        if (pred()) {
+            return true;
+        }
         std::this_thread::sleep_for(1ms);
     }
     return pred();
 }
 
-std::string str(ByteView v) { return std::string(reinterpret_cast<const char*>(v.data()), v.size()); }
+std::string str(ByteView v) {
+    return std::string(reinterpret_cast<const char*>(v.data()), v.size());
+}
 
 NodeConfig listening_config() {
     NodeConfig c;
@@ -73,15 +82,19 @@ TEST(PubSubTest, DeliversAcrossPeers) {
     std::mutex mu;
     std::string got_topic, got_data;
     PeerId got_from;
-    client.ps->subscribe("weather", [&](const PeerId& from, const std::string& topic, ByteView data) {
-        std::lock_guard<std::mutex> lock(mu);
-        got_from = from; got_topic = topic; got_data = str(data);
-    });
+    client.ps->subscribe("weather",
+                         [&](const PeerId& from, const std::string& topic, ByteView data) {
+                             std::lock_guard<std::mutex> lock(mu);
+                             got_from = from;
+                             got_topic = topic;
+                             got_data = str(data);
+                         });
 
     ASSERT_OK(server.node.start());
     ASSERT_OK(client.node.start());
     client.node.connect("127.0.0.1", server.node.listen_port());
-    ASSERT_TRUE(wait_for([&] { return server.node.peer_count() == 1 && client.node.peer_count() == 1; }));
+    ASSERT_TRUE(
+        wait_for([&] { return server.node.peer_count() == 1 && client.node.peer_count() == 1; }));
 
     // The server must learn the client subscribed to "weather" before publishing.
     ASSERT_TRUE(wait_for([&] { return server.ps->peers_for_topic("weather").size() == 1; }))
@@ -89,12 +102,14 @@ TEST(PubSubTest, DeliversAcrossPeers) {
 
     server.ps->publish("weather", ByteView(std::string("sunny")));
 
-    ASSERT_TRUE(wait_for([&] { std::lock_guard<std::mutex> l(mu); return got_data == "sunny"; }))
-        << "message not delivered";
+    ASSERT_TRUE(wait_for([&] {
+        std::lock_guard<std::mutex> l(mu);
+        return got_data == "sunny";
+    })) << "message not delivered";
     {
         std::lock_guard<std::mutex> lock(mu);
         EXPECT_EQ(got_topic, "weather");
-        EXPECT_EQ(got_from, server.node.local_id());  // origin is the publisher
+        EXPECT_EQ(got_from, server.node.local_id()); // origin is the publisher
     }
 
     client.node.stop();
@@ -133,7 +148,7 @@ TEST(PubSubTest, RespectsSubscriptions) {
 
     std::atomic<int> got_a{0}, got_b{0};
     a.ps->subscribe("sports", [&](const PeerId&, const std::string&, ByteView) { got_a++; });
-    b.ps->subscribe("music",  [&](const PeerId&, const std::string&, ByteView) { got_b++; });
+    b.ps->subscribe("music", [&](const PeerId&, const std::string&, ByteView) { got_b++; });
 
     ASSERT_OK(hub.node.start());
     ASSERT_OK(a.node.start());
@@ -168,8 +183,16 @@ TEST(PubSubTest, ForwardsAmongSubscribers) {
     PubSubNode b(dialing_config());
 
     std::atomic<int> got_hub{0}, got_b{0};
-    hub.ps->subscribe("news", [&](const PeerId&, const std::string&, ByteView d) { if (str(d) == "hello") got_hub++; });
-    b.ps->subscribe("news",   [&](const PeerId&, const std::string&, ByteView d) { if (str(d) == "hello") got_b++; });
+    hub.ps->subscribe("news", [&](const PeerId&, const std::string&, ByteView d) {
+        if (str(d) == "hello") {
+            got_hub++;
+        }
+    });
+    b.ps->subscribe("news", [&](const PeerId&, const std::string&, ByteView d) {
+        if (str(d) == "hello") {
+            got_b++;
+        }
+    });
 
     ASSERT_OK(hub.node.start());
     ASSERT_OK(a.node.start());
@@ -203,7 +226,8 @@ TEST(PubSubTest, FormsMeshBetweenSubscribers) {
     ASSERT_OK(server.node.start());
     ASSERT_OK(client.node.start());
     client.node.connect("127.0.0.1", server.node.listen_port());
-    ASSERT_TRUE(wait_for([&] { return server.node.peer_count() == 1 && client.node.peer_count() == 1; }));
+    ASSERT_TRUE(
+        wait_for([&] { return server.node.peer_count() == 1 && client.node.peer_count() == 1; }));
 
     // Each side grafts the other once it learns of the shared subscription.
     ASSERT_TRUE(wait_for([&] {
@@ -221,7 +245,7 @@ TEST(PubSubTest, FormsMeshBetweenSubscribers) {
 // message can only reach a subscriber through the lazy IHAVE → IWANT pull path.
 TEST(PubSubTest, LazyPullDeliversWithoutMesh) {
     PubSub::Config no_mesh = fast_gossip();
-    no_mesh.mesh_low = no_mesh.mesh_target = no_mesh.mesh_high = 0;  // never graft → empty mesh
+    no_mesh.mesh_low = no_mesh.mesh_target = no_mesh.mesh_high = 0; // never graft → empty mesh
     no_mesh.gossip_factor = 16;                                     // but gossip IHAVE widely
 
     PubSubNode server(listening_config(), no_mesh);
@@ -230,9 +254,11 @@ TEST(PubSubTest, LazyPullDeliversWithoutMesh) {
     std::mutex mu;
     std::string got;
     client.ps->subscribe("feed", [&](const PeerId&, const std::string&, ByteView d) {
-        std::lock_guard<std::mutex> l(mu); got = str(d);
+        std::lock_guard<std::mutex> l(mu);
+        got = str(d);
     });
-    server.ps->subscribe("feed", [](const PeerId&, const std::string&, ByteView) {});  // so it emits IHAVE
+    server.ps->subscribe("feed",
+                         [](const PeerId&, const std::string&, ByteView) {}); // so it emits IHAVE
 
     ASSERT_OK(server.node.start());
     ASSERT_OK(client.node.start());
@@ -243,8 +269,10 @@ TEST(PubSubTest, LazyPullDeliversWithoutMesh) {
 
     server.ps->publish("feed", ByteView(std::string("pulled")));
 
-    ASSERT_TRUE(wait_for([&] { std::lock_guard<std::mutex> l(mu); return got == "pulled"; }))
-        << "lazy IHAVE/IWANT pull did not deliver the message";
+    ASSERT_TRUE(wait_for([&] {
+        std::lock_guard<std::mutex> l(mu);
+        return got == "pulled";
+    })) << "lazy IHAVE/IWANT pull did not deliver the message";
 
     client.node.stop();
     server.node.stop();
@@ -290,7 +318,8 @@ TEST(PubSubTest, DeliversBurstExactlyOnce) {
     std::mutex mu;
     std::vector<std::string> received;
     client.ps->subscribe("burst", [&](const PeerId&, const std::string&, ByteView d) {
-        std::lock_guard<std::mutex> l(mu); received.push_back(str(d));
+        std::lock_guard<std::mutex> l(mu);
+        received.push_back(str(d));
     });
     server.ps->subscribe("burst", [](const PeerId&, const std::string&, ByteView) {});
 
@@ -300,11 +329,15 @@ TEST(PubSubTest, DeliversBurstExactlyOnce) {
     ASSERT_TRUE(wait_for([&] { return server.ps->mesh_peers("burst").size() == 1; }));
 
     constexpr int N = 50;
-    for (int i = 0; i < N; ++i) server.ps->publish("burst", ByteView(std::to_string(i)));
+    for (int i = 0; i < N; ++i) {
+        server.ps->publish("burst", ByteView(std::to_string(i)));
+    }
 
-    ASSERT_TRUE(wait_for([&] { std::lock_guard<std::mutex> l(mu); return received.size() >= N; }))
-        << "not all messages delivered";
-    std::this_thread::sleep_for(150ms);  // give any duplicates a chance to arrive
+    ASSERT_TRUE(wait_for([&] {
+        std::lock_guard<std::mutex> l(mu);
+        return received.size() >= N;
+    })) << "not all messages delivered";
+    std::this_thread::sleep_for(150ms); // give any duplicates a chance to arrive
     {
         std::lock_guard<std::mutex> l(mu);
         EXPECT_EQ(received.size(), static_cast<size_t>(N)) << "duplicate or extra deliveries";
@@ -325,7 +358,8 @@ TEST(PubSubTest, ValidatorRejectsMessages) {
     std::mutex mu;
     std::vector<std::string> delivered;
     client.ps->subscribe("guarded", [&](const PeerId&, const std::string&, ByteView d) {
-        std::lock_guard<std::mutex> l(mu); delivered.push_back(str(d));
+        std::lock_guard<std::mutex> l(mu);
+        delivered.push_back(str(d));
     });
     client.ps->set_validator("guarded", [](const PeerId&, const std::string&, ByteView d) {
         return str(d) == "bad" ? ValidationResult::Reject : ValidationResult::Accept;
@@ -383,8 +417,12 @@ TEST(PubSubTest, TheWireFormatIsTheOneDocumented) {
     raw.send(sub.node, hex("06 0001") + id);
     EXPECT_EQ(raw.next_op(0, 0x00), published);
 
-    raw.send(sub.node, hex("00") + bytes_of(raw.id()) + hex("0102030405060708") + news + ascii("yo"));
-    EXPECT_TRUE(wait_for([&] { std::lock_guard<std::mutex> lock(mu); return got == "yo"; }));
+    raw.send(sub.node,
+             hex("00") + bytes_of(raw.id()) + hex("0102030405060708") + news + ascii("yo"));
+    EXPECT_TRUE(wait_for([&] {
+        std::lock_guard<std::mutex> lock(mu);
+        return got == "yo";
+    }));
 
     const Bytes unseen = bytes_of(raw.id()) + hex("0102030405060709");
     raw.send(sub.node, hex("05") + news + hex("0001") + unseen);
@@ -414,5 +452,485 @@ TEST(PubSubTest, ATopicTooLongForTheWireIsRefused) {
     sub.ps->publish(longest, ByteView(std::string("y")));
     const Bytes published = raw.next_op(0, 0x00);
     EXPECT_EQ(slice(published, 41, topic.size() + 1), topic + ascii("y"));
+    sub.node.stop();
+}
+
+namespace {
+
+using librats::test::ascii;
+using librats::test::bytes_of;
+using librats::test::hex;
+using librats::test::Meddled;
+using librats::test::MeddledNetwork;
+using librats::test::RawPeer;
+using librats::test::slice;
+using librats::test::operator+;
+
+// What a test's peer says, or is told. `n` numbers the peer's messages.
+Bytes topic_message(const char* op, const std::string& topic) {
+    Bytes message = hex(op);
+    message.push_back(static_cast<uint8_t>(topic.size() >> 8));
+    message.push_back(static_cast<uint8_t>(topic.size()));
+    return message + ascii(topic);
+}
+Bytes message_id(const PeerId& origin, uint8_t n) {
+    return bytes_of(origin) + hex("00000000000000") + Bytes{n};
+}
+Bytes published(const PeerId& origin, uint8_t n, const std::string& topic,
+                const std::string& data) {
+    return hex("00") + message_id(origin, n) + topic_message("", topic) + ascii(data);
+}
+
+// What was delivered for a topic, in order.
+class Inbox {
+public:
+    PubSub::Handler handler() {
+        return [this](const PeerId&, const std::string&, ByteView data) {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            got_.push_back(str(data));
+        };
+    }
+    std::vector<std::string> got() {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        return got_;
+    }
+
+private:
+    std::mutex mutex_;
+    std::vector<std::string> got_;
+};
+using Got = std::vector<std::string>;
+
+} // namespace
+
+// What was said on the link that went may be lost: our topics, our place in each other's mesh,
+// and the messages themselves.
+TEST(PubSubTest, APeerOnANewLinkIsToldAgain) {
+    MeddledNetwork network;
+    Node node(RawPeer::config());
+    auto& pubsub = node.add_subsystem(std::make_unique<Meddled<PubSub>>(network))->subsystem;
+    pubsub.subscribe("news", [](const PeerId&, const std::string&, ByteView) {});
+    ASSERT_OK(node.start());
+    RawPeer peer(MessageType::Gossip);
+    ASSERT_NO_FATAL_FAILURE(peer.connect(node));
+    EXPECT_EQ(peer.next(), topic_message("01", "news"));
+    peer.send(node, topic_message("01", "news"));
+    EXPECT_EQ(peer.next(), topic_message("03", "news"));
+    pubsub.publish("news", ByteView(std::string("hi")));
+    const Bytes message = peer.next();
+
+    ASSERT_TRUE(network.rerouted) << "nobody listens";
+    network.rerouted(*node.peer(peer.id()));
+    EXPECT_EQ(peer.next(), topic_message("01", "news")) << "SUBSCRIBE";
+    EXPECT_EQ(peer.next(), topic_message("03", "news")) << "GRAFT";
+    EXPECT_EQ(peer.next(), topic_message("05", "news") + hex("0001") + slice(message, 1, 40))
+        << "IHAVE";
+    node.stop();
+}
+
+// A message can be large, and its id is short.
+TEST(PubSubTest, AMessageAskedForManyTimesOverIsSentOnce) {
+    PubSubNode sub(RawPeer::config());
+    sub.ps->subscribe("news", [](const PeerId&, const std::string&, ByteView) {});
+    ASSERT_OK(sub.node.start());
+    RawPeer peer(MessageType::Gossip);
+    ASSERT_NO_FATAL_FAILURE(peer.connect(sub.node));
+    EXPECT_EQ(peer.next(), topic_message("01", "news"));
+    peer.send(sub.node, published(peer.id(), 1, "news", "hi"));
+    peer.send(sub.node, published(peer.id(), 2, "news", "ho"));
+
+    const Bytes first = message_id(peer.id(), 1);
+    const Bytes second = message_id(peer.id(), 2);
+    peer.send(sub.node, hex("06 0005") + first + first + second + first + second);
+    EXPECT_EQ(peer.next(), published(peer.id(), 1, "news", "hi"));
+    EXPECT_EQ(peer.next(), published(peer.id(), 2, "news", "ho"));
+    EXPECT_EQ(peer.next(200ms), Bytes{});
+    sub.node.stop();
+}
+
+TEST(PubSubTest, APeerWithoutRoomIsNotSentWhatItAskedFor) {
+    MeddledNetwork network;
+    Node node(RawPeer::config());
+    auto& pubsub = node.add_subsystem(std::make_unique<Meddled<PubSub>>(network))->subsystem;
+    pubsub.subscribe("news", [](const PeerId&, const std::string&, ByteView) {});
+    ASSERT_OK(node.start());
+    RawPeer peer(MessageType::Gossip);
+    ASSERT_NO_FATAL_FAILURE(peer.connect(node));
+    EXPECT_EQ(peer.next(), topic_message("01", "news"));
+    const Bytes message = published(peer.id(), 1, "news", "hi");
+    peer.send(node, message);
+
+    network.room = false;
+    const Bytes wanted = hex("06 0001") + message_id(peer.id(), 1);
+    peer.send(node, wanted);
+    EXPECT_EQ(peer.next(200ms), Bytes{});
+    network.room = true;
+    peer.send(node, wanted);
+    EXPECT_EQ(peer.next(), message) << "it may ask again";
+    node.stop();
+}
+
+// A neighbour offers a message for a few heartbeats: until then its id is not forgotten, however
+// many came after it.
+TEST(PubSubTest, AMessageIsDeliveredOnceHoweverManyFollow) {
+    PubSub::Config config;
+    config.seen_limit = 4;
+    PubSubNode sub(RawPeer::config(), config);
+    Inbox inbox;
+    sub.ps->subscribe("news", inbox.handler());
+    ASSERT_OK(sub.node.start());
+    RawPeer peer(MessageType::Gossip);
+    ASSERT_NO_FATAL_FAILURE(peer.connect(sub.node));
+    for (uint8_t n = 1; n <= 20; ++n) {
+        peer.send(sub.node, published(peer.id(), n, "news", "x"));
+    }
+    peer.send(sub.node, published(peer.id(), 1, "news", "again"));
+    peer.send(sub.node, published(peer.id(), 21, "news", "last"));
+    ASSERT_TRUE(wait_for([&] {
+        const Got got = inbox.got();
+        return !got.empty() && got.back() == "last";
+    }));
+    EXPECT_EQ(inbox.got().size(), 21u);
+    sub.node.stop();
+}
+
+// After that, ids beyond the limit are.
+TEST(PubSubTest, IdsAreForgottenInTheEnd) {
+    PubSub::Config config;
+    config.seen_limit = 2;
+    config.heartbeat_interval = 10ms;
+    PubSubNode sub(RawPeer::config(), config);
+    Inbox inbox;
+    sub.ps->subscribe("news", inbox.handler());
+    ASSERT_OK(sub.node.start());
+    RawPeer peer(MessageType::Gossip);
+    ASSERT_NO_FATAL_FAILURE(peer.connect(sub.node));
+    for (uint8_t n = 1; n <= 3; ++n) {
+        peer.send(sub.node, published(peer.id(), n, "news", std::to_string(n)));
+    }
+    ASSERT_TRUE(wait_for([&] { return inbox.got().size() == 3; }));
+    std::this_thread::sleep_for(500ms);
+    peer.send(sub.node, published(peer.id(), 3, "news", "3")); // still one of the last two
+    peer.send(sub.node, published(peer.id(), 1, "news", "1"));
+    ASSERT_TRUE(wait_for([&] { return inbox.got().size() == 4; }));
+    EXPECT_EQ(inbox.got(), (Got{"1", "2", "3", "1"}));
+    sub.node.stop();
+}
+
+// Only we speak in our name: what comes back as ours is an echo, or a forgery.
+TEST(PubSubTest, AMessageInOurNameIsNotTaken) {
+    PubSubNode sub(RawPeer::config());
+    Inbox inbox;
+    sub.ps->subscribe("news", inbox.handler());
+    ASSERT_OK(sub.node.start());
+    RawPeer peer(MessageType::Gossip);
+    ASSERT_NO_FATAL_FAILURE(peer.connect(sub.node));
+    peer.send(sub.node, published(sub.node.local_id(), 1, "news", "ours"));
+    peer.send(sub.node, published(peer.id(), 1, "news", "theirs"));
+    ASSERT_TRUE(wait_for([&] { return !inbox.got().empty(); }));
+    EXPECT_EQ(inbox.got(), Got{"theirs"});
+    sub.node.stop();
+}
+
+// Neither asked for, nor kept; and a peer that takes us for a subscriber is told better.
+TEST(PubSubTest, ATopicWeAreNotSubscribedToIsNotCarried) {
+    PubSubNode sub(RawPeer::config());
+    ASSERT_OK(sub.node.start());
+    RawPeer peer(MessageType::Gossip);
+    ASSERT_NO_FATAL_FAILURE(peer.connect(sub.node));
+    peer.send(sub.node, topic_message("01", "news"));
+    peer.send(sub.node, published(peer.id(), 1, "news", "hi"));
+    peer.send(sub.node, hex("06 0001") + message_id(peer.id(), 1));
+    peer.send(sub.node, topic_message("05", "news") + hex("0001") + message_id(peer.id(), 2));
+    peer.send(sub.node, topic_message("03", "news"));
+    EXPECT_EQ(peer.next(), topic_message("02", "news")) << "UNSUBSCRIBE";
+    EXPECT_EQ(peer.next(), topic_message("04", "news")) << "PRUNE";
+
+    // Subscribed now, it takes the message all the same.
+    Inbox inbox;
+    sub.ps->subscribe("news", inbox.handler());
+    peer.send(sub.node, published(peer.id(), 1, "news", "hi"));
+    ASSERT_TRUE(wait_for([&] { return inbox.got().size() == 1; }));
+    sub.node.stop();
+}
+
+// A peer cannot have us remember whatever it likes.
+TEST(PubSubTest, TheTopicsOfAPeerAreBounded) {
+    PubSubNode sub(RawPeer::config());
+    ASSERT_OK(sub.node.start());
+    RawPeer peer(MessageType::Gossip);
+    ASSERT_NO_FATAL_FAILURE(peer.connect(sub.node));
+    const auto topic = [](int n) {
+        return std::to_string(n) + std::string(60000, 't');
+    };
+    const auto known = [&](const std::string& name) {
+        return !sub.ps->peers_for_topic(name).empty();
+    };
+    for (int n = 0; n < 100; ++n) {
+        peer.send(sub.node, topic_message("01", topic(n)));
+    }
+    ASSERT_TRUE(wait_for([&] { return known(topic(0)); }));
+    peer.send(sub.node, topic_message("01", "after"));
+    peer.send(sub.node, topic_message("02", topic(0)));
+    ASSERT_TRUE(wait_for([&] { return !known(topic(0)); }));
+    EXPECT_TRUE(known(topic(50)));
+    EXPECT_FALSE(known(topic(99)));
+    // What it takes back makes room.
+    peer.send(sub.node, topic_message("01", topic(99)));
+    EXPECT_TRUE(wait_for([&] { return known(topic(99)); }));
+    sub.node.stop();
+}
+
+// So that peers hear a question before its answer.
+TEST(PubSubTest, AMessageIsSentBeforeWhatItsHandlerPublishes) {
+    PubSubNode sub(RawPeer::config());
+    sub.ps->subscribe("chat", [&](const PeerId&, const std::string&, ByteView data) {
+        if (str(data) == "question") {
+            sub.ps->publish("chat", ByteView(std::string("answer")));
+        }
+    });
+    ASSERT_OK(sub.node.start());
+    RawPeer peer(MessageType::Gossip);
+    ASSERT_NO_FATAL_FAILURE(peer.connect(sub.node));
+    EXPECT_EQ(peer.next(), topic_message("01", "chat"));
+    peer.send(sub.node, topic_message("01", "chat"));
+    EXPECT_EQ(peer.next(), topic_message("03", "chat"));
+    sub.ps->publish("chat", ByteView(std::string("question")));
+    const Bytes first = peer.next();
+    const Bytes second = peer.next();
+    EXPECT_EQ(slice(first, 47, first.size() - 47), ascii("question"));
+    EXPECT_EQ(slice(second, 47, second.size() - 47), ascii("answer"));
+    sub.node.stop();
+}
+
+// Without a validator of its own a topic is checked by the one for all, also once it had one.
+TEST(PubSubTest, AValidatorCanBeTakenBack) {
+    PubSubNode sub(RawPeer::config());
+    Inbox inbox;
+    sub.ps->subscribe("news", inbox.handler());
+    const auto only = [](std::string wanted) {
+        return [wanted](const PeerId&, const std::string&, ByteView data) {
+            return str(data) == wanted ? ValidationResult::Accept : ValidationResult::Ignore;
+        };
+    };
+    sub.ps->set_validator("", only("all"));
+    sub.ps->set_validator("news", only("news"));
+    ASSERT_OK(sub.node.start());
+    RawPeer peer(MessageType::Gossip);
+    ASSERT_NO_FATAL_FAILURE(peer.connect(sub.node));
+    peer.send(sub.node, published(peer.id(), 1, "news", "all"));
+    peer.send(sub.node, published(peer.id(), 2, "news", "news"));
+    ASSERT_TRUE(wait_for([&] { return inbox.got() == Got{"news"}; }));
+    sub.ps->set_validator("news", nullptr);
+    peer.send(sub.node, published(peer.id(), 3, "news", "news"));
+    peer.send(sub.node, published(peer.id(), 4, "news", "all"));
+    ASSERT_TRUE(wait_for([&] { return inbox.got().size() == 2; }));
+    EXPECT_EQ(inbox.got(), (Got{"news", "all"}));
+    sub.node.stop();
+}
+
+// Three heartbeats long peers outside the mesh are told of a message, and for five it is there.
+TEST(PubSubTest, AMessageIsOfferedForAFewHeartbeats) {
+    PubSub::Config config = fast_gossip();
+    config.mesh_low = config.mesh_target = config.mesh_high = 0;
+    PubSubNode sub(RawPeer::config(), config);
+    sub.ps->subscribe("news", [](const PeerId&, const std::string&, ByteView) {});
+    ASSERT_OK(sub.node.start());
+    RawPeer peer(MessageType::Gossip);
+    ASSERT_NO_FATAL_FAILURE(peer.connect(sub.node));
+    EXPECT_EQ(peer.next(), topic_message("01", "news"));
+    peer.send(sub.node, topic_message("01", "news"));
+    ASSERT_TRUE(wait_for([&] { return sub.ps->peers_for_topic("news").size() == 1; }));
+
+    peer.send(sub.node, published(peer.id(), 1, "news", "hi"));
+    const Bytes id = message_id(peer.id(), 1);
+    for (int beat = 0; beat < config.history_gossip; ++beat) {
+        EXPECT_EQ(peer.next(), topic_message("05", "news") + hex("0001") + id) << beat;
+    }
+    EXPECT_EQ(peer.next(500ms), Bytes{});
+    peer.send(sub.node, hex("06 0001") + id);
+    EXPECT_EQ(peer.next(200ms), Bytes{}) << "it is gone by now";
+    sub.node.stop();
+}
+
+// A run of large messages does not fill the memory. The newest is there in any case.
+TEST(PubSubTest, TheMessagesKeptAreBounded) {
+    PubSub::Config config;
+    config.history_bytes = 5000;
+    PubSubNode sub(RawPeer::config(), config);
+    sub.ps->subscribe("news", [](const PeerId&, const std::string&, ByteView) {});
+    ASSERT_OK(sub.node.start());
+    RawPeer peer(MessageType::Gossip);
+    ASSERT_NO_FATAL_FAILURE(peer.connect(sub.node));
+    EXPECT_EQ(peer.next(), topic_message("01", "news"));
+    const std::string data(1000, 'x');
+    for (uint8_t n = 1; n <= 10; ++n) {
+        peer.send(sub.node, published(peer.id(), n, "news", data));
+    }
+    const auto ask = [&](uint8_t from, uint8_t to) {
+        Bytes wanted = hex("06 00") + Bytes{static_cast<uint8_t>(to - from + 1)};
+        for (uint8_t n = from; n <= to; ++n) {
+            wanted = wanted + message_id(peer.id(), n);
+        }
+        peer.send(sub.node, wanted);
+    };
+    ask(1, 10);
+    for (uint8_t n = 7; n <= 10; ++n) {
+        EXPECT_EQ(peer.next(), published(peer.id(), n, "news", data)) << int{n};
+    }
+    peer.send(sub.node, published(peer.id(), 11, "news", std::string(9000, 'y')));
+    ask(7, 11);
+    EXPECT_EQ(peer.next(), published(peer.id(), 11, "news", std::string(9000, 'y')));
+    EXPECT_EQ(peer.next(200ms), Bytes{});
+    sub.node.stop();
+}
+
+// What was there before it was stopped is offered to nobody, and taken by nobody here again.
+TEST(PubSubTest, ARestartedNodeBeginsWithoutMessages) {
+    PubSub::Config config;
+    config.heartbeat_interval = 200ms;
+    config.mesh_low = config.mesh_target = config.mesh_high = 0;
+    PubSubNode sub(RawPeer::config(), config);
+    Inbox inbox;
+    sub.ps->subscribe("news", inbox.handler());
+    const PeerId other = RawPeer(MessageType::Gossip).id();
+    for (uint8_t run = 1; run <= 2; ++run) {
+        ASSERT_OK(sub.node.start());
+        RawPeer now(MessageType::Gossip);
+        ASSERT_NO_FATAL_FAILURE(now.connect(sub.node));
+        EXPECT_EQ(now.next(), topic_message("01", "news"));
+        now.send(sub.node, topic_message("01", "news"));
+        EXPECT_EQ(now.next(500ms), Bytes{}) << "run " << int{run};
+        now.send(sub.node, published(other, run, "news", std::to_string(run)));
+        now.send(sub.node, published(other, 1, "news", "again"));
+        EXPECT_EQ(now.next(), topic_message("05", "news") + hex("0001") + message_id(other, run));
+        sub.node.stop();
+    }
+    EXPECT_EQ(inbox.got(), (Got{"1", "2"}));
+}
+
+// A mesh grown too large is cut back, and each peer it loses is told.
+TEST(PubSubTest, AMeshTooLargeIsCutBack) {
+    PubSub::Config config = fast_gossip();
+    config.mesh_low = 0;
+    config.mesh_target = 1;
+    config.mesh_high = 2;
+    PubSubNode sub(RawPeer::config(), config);
+    sub.ps->subscribe("news", [](const PeerId&, const std::string&, ByteView) {});
+    ASSERT_OK(sub.node.start());
+    std::vector<std::unique_ptr<RawPeer>> peers;
+    for (int i = 0; i < 3; ++i) {
+        peers.push_back(std::make_unique<RawPeer>(MessageType::Gossip));
+        ASSERT_NO_FATAL_FAILURE(peers.back()->connect(sub.node));
+        EXPECT_EQ(peers.back()->next(), topic_message("01", "news"));
+        if (i == 2) {
+            std::this_thread::sleep_for(200ms);
+            EXPECT_EQ(sub.ps->mesh_peers("news").size(), 2u) << "two are not too many";
+        }
+        peers.back()->send(sub.node, topic_message("03", "news"));
+        ASSERT_TRUE(
+            wait_for([&] { return sub.ps->peers_for_topic("news").size() == peers.size(); }));
+    }
+    ASSERT_TRUE(wait_for([&] { return sub.ps->mesh_peers("news").size() == 1; }));
+    int pruned = 0;
+    for (const auto& peer : peers) {
+        if (const Bytes message = peer->next(300ms); !message.empty()) {
+            EXPECT_EQ(message, topic_message("04", "news"));
+            EXPECT_NE(peer->id(), sub.ps->mesh_peers("news").at(0));
+            ++pruned;
+        }
+    }
+    EXPECT_EQ(pruned, 2);
+    sub.node.stop();
+}
+
+// It goes neither back to where it came from nor to who published it.
+TEST(PubSubTest, AMessageIsNotSentBack) {
+    PubSubNode sub(RawPeer::config());
+    sub.ps->subscribe("news", [](const PeerId&, const std::string&, ByteView) {});
+    ASSERT_OK(sub.node.start());
+    RawPeer origin(MessageType::Gossip);
+    RawPeer carrier(MessageType::Gossip);
+    RawPeer other(MessageType::Gossip);
+    for (RawPeer* peer : {&origin, &carrier, &other}) {
+        ASSERT_NO_FATAL_FAILURE(peer->connect(sub.node));
+        EXPECT_EQ(peer->next(), topic_message("01", "news"));
+        peer->send(sub.node, topic_message("03", "news"));
+    }
+    ASSERT_TRUE(wait_for([&] { return sub.ps->mesh_peers("news").size() == 3; }));
+    const Bytes message = published(origin.id(), 1, "news", "hi");
+    carrier.send(sub.node, message);
+    EXPECT_EQ(other.next(), message);
+    EXPECT_EQ(origin.next(100ms), Bytes{});
+    EXPECT_EQ(carrier.next(100ms), Bytes{});
+    sub.node.stop();
+}
+
+// A topic of others is published to through the same few peers, until it is left alone for long.
+TEST(PubSubTest, TheFanoutIsKeptWhileItIsUsed) {
+    for (const bool kept : {true, false}) {
+        PubSub::Config config;
+        config.heartbeat_interval = 2ms;
+        config.fanout_size = 1;
+        config.fanout_ttl = kept ? 60000ms : 0ms;
+        PubSubNode sub(RawPeer::config(), config);
+        ASSERT_OK(sub.node.start());
+        RawPeer one(MessageType::Gossip);
+        RawPeer two(MessageType::Gossip);
+        for (RawPeer* peer : {&one, &two}) {
+            ASSERT_NO_FATAL_FAILURE(peer->connect(sub.node));
+            peer->send(sub.node, topic_message("01", "news"));
+        }
+        ASSERT_TRUE(wait_for([&] { return sub.ps->peers_for_topic("news").size() == 2; }));
+        for (int i = 0; i < 40; ++i) {
+            sub.ps->publish("news", ByteView(std::string("hi")));
+            std::this_thread::sleep_for(20ms);
+        }
+        std::size_t to_one = 0;
+        std::size_t to_two = 0;
+        while (!one.next(50ms).empty()) {
+            ++to_one;
+        }
+        while (!two.next(50ms).empty()) {
+            ++to_two;
+        }
+        EXPECT_EQ(to_one + to_two, 40u);
+        EXPECT_EQ((std::min)(to_one, to_two) == 0, kept) << to_one << " and " << to_two;
+        sub.node.stop();
+    }
+}
+
+TEST(PubSubTest, APeerThatLeavesIsNoSubscriber) {
+    PubSubNode sub(RawPeer::config());
+    sub.ps->subscribe("ours", [](const PeerId&, const std::string&, ByteView) {});
+    ASSERT_OK(sub.node.start());
+    {
+        RawPeer peer(MessageType::Gossip);
+        ASSERT_NO_FATAL_FAILURE(peer.connect(sub.node));
+        peer.send(sub.node, topic_message("01", "ours"));
+        peer.send(sub.node, topic_message("01", "theirs"));
+        ASSERT_TRUE(wait_for([&] { return sub.ps->peers_for_topic("theirs").size() == 1; }));
+        EXPECT_EQ(sub.ps->mesh_peers("ours").size(), 1u);
+    }
+    EXPECT_TRUE(wait_for([&] { return sub.ps->peers_for_topic("theirs").empty(); }));
+    EXPECT_TRUE(sub.ps->peers_for_topic("ours").empty());
+    EXPECT_TRUE(sub.ps->mesh_peers("ours").empty());
+    sub.node.stop();
+}
+
+TEST(PubSubTest, ASecondSubscriptionReplacesTheHandler) {
+    PubSubNode sub(RawPeer::config());
+    Inbox first;
+    Inbox second;
+    sub.ps->subscribe("news", first.handler());
+    ASSERT_OK(sub.node.start());
+    sub.ps->publish("news", ByteView(std::string("1")));
+    sub.ps->subscribe("news", second.handler());
+    sub.ps->publish("news", ByteView(std::string("2")));
+    EXPECT_EQ(first.got(), Got{"1"});
+    EXPECT_EQ(second.got(), Got{"2"});
+    sub.ps->unsubscribe("news");
+    sub.ps->publish("news", ByteView(std::string("3")));
+    EXPECT_EQ(second.got(), Got{"2"});
     sub.node.stop();
 }

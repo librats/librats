@@ -8,8 +8,6 @@
 #include "librats/node/node_context.h"
 #include "librats/subsystems/port_mapping_service.h"
 
-#include <degitx/async/clock.hpp>
-#include <degitx/async/event_loop.hpp>
 #include <degitx/async/loop_thread.hpp>
 #include <degitx/async/sleep.hpp>
 
@@ -20,8 +18,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
-#include <functional>
-#include <future>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -31,6 +27,7 @@
 #include <vector>
 
 #include "test_fake_router.h"
+#include "test_manual_loop.h"
 #include "test_paths.h"
 #include "test_status.h"
 
@@ -184,13 +181,10 @@ protected:
             service_->stop();
             service_.reset();
         }
-        runtime_.stop();
-        EXPECT_OK(thread_->stop());
     }
 
     void start(PortMappingConfig config = {}, bool second = false) {
-        ASSERT_OK(thread_->start());
-        ASSERT_OK(runtime_.start(thread_->loop()));
+        ASSERT_OK(loop_.start());
         std::vector<std::unique_ptr<PortMapper>> mappers;
         mappers.push_back(std::make_unique<FakeMapper>(router_));
         if (second) {
@@ -211,33 +205,8 @@ protected:
         settle();
     }
 
-    // Waits until the loop has done all there is to do at this time: every timer that is due, and
-    // what followed from it.
-    void settle() {
-        std::promise<void> settled;
-        async::Timer due;
-        async::EventLoop& loop = thread_->loop();
-        std::function<void(int)> turn = [&](int left) {
-            if (left == 0) {
-                settled.set_value();
-            } else {
-                loop.post([&turn, left] { turn(left - 1); });
-            }
-        };
-        loop.post([&] { due = loop.add_timer(0s, [&] { turn(10); }); });
-        settled.get_future().wait();
-        // The last turn is over before its functions are gone.
-        std::promise<void> over;
-        loop.post([&] {
-            due = {};
-            over.set_value();
-        });
-        over.get_future().wait();
-    }
-    void advance(std::chrono::seconds time) {
-        clock_.advance(time);
-        settle();
-    }
+    void settle() { loop_.settle(); }
+    void advance(std::chrono::seconds time) { loop_.advance(time); }
 
     std::vector<Told> told() {
         const std::lock_guard lock(mutex_);
@@ -248,14 +217,11 @@ protected:
         return std::exchange(results_, {});
     }
 
-    async::ManualClock clock_;
-    std::unique_ptr<async::LoopThread> thread_ =
-        async::LoopThread::create({.loop = {.clock = &clock_}}).value();
-    Runtime runtime_;
+    test::ManualLoop loop_;
     FakeNetwork network_;
     EventBus events_;
     ServiceRegistry services_;
-    NodeContext context_{network_, events_, services_, runtime_};
+    NodeContext context_{network_, events_, services_, loop_.runtime};
     Router router_;
     Router other_router_;
     std::unique_ptr<PortMappingService> service_;

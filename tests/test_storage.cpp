@@ -22,6 +22,7 @@
 
 #include "test_bytes.h"
 #include "test_files.h"
+#include "test_meddled_network.h"
 #include "test_paths.h"
 #include "test_raw_peer.h"
 #include "test_status.h"
@@ -1102,75 +1103,9 @@ namespace {
 using test::ascii;
 using test::hex;
 using test::operator+;
+using test::Meddled;
+using test::MeddledNetwork;
 using test::RawPeer;
-
-// What a subsystem's PeerNetwork is to this one, but for what a test changes: whether a peer has
-// room, and which handlers it hears from.
-class MeddledNetwork final : public PeerNetwork {
-public:
-    PeerNetwork* real = nullptr;
-    std::atomic<bool> room{true};
-    std::atomic<bool> swallows{false}; // all that is sent, at its leisure
-    std::atomic<int> asked_for_room{0};
-    std::atomic<int> sent{0};
-    PeerEventHandler writable;
-    PeerEventHandler rerouted;
-
-    const PeerId& local_id() const override { return real->local_id(); }
-    std::uint16_t listen_port() const override { return real->listen_port(); }
-    const std::string& protocol() const override { return real->protocol(); }
-    void connect(const Address& address) override { real->connect(address); }
-    bool send(const PeerId& to, MessageType type, ByteView payload, SendOptions options) override {
-        ++sent;
-        if (swallows) {
-            std::this_thread::sleep_for(1ms);
-            return true;
-        }
-        return real->send(to, type, payload, options) && room;
-    }
-    bool broadcast(MessageType type, ByteView payload, SendOptions options) override {
-        return real->broadcast(type, payload, options);
-    }
-    std::vector<PeerId> connected_peers() const override { return real->connected_peers(); }
-    std::vector<PeerInfo> peers() const override { return real->peers(); }
-    void on(MessageType type, MessageHandler handler) override {
-        real->on(type, std::move(handler));
-    }
-    void on_peer_connected(PeerEventHandler handler) override {
-        real->on_peer_connected(std::move(handler));
-    }
-    void on_peer_disconnected(PeerDisconnectHandler handler) override {
-        real->on_peer_disconnected(std::move(handler));
-    }
-    void on_dial_failed(DialFailedHandler handler) override {
-        real->on_dial_failed(std::move(handler));
-    }
-    void on_peer_writable(PeerEventHandler handler) override { writable = std::move(handler); }
-    void on_peer_rerouted(PeerEventHandler handler) override { rerouted = std::move(handler); }
-    bool peer_writable(const PeerId& /*id*/) const override {
-        ++const_cast<MeddledNetwork*>(this)->asked_for_room;
-        return room;
-    }
-};
-
-// A store on a network that the test meddles with.
-class MeddledStore final : public Subsystem {
-public:
-    MeddledStore(StorageConfig config, MeddledNetwork& network)
-        : store(std::move(config)), network_(&network) {}
-    void attach(NodeContext& ctx) override {
-        network_->real = &ctx.network;
-        NodeContext meddled{*network_, ctx.events, ctx.services, ctx.runtime};
-        store.attach(meddled);
-    }
-    Status start() override { return store.start(); }
-    void stop() override { store.stop(); }
-
-    StorageManager store;
-
-private:
-    MeddledNetwork* network_;
-};
 
 struct StoreNode {
     explicit StoreNode(StorageConfig config = mem_storage_config())
@@ -1511,7 +1446,8 @@ TEST_F(StorageReplicationTest, APeerWithoutRoomIsWaitedFor) {
     StorageConfig config = mem_storage_config();
     config.sync_batch_bytes = StorageConfig::kMinSyncBatchBytes;
     config.sync_min_interval_ms = 0;
-    auto& store = node.add_subsystem(std::make_unique<MeddledStore>(config, network))->store;
+    auto& store =
+        node.add_subsystem(std::make_unique<Meddled<StorageManager>>(network, config))->subsystem;
     std::mutex mutex;
     std::optional<Peer> known; // guarded by mutex
     node.on_peer_connected([&](const Peer& peer) {
@@ -1552,7 +1488,8 @@ TEST_F(StorageReplicationTest, ANewLinkToAPeerStartsTheSyncAgain) {
     StorageConfig config = mem_storage_config();
     config.sync_batch_bytes = StorageConfig::kMinSyncBatchBytes;
     config.sync_min_interval_ms = 0;
-    auto& store = node.add_subsystem(std::make_unique<MeddledStore>(config, network))->store;
+    auto& store =
+        node.add_subsystem(std::make_unique<Meddled<StorageManager>>(network, config))->subsystem;
     std::mutex mutex;
     std::optional<Peer> known; // guarded by mutex
     node.on_peer_connected([&](const Peer& peer) {
@@ -1604,7 +1541,8 @@ TEST_F(StorageReplicationTest, StopsInTheMiddleOfASnapshot) {
     Node node(RawPeer::config());
     StorageConfig config = mem_storage_config();
     config.sync_batch_bytes = StorageConfig::kMinSyncBatchBytes;
-    auto& store = node.add_subsystem(std::make_unique<MeddledStore>(config, network))->store;
+    auto& store =
+        node.add_subsystem(std::make_unique<Meddled<StorageManager>>(network, config))->subsystem;
     constexpr std::size_t kEntries = 2000; // a chunk each
     fill(store, kEntries, StorageConfig::kMinSyncBatchBytes);
     ASSERT_OK(node.start());

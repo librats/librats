@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <format>
+#include <iterator>
 #include <optional>
 #include <unordered_set>
 
@@ -131,16 +132,13 @@ Status PeerBook::save() const {
     if (path_.empty()) {
         return {};
     }
+    // A copy, so that nobody waits for what is made of it.
+    const std::vector<PeerRecord> all = records();
     std::vector<StoredPeer> stored;
-    {
-        const std::lock_guard lock(mutex_);
-        stored.reserve(records_.size());
-        for (const auto& [key, r] : records_) {
-            stored.push_back(to_stored(r));
-        }
-    }
+    stored.reserve(all.size());
+    std::ranges::transform(all, std::back_inserter(stored), to_stored);
     const std::string text = json::write(stored, {.indent = 2});
-    if (auto written = degitx::sys::write_file(path_, text); !written) {
+    if (auto written = degitx::sys::write_file_atomic(path_, text); !written) {
         return std::move(written).error().with_context("writing the peer book {}", path_);
     }
     return {};
