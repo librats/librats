@@ -1,11 +1,14 @@
 #include <gtest/gtest.h>
 
-#include "librats/core/socket.h"
 #include "librats/node/dialer.h"
 #include "librats/security/identity.h"
 #include "librats/security/plaintext_security.h"
 #include "librats/transport/connection.h"
 #include "librats/transport/reactor_pool.h"
+#include "test_loopback.h"
+#include "test_status.h"
+
+#include <degitx/async/thread_pool.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -34,11 +37,8 @@ bool wait_for(Pred pred, std::chrono::milliseconds timeout = 15s) {
 /// A TCP dial there is refused immediately; a UDP one is simply never answered,
 /// which is exactly how a network that swallows datagrams looks from here.
 uint16_t dead_port() {
-    socket_t s = create_tcp_server(0, 1, "127.0.0.1", AddressFamily::IPv4);
-    EXPECT_TRUE(is_valid_socket(s));
-    const auto port = static_cast<uint16_t>(get_bound_port(s));
-    close_socket(s);
-    return port;
+    const auto loop = librats_test::make_loop();
+    return librats_test::port_of(librats_test::loopback_listener(*loop));
 }
 
 /// A reactor pool plus the wiring Node normally provides: every attempt outcome
@@ -48,22 +48,19 @@ class DialerHarness : public ConnectionDelegate {
 public:
     DialerHarness(DialPolicy policy, bool with_udp)
         : security_(Identity::generate(), "test/1.0"), pool_(1, *this, security_) {
-        init_socket_library();
-        if (with_udp) {
-            udp_ = create_udp_socket(0, "127.0.0.1", AddressFamily::IPv4);
-            EXPECT_TRUE(is_valid_socket(udp_));
-            pool_.listen_udp(udp_, AddressFamily::IPv4);
-        }
+        EXPECT_OK(pool_.open());
+        if (with_udp)
+            pool_.first().listen_udp(librats_test::loopback_udp(pool_.first().loop()),
+                                     AddressFamily::IPv4);
         dialer_ = std::make_unique<Dialer>(pool_, policy,
                                            [this](const std::string&, uint16_t) { ++failures_; });
-        pool_.start();
+        EXPECT_OK(pool_.start(resolver_.get()));
         dialer_->start();
     }
 
     ~DialerHarness() override {
         dialer_->stop();
         pool_.stop();
-        if (is_valid_socket(udp_)) close_socket(udp_);
     }
 
     void dial(const std::string& host, uint16_t port) { dialer_->dial(host, port); }
@@ -107,9 +104,10 @@ public:
 
 private:
     PlaintextSecurity       security_;
+    std::unique_ptr<degitx::async::ThreadPool> resolver_ =
+        degitx::async::ThreadPool::create({.workers = 1}).value();
     ReactorPool             pool_;
     std::unique_ptr<Dialer> dialer_;
-    socket_t                udp_ = RATS_INVALID_SOCKET;
 
     mutable std::mutex         ended_mutex_;
     std::vector<TransportKind> ended_transports_;

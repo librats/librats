@@ -60,7 +60,7 @@ Projects and companies building on librats:
 - **Platform-optimal polling** behind one abstraction:
   - **Linux** — `epoll` (O(1) per event)
   - **macOS/BSD** — `kqueue` (O(1) per event)
-  - **Windows** — `IOCP` (true async completion, O(1) per event)
+  - **Windows** — AFD polls on an I/O completion port (O(1) per event)
 
 ### **File Transfer**
 - **Streaming transfers**: files streamed in order over the reliable peer connection — bounded memory regardless of file size
@@ -781,7 +781,7 @@ this API on the same node.
 ├──────────────────────────────────────────────────────────────────┤
 │ Node core                                                         │
 │   peer directory · message router · dialer · EventBus · services  │
-│   Runtime: one control event loop and a small thread pool         │
+│   Runtime: the first reactor's event loop and a small thread pool │
 ├──────────────────────────────────────────────────────────────────┤
 │ Security  — Noise_XX (Curve25519 + ChaCha20-Poly1305) / plaintext │
 │             over a self-certifying PeerId                          │

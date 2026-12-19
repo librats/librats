@@ -6,8 +6,11 @@
 #include "librats/security/identity.h"
 #include "librats/security/noise_security.h"
 #include "librats/security/plaintext_security.h"
-#include "librats/core/socket.h"
-#include "librats/core/timer_queue.h"
+#include "librats/transport/tcp_link.h"
+#include "test_loopback.h"
+#include "test_status.h"
+
+#include <degitx/async/thread_pool.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -120,34 +123,30 @@ size_t raise_fd_limit(size_t wanted) {
 #endif
 }
 
-std::pair<socket_t, int> make_server() {
-    socket_t s = create_tcp_server(0, 1024, "127.0.0.1", AddressFamily::IPv4);
-    EXPECT_TRUE(is_valid_socket(s));
-    return {s, get_bound_port(s)};
+/// Have `server` listen, and start it. The port.
+uint16_t serve(Reactor& server) {
+    EXPECT_OK(server.open());
+    auto listener = librats_test::loopback_listener(server.loop());
+    const uint16_t port = librats_test::port_of(listener);
+    server.listen(std::move(listener));
+    EXPECT_OK(server.start());
+    return port;
 }
-
-class ReactorTest : public ::testing::Test {
-protected:
-    void SetUp() override { init_socket_library(); }
-};
 
 } // namespace
 
 // A single round trip over a plaintext handshake.
-TEST_F(ReactorTest, EchoesSingleFrame) {
-    auto [server_sock, port] = make_server();
-
+TEST(ReactorTest, EchoesSingleFrame) {
     Identity sid = Identity::generate(), cid = Identity::generate();
     PlaintextSecurity ssec(sid), csec(cid);
 
     EchoDelegate echo;
     Reactor server(0, echo, ssec);
-    server.listen(server_sock);
-    server.start();
+    const uint16_t port = serve(server);
 
     CollectDelegate collect;
     Reactor client(1, collect, csec);
-    client.start();
+    ASSERT_OK(client.start());
 
     client.connect("127.0.0.1", port);
     ASSERT_TRUE(wait_for([&] { return collect.established_.load() == 1; }))
@@ -170,20 +169,17 @@ TEST_F(ReactorTest, EchoesSingleFrame) {
 
 // An encrypted round trip: each side learns the other's self-certifying PeerId,
 // and the bytes on the wire are ciphertext.
-TEST_F(ReactorTest, EncryptedEchoWithNoise) {
-    auto [server_sock, port] = make_server();
-
+TEST(ReactorTest, EncryptedEchoWithNoise) {
     Identity sid = Identity::generate(), cid = Identity::generate();
     NoiseSecurity ssec(sid), csec(cid);
 
     EchoDelegate echo;
     Reactor server(0, echo, ssec);
-    server.listen(server_sock);
-    server.start();
+    const uint16_t port = serve(server);
 
     CollectDelegate collect;
     Reactor client(1, collect, csec);
-    client.start();
+    ASSERT_OK(client.start());
 
     client.connect("127.0.0.1", port);
     ASSERT_TRUE(wait_for([&] { return collect.established_.load() == 1; }))
@@ -212,58 +208,40 @@ TEST_F(ReactorTest, EncryptedEchoWithNoise) {
 // The kernel's unsent backlog is kept short on every TCP connection, so a
 // message the transport has not written yet can still be overtaken by a more
 // urgent one, instead of waiting behind a send buffer it has already filled.
-TEST_F(ReactorTest, TcpConnectionsKeepTheKernelsUnsentBacklogShort) {
-    auto [server_sock, port] = make_server();
-
-    Identity sid = Identity::generate(), cid = Identity::generate();
-    PlaintextSecurity ssec(sid), csec(cid);
-
-    EchoDelegate echo;
-    Reactor server(0, echo, ssec);
-    server.listen(server_sock);
-    server.start();
-
+TEST(ReactorTest, TcpConnectionsKeepTheKernelsUnsentBacklogShort) {
+    Identity id = Identity::generate();
+    PlaintextSecurity sec(id);
     CollectDelegate collect;
-    Reactor client(1, collect, csec);
-    client.start();
+    Reactor reactor(0, collect, sec);
+    ASSERT_OK(reactor.open());
 
-    client.connect("127.0.0.1", port);
-    ASSERT_TRUE(wait_for([&] { return collect.established_.load() == 1; }));
+    const auto listener = librats_test::loopback_listener(reactor.loop());
+    auto socket = degitx::net::TcpSocket::start_connect(
+        reactor.loop(), librats_test::loopback(librats_test::port_of(listener)));
+    ASSERT_OK(socket);
+    const auto handle = static_cast<int>(socket->native_handle());
+    const TcpLink link(*std::move(socket), reactor);
 
-    const ConnId conn = collect.last_conn_id_.load();
-    std::atomic<int> lowat{-1};
-    client.execute([&, conn] {
-        auto* c = client.find(conn);
-        ASSERT_NE(c, nullptr);
-        int value = 0;
-        socklen_t len = sizeof(value);
-        if (getsockopt(c->socket(), IPPROTO_TCP, TCP_NOTSENT_LOWAT, &value, &len) == 0) lowat = value;
-        else lowat = 0;
-    });
-    ASSERT_TRUE(wait_for([&] { return lowat.load() >= 0; }));
-    EXPECT_GT(lowat.load(), 0) << "TCP_NOTSENT_LOWAT was not set";
-    EXPECT_LE(lowat.load(), 256 * 1024) << "the kernel may hold a long unsent backlog";
-
-    client.stop();
-    server.stop();
+    int value = 0;
+    socklen_t len = sizeof(value);
+    ASSERT_EQ(getsockopt(handle, IPPROTO_TCP, TCP_NOTSENT_LOWAT, &value, &len), 0);
+    EXPECT_GT(value, 0) << "TCP_NOTSENT_LOWAT was not set";
+    EXPECT_LE(value, 256 * 1024) << "the kernel may hold a long unsent backlog";
 }
 #endif
 
 // Many frames on one connection arrive in order and intact.
-TEST_F(ReactorTest, EchoesManyFramesInOrder) {
-    auto [server_sock, port] = make_server();
-
+TEST(ReactorTest, EchoesManyFramesInOrder) {
     Identity sid = Identity::generate(), cid = Identity::generate();
     PlaintextSecurity ssec(sid), csec(cid);
 
     EchoDelegate echo;
     Reactor server(0, echo, ssec);
-    server.listen(server_sock);
-    server.start();
+    const uint16_t port = serve(server);
 
     CollectDelegate collect;
     Reactor client(1, collect, csec);
-    client.start();
+    ASSERT_OK(client.start());
 
     client.connect("127.0.0.1", port);
     ASSERT_TRUE(wait_for([&] { return collect.established_.load() == 1; }));
@@ -301,20 +279,17 @@ TEST_F(ReactorTest, EchoesManyFramesInOrder) {
 // stopped by the charge alone would be waiting for an opening from a queue that
 // never crossed anything, and would wait for ever. So the charge must both raise
 // the mark and, when it drains, report the opening.
-TEST_F(ReactorTest, WeighsInTransitBytesWithTheSendQueue) {
-    auto [server_sock, port] = make_server();
-
+TEST(ReactorTest, WeighsInTransitBytesWithTheSendQueue) {
     Identity sid = Identity::generate(), cid = Identity::generate();
     PlaintextSecurity ssec(sid), csec(cid);
 
     EchoDelegate echo;
     Reactor server(0, echo, ssec);
-    server.listen(server_sock);
-    server.start();
+    const uint16_t port = serve(server);
 
     WritabilityDelegate collect;
     Reactor client(1, collect, csec);
-    client.start();
+    ASSERT_OK(client.start());
 
     client.connect("127.0.0.1", port);
     ASSERT_TRUE(wait_for([&] { return collect.established_.load() == 1; }));
@@ -375,7 +350,7 @@ TEST_F(ReactorTest, WeighsInTransitBytesWithTheSendQueue) {
 }
 
 // Scale check: 1000 concurrent connections, each gets one echoed frame.
-TEST_F(ReactorTest, Sustains1000Connections) {
+TEST(ReactorTest, Sustains1000Connections) {
     constexpr int kConns = 1000;
 
     // 2 fds per connection, plus slack for the listener, two epolls and two Notifiers.
@@ -386,19 +361,16 @@ TEST_F(ReactorTest, Sustains1000Connections) {
                      << " descriptors; the hard limit allows only " << fd_limit
                      << " (raise `ulimit -n`)";
 
-    auto [server_sock, port] = make_server();
-
     Identity sid = Identity::generate(), cid = Identity::generate();
     PlaintextSecurity ssec(sid), csec(cid);
 
     EchoDelegate echo;
     Reactor server(0, echo, ssec);
-    server.listen(server_sock);
-    server.start();
+    const uint16_t port = serve(server);
 
     CollectDelegate collect;
     Reactor client(1, collect, csec);
-    client.start();
+    ASSERT_OK(client.start());
 
     // Dial in waves so in-flight (not-yet-accepted) connects stay bounded —
     // isolates steady-state capacity from a transient connect storm.
@@ -446,14 +418,16 @@ TEST_F(ReactorTest, Sustains1000Connections) {
 // A server that accepts and then says nothing at all: the TCP connection comes up,
 // the Noise handshake cannot. That is what pins the attempt in Handshaking for as
 // long as the test needs, with no timing assumption at all.
-TEST_F(ReactorTest, CancelDialDropsAnAttemptThatIsStillOnlyAnAttempt) {
-    auto [silent_server, port] = make_server();
+TEST(ReactorTest, CancelDialDropsAnAttemptThatIsStillOnlyAnAttempt) {
+    const auto loop = librats_test::make_loop();   // nobody runs it, so nobody accepts
+    const auto silent_server = librats_test::loopback_listener(*loop);
+    const uint16_t port = librats_test::port_of(silent_server);
 
     Identity cid = Identity::generate();
     NoiseSecurity csec(cid);
     CollectDelegate collect;
     Reactor client(0, collect, csec);
-    client.start();
+    ASSERT_OK(client.start());
 
     const ConnId id = client.connect("127.0.0.1", port);
     ASSERT_NE(id, kInvalidConnId);
@@ -468,7 +442,6 @@ TEST_F(ReactorTest, CancelDialDropsAnAttemptThatIsStillOnlyAnAttempt) {
     EXPECT_EQ(client.connection_count(), 0u);
 
     client.stop();
-    close_socket(silent_server);
 }
 
 // The other half of the same rule, and the one this exists for: an attempt that
@@ -476,20 +449,17 @@ TEST_F(ReactorTest, CancelDialDropsAnAttemptThatIsStillOnlyAnAttempt) {
 // and cancel_dial() must leave it completely alone — still established, still
 // carrying traffic. Deciding its fate is PeerTable::add's job, from a rule the far
 // end applies to the same pair and reaches the same answer on.
-TEST_F(ReactorTest, CancelDialSparesAnAttemptThatAlreadyEstablished) {
-    auto [server_sock, port] = make_server();
-
+TEST(ReactorTest, CancelDialSparesAnAttemptThatAlreadyEstablished) {
     Identity sid = Identity::generate(), cid = Identity::generate();
     NoiseSecurity ssec(sid), csec(cid);
 
     EchoDelegate echo;
     Reactor server(0, echo, ssec);
-    server.listen(server_sock);
-    server.start();
+    const uint16_t port = serve(server);
 
     CollectDelegate collect;
     Reactor client(1, collect, csec);
-    client.start();
+    ASSERT_OK(client.start());
 
     const ConnId id = client.connect("127.0.0.1", port);
     ASSERT_NE(id, kInvalidConnId);
@@ -517,68 +487,172 @@ TEST_F(ReactorTest, CancelDialSparesAnAttemptThatAlreadyEstablished) {
     server.stop();
 }
 
-// A stopped reactor can be started again, and what it gives up on the way out is
-// what makes that safe. The listen sockets are the node's to close and it closes
-// them after joining this thread, so every descriptor the loop registered is dead
-// by the next start — and the kernel is free to hand that same number to something
-// else. The TCP listener is handed over afresh by listen() before every start; the
-// datagram socket is not, since only listen_udp() ever replaces the mux and the
-// node skips that call whenever the UDP rebind failed ("this node runs TCP-only").
-// A mux held across the gap would leave the reactor polling, recvfrom()-ing and
-// sending on a socket it does not own, and still offering UDP dials it can no
-// longer carry.
-TEST_F(ReactorTest, StopForgetsTheDatagramSocket) {
-    socket_t udp = create_udp_socket(0, "127.0.0.1", AddressFamily::IPv4);
-    ASSERT_TRUE(is_valid_socket(udp));
-
+// A stopped reactor can be started again. Its sockets were for one run: a node whose UDP port is
+// taken by the next start runs on TCP alone, and must then not offer datagram dials it cannot carry.
+TEST(ReactorTest, StopClosesItsSockets) {
     Identity id = Identity::generate();
     PlaintextSecurity sec(id);
     CollectDelegate collect;
     Reactor reactor(0, collect, sec);
-    reactor.listen_udp(udp, AddressFamily::IPv4);
+    const uint16_t port = [&] {
+        EXPECT_OK(reactor.open());
+        auto udp = librats_test::loopback_udp(reactor.loop());
+        const uint16_t bound = librats_test::port_of(udp);
+        reactor.listen_udp(std::move(udp), AddressFamily::IPv4);
+        return bound;
+    }();
     ASSERT_TRUE(reactor.has_udp());
-
-    reactor.start();
+    ASSERT_OK(reactor.start());
     reactor.stop();
-    close_socket(udp);   // as the node does, after the join
 
-    EXPECT_FALSE(reactor.has_udp())
-        << "the reactor kept a mux wrapped around a closed descriptor";
-    EXPECT_EQ(reactor.connect("127.0.0.1", 9, TransportKind::Udp), kInvalidConnId)
-        << "a UDP dial was accepted with no datagram socket left to carry it";
+    EXPECT_FALSE(reactor.has_udp());
+    EXPECT_EQ(reactor.connect("127.0.0.1", 9, TransportKind::Udp), kInvalidConnId);
+    const auto loop = librats_test::make_loop();
+    EXPECT_OK(degitx::net::UdpSocket::bind(*loop, librats_test::loopback(port)));
 
-    // The restart is what the forgetting is for: this loop must come up without
-    // that socket rather than re-registering the one it handed back.
-    reactor.start();
+    ASSERT_OK(reactor.start());
     EXPECT_FALSE(reactor.has_udp());
     reactor.stop();
 }
 
-// The same rule one level down. A timer outlives the loop that scheduled it unless
-// the queue goes with it, and the reactor's maintenance sweep re-arms itself from
-// its own callback: an entry surviving a stop would start a second, endless chain
-// on the next start — N restarts, N+1 sweeps and N+1 timed wake-ups per interval,
-// for as long as the node lives.
-TEST(TimerQueueTest, ClearDropsEverythingPending) {
-    TimerQueue timers;
-    int fired = 0;
+// The same for a reactor that was given sockets and never ran: a start that failed elsewhere.
+TEST(ReactorTest, StopClosesSocketsThatWereNeverServed) {
+    Identity id = Identity::generate();
+    PlaintextSecurity sec(id);
+    CollectDelegate collect;
+    Reactor reactor(0, collect, sec);
+    ASSERT_OK(reactor.open());
+    auto listener = librats_test::loopback_listener(reactor.loop());
+    const uint16_t port = librats_test::port_of(listener);
+    reactor.listen(std::move(listener));
+    reactor.listen_udp(librats_test::loopback_udp(reactor.loop()), AddressFamily::IPv4);
+    reactor.stop();
 
-    timers.schedule(0ms, [&] { fired++; });
-    const TimerId cancelled = timers.schedule(0ms, [&] { fired++; });
-    timers.cancel(cancelled);
-    ASSERT_FALSE(timers.empty());
+    EXPECT_FALSE(reactor.has_udp());
+    const auto loop = librats_test::make_loop();
+    EXPECT_OK(degitx::net::TcpListener::listen(*loop, librats_test::loopback(port)));
+}
 
-    timers.clear();
+// Connections that are still open when the reactor stops are closed and reported, and the next run
+// starts without them.
+TEST(ReactorTest, StopsWithConnectionsOpenAndServesTheNextRun) {
+    Identity sid = Identity::generate(), cid = Identity::generate();
+    PlaintextSecurity ssec(sid), csec(cid);
+    EchoDelegate echo;
+    Reactor server(0, echo, ssec);
+    CollectDelegate collect;
+    Reactor client(1, collect, csec);
+    for (int run = 1; run <= 3; ++run) {
+        const uint16_t port = serve(server);
+        ASSERT_OK(client.start());
+        client.connect("127.0.0.1", port);
+        ASSERT_TRUE(wait_for([&] { return collect.established_ == run && echo.established_ == run; }));
+        client.stop();
+        EXPECT_EQ(client.connection_count(), 0u);
+        EXPECT_EQ(collect.closed_, run);
+        server.stop();
+        EXPECT_EQ(echo.closed_, run);
+    }
+}
 
-    EXPECT_TRUE(timers.empty());
-    EXPECT_EQ(timers.next_timeout_ms(50), 50);  // nothing due, so nothing to wake for
-    timers.run_due();
-    EXPECT_EQ(fired, 0) << "a timer survived the queue it was scheduled on";
+TEST(ReactorTest, RunsWhatWasScheduledAndForgetsTheRestOnStop) {
+    Identity id = Identity::generate();
+    PlaintextSecurity sec(id);
+    CollectDelegate collect;
+    Reactor reactor(0, collect, sec);
+    ASSERT_OK(reactor.start());
 
-    // Ids keep counting up across a clear, so no handle from before it can come to
-    // name a timer scheduled after — including the tombstone left by that cancel().
-    const TimerId fresh = timers.schedule(0ms, [&] { fired++; });
-    EXPECT_NE(fresh, cancelled);
-    timers.run_due();
-    EXPECT_EQ(fired, 1) << "a stale tombstone swallowed a newly scheduled timer";
+    std::atomic<int> ran{0};
+    auto late = std::make_shared<int>(0);
+    reactor.post([&, late] {
+        reactor.schedule(0ms, [&] {
+            EXPECT_TRUE(reactor.on_reactor_thread());
+            ++ran;
+            reactor.schedule(1ms, [&] { ++ran; });   // from inside one
+        });
+        reactor.schedule(1h, [late] { ++*late; });
+    });
+    ASSERT_TRUE(wait_for([&] { return ran == 2; }));
+    EXPECT_FALSE(reactor.on_reactor_thread());
+    reactor.stop();
+    EXPECT_EQ(late.use_count(), 1) << "a scheduled task outlived the run";
+    EXPECT_EQ(*late, 0);
+}
+
+// ── Dialing by name ─────────────────────────────────────────────────────────
+//
+// The system's resolver blocks, for seconds when its server does not answer, and it used to be
+// asked on the reactor's thread: every connection stood still meanwhile.
+
+namespace {
+
+/// Every dial that ended without a connection.
+class AbortDelegate : public CollectDelegate {
+public:
+    void on_dial_aborted(uint8_t, ConnId, const std::string&, uint16_t) override { aborted_++; }
+    std::atomic<int> aborted_{0};
+};
+
+} // namespace
+
+TEST(ReactorTest, LooksNamesUpWhileTheReactorGoesOn) {
+    Identity sid = Identity::generate(), cid = Identity::generate();
+    PlaintextSecurity ssec(sid), csec(cid);
+    EchoDelegate echo;
+    Reactor server(0, echo, ssec);
+    const uint16_t port = serve(server);
+
+    // One resolver thread, and it is busy: what a name server that does not answer looks like.
+    const auto resolver = degitx::async::ThreadPool::create({.workers = 1}).value();
+    std::atomic<bool> answer{false};
+    resolver->submit([&] { answer.wait(false); });
+
+    AbortDelegate collect;
+    Reactor client(1, collect, csec);
+    ASSERT_OK(client.start(resolver.get()));
+    client.connect("localhost", port);
+    const ConnId called_off = client.connect("localhost", port);
+    client.cancel_dial(called_off, CloseReason::DialSuperseded);
+    client.connect("no.such.host.invalid", port);
+    client.connect("127.0.0.1", port);
+    ASSERT_TRUE(wait_for([&] { return collect.established_ == 1; }))
+        << "a dial that needs no lookup waited for one that does";
+    EXPECT_EQ(client.connection_count(), 1u);
+    EXPECT_EQ(collect.aborted_, 0);
+
+    answer = true;
+    answer.notify_all();
+    // The name led to ::1 first, where nobody listens, or to 127.0.0.1; either way it was dialed.
+    ASSERT_TRUE(wait_for([&] { return collect.established_ + collect.closed_ == 2; }));
+    ASSERT_TRUE(wait_for([&] { return collect.aborted_ == 1; })) << "an unknown name must end its dial";
+    EXPECT_FALSE(wait_for([&] { return collect.established_ + collect.closed_ > 2; }, 100ms))
+        << "a dial called off during the lookup went out all the same";
+
+    client.stop();
+    server.stop();
+}
+
+// Nobody hears of a lookup that ends after the reactor: it belonged to a run that is over.
+TEST(ReactorTest, ALookupThatOutlivesTheRunLeadsNowhere) {
+    Identity id = Identity::generate();
+    PlaintextSecurity sec(id);
+    AbortDelegate collect;
+    Reactor reactor(0, collect, sec);
+    std::atomic<bool> answer{false};
+    auto resolver = degitx::async::ThreadPool::create({.workers = 1}).value();
+    resolver->submit([&] { answer.wait(false); });
+    ASSERT_OK(reactor.start(resolver.get()));
+    reactor.connect("localhost", 9);
+    reactor.stop();
+    answer = true;
+    answer.notify_all();
+    resolver.reset();   // the lookup has ended and posted its answer
+
+    ASSERT_OK(reactor.start());
+    std::atomic<bool> ran{false};
+    reactor.post([&] { ran = true; });   // behind that answer
+    ASSERT_TRUE(wait_for([&] { return ran.load(); }));
+    EXPECT_EQ(reactor.connection_count(), 0u);
+    EXPECT_EQ(collect.aborted_, 0);
+    reactor.stop();
 }

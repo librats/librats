@@ -31,7 +31,7 @@
  *
  * For that to reach the network rather than end in a kernel queue, the kernel's
  * own backlog has to stay short too: a TCP socket is given TCP_NOTSENT_LOWAT (see
- * Reactor::adopt), so it accepts more only once what it has not sent yet runs low.
+ * TcpLink), so it accepts more only once what it has not sent yet runs low.
  *
  * Writes are aggregated: a reactor turn's messages go out in one flush() at the end
  * of it, and only a queue past kCoalesceLimit is written at once.
@@ -72,7 +72,6 @@ public:
 
     // — Transport —
     TransportKind          kind() const noexcept override { return link_->kind(); }
-    socket_t               fd() const noexcept override { return link_->fd(); }
     std::optional<Address> remote_endpoint() const override { return link_->remote_endpoint(); }
     bool                   is_secure() const noexcept override { return session_ && session_->is_secure(); }
     void                   attach(ConnId id, TransportSink& sink) override;

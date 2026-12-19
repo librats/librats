@@ -1,97 +1,102 @@
 #include "librats/bittorrent/reactor.h"
 
+#include "librats/core/log.h"
+
+#include <utility>
+
 namespace librats::bittorrent {
 
-Reactor::Reactor() : poller_(IOPoller::create()) {
-    if (is_valid_socket(notifier_.fd())) poller_->add(notifier_.fd(), PollIn);
+namespace async = degitx::async;
+
+Reactor::Reactor() {
+    auto thread = async::LoopThread::create({.name = "rats-torrent"});
+    if (thread) {
+        thread_ = *std::move(thread);
+    } else {
+        status_ = std::move(thread).error().with_context("the BitTorrent event loop");
+    }
 }
 
 Reactor::~Reactor() {
     stop();
 }
 
-void Reactor::start() {
-    if (running_.exchange(true)) return;
-    thread_ = std::thread([this] {
-        loop_thread_ = std::this_thread::get_id();
-        while (running_.load()) run_one(1000);
-    });
+Status Reactor::status() const {
+    return status_;
 }
 
-void Reactor::run() {
-    running_.store(true);
-    loop_thread_ = std::this_thread::get_id();
-    while (running_.load()) run_one(1000);
+void Reactor::start() {
+    if (running_.exchange(true)) {
+        return;
+    }
+    if (const Status started = thread_->start(); !started) {
+        running_.store(false);
+        DEGITX_LOG_ERROR(kLogBtClient, "{}", started.error().message());
+    }
 }
 
 void Reactor::stop() {
-    if (!running_.exchange(false)) {
-        if (thread_.joinable()) thread_.join();
+    if (!running_.load()) {
         return;
     }
-    notifier_.signal();  // break the poll wait so the loop sees running_ == false
-    if (thread_.joinable()) thread_.join();
-}
-
-void Reactor::post(Task task) {
-    tasks_.push(std::move(task));
-    notifier_.signal();
+    if (const Status ended = thread_->stop(); !ended) {
+        DEGITX_LOG_ERROR(kLogBtClient, "The BitTorrent loop ended early: {}",
+                         ended.error().message());
+    }
+    running_.store(false);
+    // Whoever saw it running and posted a moment too late may be waiting for the answer.
+    run_one(0);
 }
 
 void Reactor::run_one(int timeout_ms) {
-    if (loop_thread_ == std::thread::id{}) loop_thread_ = std::this_thread::get_id();
-
-    const int wait_ms = timers_.next_timeout_ms(timeout_ms);
-    PollResult results[128];
-    const int n = poller_->wait(results, 128, wait_ms);
-
-    for (int i = 0; i < n; ++i) {
-        if (results[i].fd == notifier_.fd()) {
-            notifier_.drain();
-            continue;
-        }
-        auto it = handlers_.find(results[i].fd);
-        if (it == handlers_.end()) continue;
-        // Copy the callback: it may remove this very fd (and destroy the stored
-        // std::function) while running.
-        IoCallback cb = it->second;
-        cb(results[i].events);
+    if (const auto ran = thread_->loop().run_once(std::chrono::milliseconds(timeout_ms)); !ran) {
+        DEGITX_LOG_ERROR(kLogBtClient, "{}", ran.error().message());
     }
-
-    run_tasks();
-    timers_.run_due();
 }
 
-void Reactor::run_tasks() {
-    tasks_.drain(task_scratch_);
-    for (auto& t : task_scratch_) t();
-    task_scratch_.clear();
+bool Reactor::on_reactor_thread() const noexcept {
+    return thread_ && async::EventLoop::current() == &thread_->loop();
 }
 
-bool Reactor::add(socket_t fd, std::uint32_t events, IoCallback cb) {
-    handlers_[fd] = std::move(cb);
-    if (!poller_->add(fd, events)) {
-        handlers_.erase(fd);
+void Reactor::post(Task task) {
+    // Behind a pointer: a std::function does not fit into a loop's task everywhere.
+    thread_->loop().post([task = std::make_unique<Task>(std::move(task))] { (*task)(); });
+}
+
+bool Reactor::add(socket_t socket, Interest interest, IoCallback callback) {
+    auto watch =
+        thread_->loop().watch(static_cast<async::SocketHandle>(socket), interest,
+                              [callback = std::make_unique<IoCallback>(std::move(callback))](
+                                  IoEvents events) { (*callback)(events); });
+    if (!watch) {
+        DEGITX_LOG_WARN(kLogBtClient, "{}", watch.error().message());
         return false;
     }
+    watches_[socket] = *std::move(watch);
     return true;
 }
 
-bool Reactor::modify(socket_t fd, std::uint32_t events) {
-    return poller_->modify(fd, events);
+bool Reactor::modify(socket_t socket, Interest interest) {
+    const auto it = watches_.find(socket);
+    return it != watches_.end() && it->second.set_interest(interest).has_value();
 }
 
-void Reactor::remove(socket_t fd) {
-    poller_->remove(fd);
-    handlers_.erase(fd);
+void Reactor::remove(socket_t socket) {
+    watches_.erase(socket); // a callback that does this itself is kept until it returns
 }
 
-TimerId Reactor::schedule(std::chrono::milliseconds delay, TimerCallback cb) {
-    return timers_.schedule(delay, std::move(cb));
+TimerId Reactor::schedule(std::chrono::milliseconds delay, Task callback) {
+    const TimerId id = ++last_timer_;
+    timers_[id] = thread_->loop().add_timer(
+        delay, [this, id, callback = std::make_unique<Task>(std::move(callback))] {
+            timers_.erase(id);
+            (*callback)();
+        });
+    return id;
 }
 
 void Reactor::cancel(TimerId id) {
-    timers_.cancel(id);
+    timers_.erase(id);
 }
 
 } // namespace librats::bittorrent

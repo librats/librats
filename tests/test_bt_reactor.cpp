@@ -51,7 +51,7 @@ TEST(BtReactor, SocketReadableCallback) {
 
     Reactor r;
     bool readable = false;
-    r.add(a, PollIn, [&](std::uint32_t) {
+    r.add(a, Interest::read, [&](IoEvents) {
         readable = true;
         char buf[16];
         ::recv(a, buf, sizeof(buf), 0);

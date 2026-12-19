@@ -1,89 +1,82 @@
 #pragma once
 
-/**
- * @file reactor.h
- * @brief Single-threaded event loop for the BitTorrent peer transport.
- *
- * BitTorrent peers speak a plaintext wire protocol that is unrelated to the
- * node's Noise mesh, so rather than bend `transport::Reactor` (which is tied to
- * the Noise handshake) we assemble a dedicated loop from the same reusable
- * primitives: an IOPoller, a TimerQueue, an MPSC task queue and a Notifier
- * self-pipe to break the poll wait.
- *
- * One thread owns the loop and therefore all protocol state hung off it — peers,
- * pickers, torrents — so none of that needs locks. Other threads reach in only
- * through post(), which enqueues a task and wakes the loop. Socket registration
- * (add/modify/remove) and timers are reactor-thread-only; call them from a task
- * if you are elsewhere.
- */
+// bittorrent::Reactor: the event loop of the BitTorrent stack, on a thread of its own.
+//
+// BitTorrent peers speak a plaintext protocol that has nothing to do with the node's mesh, and
+// their traffic is bulk, so they do not share the loop of the node's connections. One thread owns
+// the loop and with it all protocol state (peers, pickers, torrents), so none of that needs a lock.
+// Other threads reach in only through post(); everything else belongs to the loop's thread, or to
+// the owner while the loop is not running.
+//
+// A thin layer over degitx::async::EventLoop, for code that names sockets by descriptor and timers
+// by id.
 
-#include "librats/util/rats_export.h"
-#include "librats/core/io_poller.h"
-#include "librats/core/mpsc_queue.h"
-#include "librats/core/notifier.h"
+#include "librats/core/io_events.h"
+#include "librats/core/result.h"
 #include "librats/core/socket.h"
-#include "librats/core/timer_queue.h"
 #include "librats/core/types.h"
+#include "librats/util/rats_export.h"
+
+#include <degitx/async/event_loop.hpp>
+#include <degitx/async/loop_thread.hpp>
 
 #include <atomic>
 #include <chrono>
-#include <cstdint>
 #include <functional>
-#include <thread>
+#include <memory>
 #include <unordered_map>
 
 namespace librats::bittorrent {
 
+using degitx::async::Interest;
+
 class RATS_API Reactor {
 public:
-    using Task          = std::function<void()>;
-    using IoCallback    = std::function<void(std::uint32_t events)>;
-    using TimerCallback = std::function<void()>;
+    using Task = std::function<void()>;
+    using IoCallback = std::function<void(IoEvents events)>;
 
     Reactor();
-    ~Reactor();
-
     Reactor(const Reactor&) = delete;
     Reactor& operator=(const Reactor&) = delete;
+    Reactor(Reactor&&) = delete;
+    Reactor& operator=(Reactor&&) = delete;
+    ~Reactor();
 
-    /// Run the loop on a dedicated thread until stop().
+    // Whether there is a loop at all: the system may have had no descriptor for one. Nothing else
+    // may be called if not.
+    [[nodiscard]] Status status() const;
+
+    // Runs the loop on a thread of its own until stop(), which first runs what was posted before
+    // it. Both may be called again.
     void start();
-    /// Stop the loop and join its thread (if any). Idempotent.
     void stop();
-    /// Run the loop on the calling thread until stop().
-    void run();
-    /// Run a single loop iteration: poll, dispatch I/O, run posted tasks and due
-    /// timers. Exposed for tests and for embedding in another loop.
+    // One iteration on the calling thread: waits up to `timeout_ms`, then runs what is due. For
+    // tests, instead of start().
     void run_one(int timeout_ms);
 
-    bool running() const noexcept { return running_.load(); }
-    bool on_reactor_thread() const noexcept { return std::this_thread::get_id() == loop_thread_; }
+    [[nodiscard]] bool running() const noexcept { return running_.load(); }
+    [[nodiscard]] bool on_reactor_thread() const noexcept;
 
-    /// Enqueue a task to run on the reactor thread. Thread-safe.
+    // Runs `task` on the loop's thread. From any thread.
     void post(Task task);
 
-    // ---- reactor-thread only ----
-    bool add(socket_t fd, std::uint32_t events, IoCallback cb);
-    bool modify(socket_t fd, std::uint32_t events);
-    void remove(socket_t fd);
+    // Calls `callback` while `socket` is ready for `interest`. remove() it before closing it, also
+    // from inside the callback. False if the system refuses.
+    bool add(socket_t socket, Interest interest, IoCallback callback);
+    bool modify(socket_t socket, Interest interest);
+    void remove(socket_t socket);
 
-    TimerId schedule(std::chrono::milliseconds delay, TimerCallback cb);
-    void    cancel(TimerId id);
+    // Runs `callback` once, after `delay`. cancel() is safe for a timer that has run.
+    TimerId schedule(std::chrono::milliseconds delay, Task callback);
+    void cancel(TimerId id);
 
 private:
-    void dispatch_io();
-    void run_tasks();
-
-    std::unique_ptr<IOPoller>                    poller_;
-    TimerQueue                                   timers_;
-    MpscQueue<Task>                              tasks_;
-    Notifier                                     notifier_;
-    std::unordered_map<socket_t, IoCallback>     handlers_;
-    std::vector<Task>                            task_scratch_;
-
+    Status status_;
+    std::unique_ptr<degitx::async::LoopThread> thread_; // before what is registered with its loop
+    std::unordered_map<socket_t, degitx::async::Watch> watches_;
+    std::unordered_map<TimerId, degitx::async::Timer> timers_;
+    TimerId last_timer_ = kInvalidTimerId;
     std::atomic<bool> running_{false};
-    std::thread       thread_;
-    std::thread::id   loop_thread_;
 };
 
 } // namespace librats::bittorrent

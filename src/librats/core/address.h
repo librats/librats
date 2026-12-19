@@ -32,6 +32,20 @@ using degitx::net::IpFamily;
     return address.port != 0 && !address.ip.is_unspecified();
 }
 
+// What a socket is bound for.
+enum class AddressFamily : std::uint8_t {
+    IPv4,
+    IPv6,
+    DualStack, // an IPv6 socket that takes IPv4 too
+};
+
+// Whether a socket of `family` can send to such an address at all. Ask before dialing: on a
+// datagram socket the refusal comes per packet and says nothing of the destination, so a peer that
+// cannot be reached looks like one that is slow to answer.
+[[nodiscard]] constexpr bool family_can_reach(AddressFamily family, bool to_v6) noexcept {
+    return family == AddressFamily::DualStack || (family == AddressFamily::IPv6) == to_v6;
+}
+
 struct HostAddress {
     std::string host; // a name or a numeric address, without brackets
     std::uint16_t port = 0;

@@ -96,9 +96,8 @@ bool StreamTransport::on_readable() {
     // sends, where draining first and parsing afterwards would let rx_ grow to
     // everything the peer managed to deliver.
     //
-    // It must drain to would-block (or to a short read, which means the kernel
-    // buffer is now empty) — the kqueue backend is edge-triggered, so stopping with
-    // data still queued would leave the connection stalled until the *next* byte.
+    // It drains to would-block, or to a short read, which means the kernel's buffer
+    // is empty by now: a socket would report what is left again, a circuit would not.
     while (true) {
         const degitx::net::MutableBuffer into = rx_.prepare(read_size());
 
@@ -225,7 +224,7 @@ bool StreamTransport::write_out() {
 
         // The whole of tx_ in one write: a burst of blocks leaves in a single
         // syscall instead of one each.
-        degitx::net::ConstBuffer slices[kMaxSendSlices];
+        degitx::net::ConstBuffer slices[degitx::net::kMaxIoBuffers];
         const size_t count = tx_.gather(slices);
 
         const Link::IoResult r = link_->write({slices, count});

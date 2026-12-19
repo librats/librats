@@ -84,6 +84,7 @@
 
 #include "librats/util/rats_export.h"
 #include "librats/core/bytes.h"
+#include "librats/core/io_events.h"
 #include "librats/core/types.h"
 #include "librats/transport/link.h"
 
@@ -189,31 +190,31 @@ public:
 
     // ── Fed by the relay module (reactor thread) ────────────────────────────
     //
-    // Each of these returns the poll-equivalent events the circuit's Connection
-    // should now be given (PollIn / PollOut / PollErr), or 0 for none. The caller
+    // Each of these returns the events the circuit's Connection
+    // should now be given (kReadable / kWritable / kBroken), or none. The caller
     // dispatches them — the circuit deliberately knows nothing about reactors.
-    // Returning the mask rather than raising it keeps that dependency out of the
+    // Returning them rather than raising them keeps that dependency out of the
     // transport layer and lets the caller batch several changes into one wake.
 
     /// Bytes arrived from the far end. A peer that overruns the window it was
     /// granted is a protocol error and the circuit is failed rather than allowed
     /// to grow: that window is the whole bound on what a circuit can cost.
-    uint32_t on_data(ByteView bytes);
+    IoEvents on_data(ByteView bytes);
 
     /// The far end accepted the circuit and advertised `peer_window` bytes of
     /// receive window. No-op unless the circuit is still pending.
-    uint32_t on_accept(uint32_t peer_window);
+    IoEvents on_accept(uint32_t peer_window);
 
     /// The far end granted `bytes` more of send window.
-    uint32_t on_credit(uint32_t bytes);
+    IoEvents on_credit(uint32_t bytes);
 
     /// The circuit is over. `orderly` means the far end closed cleanly, so
     /// whatever it already sent is still delivered before the end of stream is
     /// reported; anything else fails the connection at once.
-    uint32_t on_closed(CloseReason reason, bool orderly);
+    IoEvents on_closed(CloseReason reason, bool orderly);
 
     /// The carrier's send queue, which had filled up, has room again.
-    uint32_t on_carrier_writable();
+    IoEvents on_carrier_writable();
 
     // ── Driven by the Connection through RelayLink (reactor thread) ─────────
 
@@ -247,8 +248,8 @@ private:
     static constexpr size_t kCompactThreshold = 64 * 1024;
 
     bool blocked() const noexcept { return credit_blocked_ || carrier_blocked_; }
-    /// PollOut, but only if anyone is waiting for it — see want_write().
-    uint32_t writable_event() const noexcept;
+    /// kWritable, but only if anyone is waiting for it — see want_write().
+    IoEvents writable_event() const noexcept;
 
     uint32_t                         id_;
     std::shared_ptr<CircuitCarrier>  carrier_;
@@ -327,8 +328,8 @@ public:
     }
 
     /// A circuit is "connected" once the far end has accepted it. The Connection
-    /// only asks after a PollOut, which the relay module raises on acceptance; a
-    /// refusal arrives as PollErr instead and never reaches here.
+    /// only asks after a kWritable, which the relay module raises on acceptance; a
+    /// refusal arrives as kBroken instead and never reaches here.
     bool connect_completed() override { return circuit_->is_open(); }
 
     void want_write(bool on) override { circuit_->want_write(on); }

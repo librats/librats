@@ -27,7 +27,6 @@ bench/
 │   ├── bench_bencode.cpp KRPC and metainfo: degitx::bencode vs BencodeValue
 │   ├── bench_rx.cpp      receive path, current vs pre-5d64343
 │   ├── bench_tx.cpp      send path, current vs pre-5d64343
-│   ├── bench_poller.cpp  readiness notifications: how many, and what each costs
 │   ├── bench_dht.cpp     keyspace primitives vs libtorrent's
 │   ├── bench_crypto.cpp  Noise primitives vs the noise-c reference
 │   ├── bench_transport.cpp  TCP vs the reliable-UDP stream, two live Nodes
@@ -224,48 +223,6 @@ the old buffer has no sweep and keeps its high-water mark for good.
 flush *once*, the way libtorrent's `cork` does. It is **not** in the library — every
 `send_*()` flushes immediately — and the column exists to show what the gather
 machinery is still leaving on the table.
-
-## The poller suite — `bench_poller`
-
-`bench_rx` and `bench_tx` measure what happens *after* the poller says a socket is
-ready. This one measures the saying: how many times `src/librats/core/io_poller.cpp` has to
-wake the reactor to deliver one application message, and what each of those wakeups
-costs as the registered set grows. Nothing is mocked — real loopback sockets, the
-real poller, driven exactly the way `Reactor::run()` drives it (one blocking
-`wait()`, read the socket dry, then keep asking with a zero timeout). A readiness
-notification is not something you can mock and still be measuring it.
-
-| benchmarks | what it isolates |
-|---|---|
-| `round_trip<tcp\|udp>` | one message round trip, with `reports`: readiness notifications spent per message. **1.00 is the floor** |
-| `icmp_recovery<before\|after>` | the same datagram socket before and after an unreachable destination |
-| `scale/sockets:N`, `scale/listener` | cost per event with N sockets registered, and what a listen socket adds |
-
-The `reports` counter is a ratio, not a duration, and it is the one to read first.
-Every backend can deliver a message in one notification, but a completion-port
-design has to work for it: arming the next overlapped receive while the data that
-triggered the last one is still unread makes that receive complete on the spot, and
-the caller comes back to an empty socket. That was the measured state of this code
-— exactly **2.00** reports per message, half of them finding nothing — and it
-doubled wakeups *and* reads across the whole receive path.
-
-The two `icmp_recovery` rows must stay **equal**. On Windows an ICMP Port Unreachable
-for an earlier send is delivered to the next receive as an error. The
-overlapped-receive backend that came before AFD polling failed its next arm on
-that error and moved the socket to a WSAPoll fallback — correct, but 1.4x slower
-per datagram, and nothing ever moved it back. The AFD backend has no fallback to
-fall into; a gap between those rows would mean one transient ICMP packet slows the
-busiest socket in the process for the rest of its life.
-
-`scale` should be flat, listener included. Before AFD polling the
-listener row read **1.44x**: a listen socket cannot carry
-overlapped I/O, so it lived in a second mechanism polled on every `wait()`, and
-every server node paid that on every iteration of its reactor loop. An AFD poll
-covers a listen socket like any other, and the row now reads 1.00x.
-
-Loopback delivery is immediate, so these figures isolate the poller's own cost and
-nothing else. A real network adds latency to the wait, not to the work measured
-here — which is exactly why a wasted wakeup shows up so clearly.
 
 ## The DHT suite — `bench_dht`
 

@@ -1,6 +1,5 @@
 #include "librats/subsystems/relay.h"
 
-#include "librats/core/io_poller.h"        // PollIn / PollOut / PollErr
 #include "librats/node/circuit_service.h"
 #include "librats/node/node_context.h"
 #include "librats/peer/peer.h"
@@ -344,7 +343,7 @@ struct Relay::State : public std::enable_shared_from_this<Relay::State> {
     };
     Dropped take_leg(const PeerId& carrier, uint32_t circuit);
     /// Hand `events` to a circuit's connection. No-op for an unset route.
-    void     wake(PeerRoute route, uint32_t events);
+    void     wake(PeerRoute route, IoEvents events);
     /// Record the connection a leg became, if the leg is still there.
     void     set_route(const PeerId& carrier, uint32_t circuit, PeerRoute route);
 
@@ -1351,8 +1350,8 @@ void Relay::State::abandon_leg(const PeerId& carrier, uint32_t circuit) {
     send(carrier, msg);
 }
 
-void Relay::State::wake(PeerRoute route, uint32_t events) {
-    if (events == 0 || route.conn == kInvalidConnId) return;
+void Relay::State::wake(PeerRoute route, IoEvents events) {
+    if (events.empty() || route.conn == kInvalidConnId) return;
     circuits->wake_circuit(route, events);
 }
 

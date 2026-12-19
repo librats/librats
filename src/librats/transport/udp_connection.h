@@ -86,6 +86,7 @@
 
 #include "librats/core/address.h"
 #include "librats/core/bytes.h"
+#include "librats/core/io_events.h"
 #include "librats/core/types.h"
 #include "librats/peer/peer_id.h"
 #include "librats/security/handshaker.h"
@@ -123,11 +124,11 @@ public:
     /// one the path drops, and recovery covers both.
     virtual void send_datagram(const Address& to, size_t len) = 0;
 
-    /// Record PollIn / PollOut / PollErr for `conn`'s transport. Record only: they
+    /// Record kReadable / kWritable / kBroken for `conn`'s transport. Record only: they
     /// are dispatched once the current batch of datagrams or timers is done, so a
     /// handler that tears the connection down cannot free it under the code still
     /// walking it. Repeats within a batch are expected and may be coalesced.
-    virtual void connection_events(UdpConnection& conn, uint32_t events) = 0;
+    virtual void connection_events(UdpConnection& conn, IoEvents events) = 0;
 
     /// The stateless-reset token for our connection id `cid`: what a reset for it
     /// ends with, made from a secret only this node has (see udp_mux.cpp).
@@ -320,7 +321,7 @@ public:
     bool send_live(FrameHeader header, ByteView payload, Clock::time_point deadline,
                    uint64_t tag = 0, uint8_t rank = 0);
     /// What became of the tagged live messages settled since the last take. Their
-    /// arrival raises PollIn, as a message's does.
+    /// arrival raises kReadable, as a message's does.
     std::vector<LiveOutcome> take_live_outcomes() noexcept { return live_send_.take_outcomes(); }
 
     /// Send what the windows and the pacer allow.
@@ -339,9 +340,9 @@ public:
     /// broke; any other reason aborts.
     void close(CloseReason reason, Clock::time_point now);
     /// Say goodbye now and stop.
-    void abort(Clock::time_point now) { fail(now, CloseReason::LocalClose, kCloseAbort); events_ = 0; }
+    void abort(Clock::time_point now) { fail(now, CloseReason::LocalClose, kCloseAbort); events_ = {}; }
 
-    /// Ask for a PollOut each time sending frees queue space.
+    /// Ask for a kWritable each time sending frees queue space.
     void want_write(bool on) noexcept { want_write_ = on; }
 
     /// Nobody will read this connection again (its transport is gone, and it only
@@ -535,7 +536,7 @@ private:
     bool repairs_pending() const override { return has_repairs(); }
 
     void die(CloseReason reason, bool keep_inbox = false);
-    void raise(uint32_t events) noexcept { events_ |= events; }
+    void raise(IoEvents events) noexcept { events_ |= events; }
     void flush_events();
 
     UdpConnectionHost& host_;
@@ -554,7 +555,7 @@ private:
 
     Phase       phase_        = Phase::Handshaking;
     CloseReason close_reason_ = CloseReason::PeerClosed;
-    uint32_t    events_       = 0;
+    IoEvents    events_;
     bool        heard_        = false;  ///< a packet came back from the peer
     bool        want_write_   = false;
     bool        closing_      = false;  ///< an orderly close waits for the queue to drain

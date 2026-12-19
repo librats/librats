@@ -22,7 +22,7 @@
  *   - Established: the peer's identity is proven; messages flow both ways.
  *
  * The Connection reports events through a ConnectionDelegate and never touches
- * the poller directly.
+ * the event loop directly.
  */
 
 #include "librats/util/rats_export.h"
@@ -30,8 +30,9 @@
 #include "librats/core/bytes.h"
 #include "librats/wire/frame.h"
 #include "librats/peer/peer_id.h"
-#include "librats/core/socket.h"
 #include "librats/transport/transport.h"
+
+#include <degitx/async/event_loop.hpp>
 
 #include <atomic>
 #include <memory>
@@ -121,9 +122,6 @@ public:
     // — identity / state (reactor thread) —
     ConnId        id() const noexcept        { return id_; }
     uint8_t       reactor_index() const noexcept;  ///< index of the owning reactor
-    /// The kernel socket behind this connection, or RATS_INVALID_SOCKET when the
-    /// transport has none of its own (UDP connections share the mux's socket).
-    socket_t      socket() const noexcept    { return transport_->fd(); }
     TransportKind transport() const noexcept { return transport_->kind(); }
     ConnRole      role() const noexcept      { return role_; }
     ConnState     state() const noexcept     { return state_; }
@@ -212,14 +210,10 @@ public:
     /// handshake immediately. Called by the Reactor right after adopt().
     void start_handshake();
 
-    /// Associate the establishment-timeout timer so it can be cancelled once the
-    /// connection reaches Established. Set by the Reactor after adopt().
-    void set_establish_timer(TimerId id) noexcept { establish_timer_ = id; }
-
-    /// Cancel the establishment-timeout timer if still armed; idempotent. Called
-    /// both on success and on teardown (Reactor::remove) so the reaper can never
-    /// outlive the connection and fire against a reused fd.
-    void cancel_establish_timer();
+    /// What ends this connection if it does not establish in time. Set by the
+    /// Reactor; gone once established, and with the connection.
+    void set_establish_timer(degitx::async::Timer timer) noexcept { establish_timer_ = std::move(timer); }
+    void cancel_establish_timer() noexcept { establish_timer_.release(); }
 
     /// Periodic housekeeping, driven by the Reactor's maintenance timer: lets the
     /// transport hand back buffers a quiet peer no longer needs. Never closes.
@@ -307,7 +301,7 @@ private:
     std::shared_ptr<const std::atomic<size_t>> in_transit_;
     size_t            send_high_water_ = kDefaultSendHighWater;
     size_t            send_low_water_  = kDefaultSendLowWater;
-    TimerId           establish_timer_ = kInvalidTimerId;  ///< connect+handshake deadline
+    degitx::async::Timer establish_timer_;                 ///< connect+handshake deadline
     std::string       dial_host_;                          ///< address we dialed (outbound)
     uint16_t          dial_port_ = 0;
     /// The transport's delivered/lost totals at the previous sample_path().

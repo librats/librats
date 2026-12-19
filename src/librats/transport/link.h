@@ -27,7 +27,6 @@
 
 #include "librats/core/address.h"
 #include "librats/core/bytes.h"
-#include "librats/core/socket.h"
 #include "librats/core/types.h"
 
 #include <degitx/net/io.hpp>
@@ -76,14 +75,8 @@ public:
     /// endpoint datagrams are exchanged with. nullopt if not yet known.
     virtual std::optional<Address> remote_endpoint() const = 0;
 
-    /// The kernel socket backing this link, or RATS_INVALID_SOCKET when the link
-    /// has none of its own (a relayed circuit). The Reactor uses it to decide
-    /// whether the link is poller-driven.
-    virtual socket_t fd() const noexcept { return RATS_INVALID_SOCKET; }
-
-    /// Told the ConnId the Reactor assigned, right after adoption. A link that has
-    /// to be reachable from somewhere other than its Connection (a circuit, from
-    /// its carrier) needs it; a plain socket does not.
+    /// Told the id of the connection it carries, before anything else happens. A
+    /// link that reports events of its own (TcpLink) reports them under it.
     virtual void attach(ConnId) {}
 
     /// Why the link broke, consulted when read/write reported Error. Lets a

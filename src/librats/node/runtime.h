@@ -2,8 +2,9 @@
 
 // Runtime: the threads a node shares with its subsystems.
 //
-//   control loop   one event loop for the light work: timers, protocols made of waits, sockets
-//                  with little traffic. Nothing on it may block.
+//   control loop   the event loop of the node's first reactor, for the light work: timers,
+//                  protocols made of waits, sockets with little traffic. The connections live on it
+//                  too, so nothing on it may block.
 //   pool           a few threads for what does block: files, name lookups.
 //
 //   void Announcer::attach(NodeContext& ctx) { runtime_ = &ctx.runtime; }
@@ -25,7 +26,6 @@
 
 namespace degitx::async {
 class EventLoop;
-class LoopThread;
 class ThreadPool;
 } // namespace degitx::async
 
@@ -40,10 +40,10 @@ public:
     Runtime& operator=(Runtime&&) = delete;
     ~Runtime(); // stops it
 
-    // For the node, around each of its runs. start() fails when the system has no thread or
-    // descriptor to give. stop() first runs what was posted to the loop and submitted to the pool;
-    // what a pool task posts to the loop at that point is dropped.
-    [[nodiscard]] Status start();
+    // For the node, around each of its runs: `loop` is the one the subsystems share, and outlives
+    // the run. start() fails when the system has no thread to give. stop() waits for what was
+    // submitted to the pool.
+    [[nodiscard]] Status start(degitx::async::EventLoop& loop);
     void stop();
 
     // While it runs.
@@ -51,7 +51,7 @@ public:
     [[nodiscard]] degitx::async::ThreadPool& pool() const noexcept;
 
 private:
-    std::unique_ptr<degitx::async::LoopThread> loop_;
+    degitx::async::EventLoop* loop_ = nullptr;
     std::unique_ptr<degitx::async::ThreadPool> pool_;
 };
 

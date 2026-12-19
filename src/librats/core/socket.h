@@ -49,14 +49,6 @@ namespace librats {
     #define RATS_SOCKET_ERROR -1
 #endif
 
-/**
- * Address family for socket creation
- */
-enum class AddressFamily {
-    IPv4,       // IPv4 only
-    IPv6,       // IPv6 only
-    DualStack   // IPv6 socket with IPv4 support (default)
-};
 
 /**
  * Whether a UDP bind is allowed to land on a port another socket already holds.
@@ -77,28 +69,6 @@ enum class UdpPortMode {
     Shared,     ///< May bind over an existing holder (SO_REUSEADDR).
     Exclusive   ///< Bind fails if the port is taken, and refuses later sharers.
 };
-
-/**
- * Whether a socket bound with `af` can send to an address of the given family
- * at all.
- *
- * A socket cannot leave its own family: sendto() with a sockaddr of the wrong
- * one is refused outright. On a datagram socket that refusal arrives per packet
- * and says nothing about the destination, so a caller that does not ask this
- * first cannot tell "unreachable" from "not answering yet" — it only finds out
- * once the retransmissions run out.
- *
- * This is the exact inverse of the sockaddr to_sockaddr() produces, and
- * lives next to the family it switches on so the two cannot drift apart.
- */
-constexpr bool family_can_reach(AddressFamily af, bool dest_is_v6) noexcept {
-    switch (af) {
-        case AddressFamily::IPv4:      return !dest_is_v6;
-        case AddressFamily::IPv6:      return dest_is_v6;   // V6ONLY: no mapped IPv4
-        case AddressFamily::DualStack: return true;         // IPv4 goes out as ::ffff:a.b.c.d
-    }
-    return false;
-}
 
 // Socket Library Initialization
 /**
@@ -123,7 +93,7 @@ void cleanup_socket_library();
 socket_t create_tcp_client(const std::string& host, int port, int timeout_ms = 0);
 
 /**
- * Begin a non-blocking TCP connect (for use with an IOPoller / reactor).
+ * Begin a non-blocking TCP connect (for use with an event loop).
  *
  * Creates a non-blocking socket and initiates connect() without waiting. The
  * returned socket's connection is typically still in progress: register it for
@@ -261,21 +231,6 @@ std::vector<uint8_t> receive_tcp_data(socket_t socket, size_t buffer_size = 1024
                                       TcpRecvStatus* status = nullptr);
 
 /**
- * Send a length-prefixed framed message through a TCP socket
- * @param socket The socket handle
- * @param message The binary message to send
- * @return Total bytes sent (including length prefix), or -1 on error
- */
-int send_tcp_message(socket_t socket, const std::vector<uint8_t>& message);
-
-/**
- * Receive a complete length-prefixed framed message from a TCP socket
- * @param socket The socket handle
- * @return Complete binary message, empty vector on error or connection close
- */
-std::vector<uint8_t> receive_tcp_message(socket_t socket);
-
-/**
  * Send string data through a TCP socket (converts to binary)
  * @param socket The socket handle
  * @param data The string data to send
@@ -320,55 +275,6 @@ int send_udp_data(socket_t socket, const std::vector<uint8_t>& data, const Addre
                   AddressFamily af = AddressFamily::DualStack);
 
 /**
- * Ask the kernel for larger socket buffers (SO_RCVBUF / SO_SNDBUF).
- *
- * Matters most for a datagram socket carrying many peers at once: the kernel has
- * nowhere to put a datagram that arrives while the receive buffer is full, so it
- * drops it — and a burst that overruns a small default buffer becomes a
- * retransmission storm rather than a queue. Best effort: the OS may clamp the
- * request, which is fine.
- *
- * @param recv_bytes Requested receive buffer; 0 leaves it alone.
- * @param send_bytes Requested send buffer; 0 leaves it alone.
- * @return true if every requested direction was accepted.
- */
-bool set_socket_buffer_sizes(socket_t socket, int recv_bytes, int send_bytes);
-
-/**
- * Turn Nagle's algorithm off on a TCP socket (TCP_NODELAY).
- *
- * Nagle holds a small write back until the last one is acknowledged, so that
- * several of them can be coalesced into one segment. That is the kernel doing —
- * late, and with no knowledge of what is coming — the batching a sender is
- * better placed to do itself. With the send queue aggregating whole batches of
- * frames into one write (see StreamTransport), the coalescing has already
- * happened by the time the kernel sees the bytes, and all Nagle can still add is
- * the delay.
- *
- * Order matters: switching this on *without* that aggregation is a large step
- * backwards, because then Nagle is the only thing merging small frames at all.
- *
- * @return true if the option was accepted.
- */
-bool set_tcp_nodelay(socket_t socket);
-
-/**
- * Keep a TCP socket's not-yet-sent backlog short (TCP_NOTSENT_LOWAT).
- *
- * By default the kernel accepts writes until its send buffer is full, which on a
- * fast path is megabytes — and whatever sits in it is committed, in order, beyond
- * any reprioritising. With this the socket reports writable, and accepts more, only
- * while less than `bytes` of what it holds is still unsent. Bytes in flight do not
- * count, so the congestion window is untouched: only the queue in front of it
- * shrinks, and the order of everything else is decided by the sender instead.
- *
- * Linux and macOS; elsewhere a no-op.
- *
- * @return true if the option was accepted (false where it does not exist).
- */
-bool set_tcp_notsent_lowat(socket_t socket, int bytes);
-
-/**
  * Send one datagram straight from a raw buffer — no std::vector, no resolution.
  *
  * The allocation-free form of send_udp_data(), for engines that emit a packet per
@@ -385,7 +291,7 @@ std::ptrdiff_t send_udp_to(socket_t socket, const void* data, size_t len,
 /**
  * Receive one datagram into a caller-owned buffer, without blocking.
  *
- * The counterpart of send_udp_to() for a socket driven by an IOPoller: it never
+ * The counterpart of send_udp_to() for a socket driven by an event loop: it never
  * waits, so the caller loops until it reports "nothing left".
  *
  * @param from Filled with the sender's address on success.
@@ -406,8 +312,6 @@ socklen_t to_sockaddr(const Address& to, AddressFamily af, sockaddr_storage& add
 /// The inverse of to_sockaddr(): who a datagram or a connection came from, IPv4-mapped
 /// addresses unwrapped. nullopt for a socket address that is not an IP one.
 std::optional<Address> address_from_sockaddr(const sockaddr_storage& addr);
-
-// Batched and offloaded datagram I/O lives in librats/core/udp_io.h.
 
 /**
  * Receive UDP data with optional timeout
@@ -493,22 +397,6 @@ bool connect_with_timeout(socket_t socket, struct sockaddr* addr, socklen_t addr
  * @return The bound port, or 0 on error
  */
 int get_bound_port(socket_t socket);
-
-/**
- * Whether the last socket call in this thread failed because that particular
- * port cannot be had — it is taken (EADDRINUSE / WSAEADDRINUSE), or on Windows
- * it falls in a reserved range (WSAEACCES).
- *
- * Meant for the one caller that has to tell those apart from every other bind
- * failure: they are the only ones worth answering by moving to another port,
- * since the rest — a privileged port, a bind address not on this host, IPv6
- * switched off — fail identically on all 65535 of them. The socket factories
- * above preserve the failing errno across their own cleanup, so this still
- * reports the bind error and not the close() that followed it.
- *
- * @return true if another port would plausibly work
- */
-bool last_error_was_port_unavailable();
 
 /**
  * The last socket call's failure in this thread as an Error: WSAGetLastError()

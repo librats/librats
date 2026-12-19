@@ -27,7 +27,6 @@ import time
 SUITES = {
     "bench_rx": [],
     "bench_tx": [],
-    "bench_poller": [],
     "bench_json": [],
     "bench_mem": [],
     "bench_dht": [],

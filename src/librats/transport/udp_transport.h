@@ -39,7 +39,6 @@ public:
     TransportKind kind() const noexcept override {
         return relayed_ ? TransportKind::Relay : TransportKind::Udp;
     }
-    socket_t               fd() const noexcept override { return RATS_INVALID_SOCKET; }
     std::optional<Address> remote_endpoint() const override;
     bool                   is_secure() const noexcept override;
     void                   attach(ConnId id, TransportSink& sink) override;

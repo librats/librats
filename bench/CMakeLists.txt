@@ -244,18 +244,6 @@ add_bench(bench_tx
     STATIC_RUNTIME
 )
 
-# Poller: what one readiness notification costs — how many wakeups it takes to
-# deliver one message, and what each costs as the registered set grows. Real
-# loopback sockets: a readiness notification is not something you can mock and
-# still be measuring it, so this suite counts wakeups rather than syscalls.
-add_bench(bench_poller
-    SOURCES  suites/bench_poller.cpp
-             ${LIBRATS_ROOT}/src/librats/core/io_poller.cpp
-             ${LIBRATS_ROOT}/src/librats/core/socket.cpp        # + what socket.cpp pulls in
-             ${LIBRATS_ROOT}/src/librats/core/network.cpp
-    WIN_LIBS ws2_32 iphlpapi
-)
-
 # DHT: librats' keyspace primitives vs a standalone re-port of libtorrent's.
 # Header-only (src/librats/dht/id.h).
 add_bench(bench_dht

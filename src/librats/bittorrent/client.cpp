@@ -150,7 +150,7 @@ void Client::open_listener() {
         return;
     }
     set_socket_nonblocking(listener_);
-    reactor_.add(listener_, PollIn, [this](std::uint32_t) { on_accept(); });
+    reactor_.add(listener_, Interest::read, [this](IoEvents) { on_accept(); });
 
     DEGITX_LOG_INFO(kLogBtClient, "listening on port {}{}", actual_port_,
                     (utp_inbound ? " (TCP + uTP)" : utp_.is_open() ? " (TCP, uTP outgoing only)" : " (TCP)"));
@@ -318,7 +318,7 @@ void Client::connect_peer_tcp(Torrent& torrent, const PeerList::Address& endpoin
     });
     pending_connects_.emplace(s, deadline);
 
-    reactor_.add(s, PollOut, [this, ih, s, ip, port, enc](std::uint32_t) {
+    reactor_.add(s, Interest::write, [this, ih, s, ip, port, enc](IoEvents) {
         auto pending = pending_connects_.find(s);
         if (pending == pending_connects_.end()) return;  // the deadline already reclaimed it
         reactor_.cancel(pending->second);

@@ -187,9 +187,8 @@ void PeerConnection::do_read() {
     // message — otherwise a seed pushing pieces at line rate would grow it to
     // however much it managed to deliver before we caught up.
     //
-    // The loop must run to would-block or to a short read (kernel buffer now empty):
-    // the kqueue backend is edge-triggered, so leaving unread data behind would stall
-    // the connection until the peer happens to send more.
+    // It runs to would-block or to a short read (kernel buffer now empty): what is left
+    // on a socket is reported again, what is left in a uTP stream is not.
     for (;;) {
         const degitx::net::MutableBuffer into = rx_.prepare(read_size());
 

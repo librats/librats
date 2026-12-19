@@ -78,26 +78,6 @@ static socket_t fail_socket(socket_t socket, int error) {
     return RATS_INVALID_SOCKET;
 }
 
-bool last_error_was_port_unavailable() {
-#ifdef _WIN32
-    /*
-     * WSAEACCES from a bind is not "denied" in the POSIX sense: it is how
-     * Windows reports a port inside a reserved range — the blocks Hyper-V,
-     * WinNAT and WSL2 carve out of the ephemeral range, or a port another
-     * process holds with SO_EXCLUSIVEADDRUSE. Like a clash, it is answered by
-     * moving to another port, and it has to be, because the TCP and UDP
-     * exclusion ranges are separate: a stream socket lands on a port the
-     * matching datagram bind is then refused.
-     */
-    const int error = get_last_socket_error();
-    return error == WSAEADDRINUSE || error == WSAEACCES;
-#else
-    // No POSIX counterpart worth adding: EACCES there means a privileged port,
-    // which the next few ports up would be refused for just the same.
-    return get_last_socket_error() == EADDRINUSE;
-#endif
-}
-
 Error last_socket_error() {
 #ifdef _WIN32
     return Error::from_win32(static_cast<uint32_t>(get_last_socket_error()));
@@ -704,114 +684,6 @@ std::vector<uint8_t> receive_tcp_data(socket_t socket, size_t buffer_size, int t
     return buffer;
 }
 
-// ── Framed message protocol ────────────────────────────────────────────────
-
-int send_tcp_message(socket_t socket, const std::vector<uint8_t>& message) {
-    // Create length prefix (4 bytes, network byte order)
-    uint32_t message_length = static_cast<uint32_t>(message.size());
-    uint32_t length_prefix = htonl(message_length);
-
-    std::vector<uint8_t> prefix_data(reinterpret_cast<const uint8_t*>(&length_prefix),
-                                     reinterpret_cast<const uint8_t*>(&length_prefix) + 4);
-    int prefix_sent = send_tcp_data(socket, prefix_data);
-    if (prefix_sent != 4) {
-        DEGITX_LOG_ERROR(kLogSocket, "Failed to send message length prefix to socket {}", socket);
-        return -1;
-    }
-
-    int message_sent = send_tcp_data(socket, message);
-    if (message_sent != static_cast<int>(message.size())) {
-        DEGITX_LOG_ERROR(kLogSocket, "Failed to send complete message to socket {}", socket);
-        return -1;
-    }
-
-    DEGITX_LOG_DEBUG(kLogSocket, "Successfully sent framed message ({} bytes) to socket {}",
-                     message.size(), socket);
-    return prefix_sent + message_sent;
-}
-
-static std::vector<uint8_t> receive_exact_bytes(socket_t socket, size_t num_bytes) {
-    std::vector<uint8_t> result;
-    result.reserve(num_bytes);
-
-    size_t total_received = 0;
-    while (total_received < num_bytes) {
-        std::vector<uint8_t> buffer(num_bytes - total_received);
-        const auto bytes_received =
-            recv(socket, reinterpret_cast<char*>(buffer.data()), socket_io_length(buffer.size()), 0);
-
-        if (bytes_received == RATS_SOCKET_ERROR) {
-            int error = get_last_socket_error();
-#ifdef _WIN32
-            if (error == WSAEWOULDBLOCK) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                continue;
-            }
-#else
-            if (error == EAGAIN || error == EWOULDBLOCK) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                continue;
-            }
-#endif
-            DEGITX_LOG_ERROR(kLogSocket, "Failed to receive exact bytes from socket {} (error: {})",
-                             socket, socket_error_string(error));
-            return {};
-        }
-
-        if (bytes_received == 0) {
-            DEGITX_LOG_DEBUG(kLogSocket, "Connection closed by peer while receiving exact bytes "
-                             "on socket {}", socket);
-            return {};
-        }
-
-        result.insert(result.end(), buffer.begin(), buffer.begin() + bytes_received);
-        total_received += static_cast<size_t>(bytes_received);
-    }
-
-    DEGITX_LOG_DEBUG(kLogSocket, "Successfully received {} exact bytes from socket {}",
-                     total_received, socket);
-    return result;
-}
-
-std::vector<uint8_t> receive_tcp_message(socket_t socket) {
-    // Receive the 4-byte length prefix
-    std::vector<uint8_t> length_data = receive_exact_bytes(socket, 4);
-    if (length_data.size() != 4) {
-        if (!length_data.empty()) {
-            DEGITX_LOG_ERROR(kLogSocket, "Failed to receive complete length prefix from socket {} "
-                             "(got {} bytes)", socket, length_data.size());
-        }
-        return {};
-    }
-
-    uint32_t length_prefix;
-    memcpy(&length_prefix, length_data.data(), 4);
-    uint32_t message_length = ntohl(length_prefix);
-
-    if (message_length == 0) {
-        DEGITX_LOG_DEBUG(kLogSocket, "Received keep-alive message (length 0) from socket {}",
-                         socket);
-        return {};
-    }
-
-    if (message_length > 100 * 1024 * 1024) { // 100MB limit
-        DEGITX_LOG_ERROR(kLogSocket, "Message length too large: {} bytes from socket {}",
-                         message_length, socket);
-        return {};
-    }
-
-    std::vector<uint8_t> message = receive_exact_bytes(socket, message_length);
-    if (message.size() != message_length) {
-        DEGITX_LOG_ERROR(kLogSocket, "Failed to receive complete message from socket {} (expected "
-                         "{} bytes, got {})", socket, message_length, message.size());
-        return {};
-    }
-
-    DEGITX_LOG_DEBUG(kLogSocket, "Successfully received framed message ({} bytes) from socket {}",
-                     message_length, socket);
-    return message;
-}
-
 // ── String convenience ──────────────────────────────────────────────────────
 
 int send_tcp_string(socket_t socket, const std::string& data) {
@@ -1040,48 +912,6 @@ int send_udp_data(socket_t socket, const std::vector<uint8_t>& data,
         return -1;
     }
     return static_cast<int>(bytes_sent);  // one datagram: at most 64 KiB
-}
-
-bool set_socket_buffer_sizes(socket_t socket, int recv_bytes, int send_bytes) {
-    bool ok = true;
-    if (recv_bytes > 0 &&
-        setsockopt(socket, SOL_SOCKET, SO_RCVBUF,
-                   reinterpret_cast<const char*>(&recv_bytes), sizeof(recv_bytes)) != 0) {
-        DEGITX_LOG_DEBUG(kLogSocket, "Could not set SO_RCVBUF to {}", recv_bytes);
-        ok = false;
-    }
-    if (send_bytes > 0 &&
-        setsockopt(socket, SOL_SOCKET, SO_SNDBUF,
-                   reinterpret_cast<const char*>(&send_bytes), sizeof(send_bytes)) != 0) {
-        DEGITX_LOG_DEBUG(kLogSocket, "Could not set SO_SNDBUF to {}", send_bytes);
-        ok = false;
-    }
-    return ok;
-}
-
-bool set_tcp_nodelay(socket_t socket) {
-    const int on = 1;
-    if (setsockopt(socket, IPPROTO_TCP, TCP_NODELAY,
-                   reinterpret_cast<const char*>(&on), sizeof(on)) != 0) {
-        DEGITX_LOG_DEBUG(kLogSocket, "Could not disable Nagle on socket {}", socket);
-        return false;
-    }
-    return true;
-}
-
-bool set_tcp_notsent_lowat(socket_t socket, int bytes) {
-#ifdef TCP_NOTSENT_LOWAT
-    if (setsockopt(socket, IPPROTO_TCP, TCP_NOTSENT_LOWAT,
-                   reinterpret_cast<const char*>(&bytes), sizeof(bytes)) != 0) {
-        DEGITX_LOG_DEBUG(kLogSocket, "Could not set TCP_NOTSENT_LOWAT on socket {}", socket);
-        return false;
-    }
-    return true;
-#else
-    (void)socket;
-    (void)bytes;
-    return false;
-#endif
 }
 
 std::ptrdiff_t send_udp_to(socket_t socket, const void* data, size_t len,

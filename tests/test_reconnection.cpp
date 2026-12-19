@@ -2,6 +2,7 @@
 #include "test_status.h"
 #include "test_paths.h"
 
+#include "librats/core/socket.h"
 #include "librats/node/node.h"
 #include "librats/subsystems/reconnection.h"
 #include "librats/peer/peer_book.h"

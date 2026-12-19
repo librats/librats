@@ -9,7 +9,6 @@
 
 #include "udp_test_net.h"
 
-#include "librats/core/io_poller.h"   // PollIn
 #include "librats/transport/udp_live.h"
 
 #include <algorithm>
@@ -897,13 +896,13 @@ TEST(UdpLiveTest, TheSenderHearsWhatBecameOfATaggedMessage) {
     const auto sent = p.now;
     ASSERT_TRUE(p.a.send_live(MessageType::Media, std::string(5000, 'k'), p.now + 200ms, 0, 41));
     p.a.conn->flush(p.now);
-    p.a.events = 0;
+    p.a.events = {};
     std::vector<LiveOutcome> outcomes;
     ASSERT_TRUE(p.run_until([&] {
         for (const LiveOutcome& o : p.a.conn->take_live_outcomes()) outcomes.push_back(o);
         return !outcomes.empty();
     }, 1s));
-    EXPECT_NE(p.a.events & PollIn, 0u) << "nothing woke the sender to read it";
+    EXPECT_TRUE(p.a.events.readable()) << "nothing woke the sender to read it";
     EXPECT_LT(p.now - sent, 100ms) << "heard of later than the acknowledgement";
     ASSERT_EQ(outcomes.size(), 1u);
     EXPECT_EQ(outcomes[0].type, MessageType::Media);

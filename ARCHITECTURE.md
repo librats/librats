@@ -96,7 +96,7 @@ it, and each is replaceable behind an interface.
    │  Wire      : two-level framing + MessageRouter                │
    │  Security  : Identity · Handshaker · Session (Noise_XX)       │
    │  Transport : ReactorPool → Reactor(s) → Connection(s)         │
-   │  Core      : sockets · IOPoller (epoll/kqueue/IOCP) · buffers │
+   │  Core      : libdegitx: event loop, sockets, buffers, crypto  │
    └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -149,16 +149,16 @@ Things to notice, because they are true everywhere in librats:
 
 ### 4.1 Core primitives
 
-`src/librats/core/` is the foundation — small building blocks:
+The event loop, its timers and the sockets of the transport are libdegitx's
+(`degitx::async`, `degitx::net`): one interface over `epoll` (Linux), `kqueue`
+(macOS/BSD) and AFD polls on an I/O completion port (Windows).
+`src/librats/core/` adds the small building blocks of librats' own:
 
 | Piece | Role |
 |-------|------|
-| `socket.h` | Thin cross-platform TCP/UDP socket wrappers. |
-| `io_poller.h` | **The platform abstraction.** One interface over `epoll` (Linux), `kqueue` (macOS/BSD) and `IOCP` (Windows). Everything above it is platform-independent. |
+| `io_events.h` | What a connection is told about its path: readable, writable, broken. A socket says it through the event loop; a relayed circuit says the same without one. |
+| `socket.h`, `wakeup_pipe.h` | Socket wrappers for the modules that still run a blocking thread (DHT, mDNS, NAT, HTTP, BitTorrent). |
 | `bytes.h` | `Bytes` (owning buffer) and `ByteView` (non-owning span). `ByteView` is how librats passes payloads around **without copying**. |
-| `mpsc_queue.h` | Lock-free multi-producer/single-consumer queue — the *only* way other threads hand work to a reactor. |
-| `timer_queue.h` | Timers (handshake timeouts, backoff) that ride the reactor's poll loop. |
-| `notifier.h` / `wakeup_pipe.h` | How you wake a reactor that is blocked in `poll()`. |
 | `event_bus.h` / `service_registry.h` | The two node-wide coordination buses (see [§5](#5-the-subsystem-contract)). |
 
 The per-connection buffers are libdegitx's: `degitx::net::ReceiveBuffer` (O(1) consume, sized by
@@ -191,7 +191,8 @@ on a lock.
 
 The connection owns the lifecycle and the backpressure policy; its **transport**
 does the work and reports back through `TransportSink`. It reports everything to
-a `ConnectionDelegate` (which `Node` implements) and never touches the poller.
+a `ConnectionDelegate` (which `Node` implements) and never touches the
+event loop.
 
 ### Two transports behind one interface
 
@@ -271,15 +272,19 @@ first, close the rest, and report a failed dial exactly once per target. That is
 why `Reactor::connect()` reserves and returns the `ConnId` synchronously — the
 loser has to be cancellable.
 
-**`Reactor` (`src/librats/transport/reactor.{h,cpp}`)** runs one thread driving an
-`IOPoller`. Other threads interact with it *only* through:
+**`Reactor` (`src/librats/transport/reactor.{h,cpp}`)** runs one thread driving a
+`degitx::async::EventLoop`. Other threads interact with it *only* through:
 
 - `post(task)` — enqueue a closure and wake the loop (from any thread);
 - `execute(task)` — same, but run inline if already on the reactor thread;
-- convenience wrappers `connect()`, `close()`, `broadcast()`, `schedule()`.
+- `connect()`, `close()`, `broadcast()` and the like, which do one or the other.
 
-The single synchronization point is the **MPSC task queue** plus a wakeup pipe to
-break the `poll()` wait. There are no other locks on the data path.
+The single synchronization point is the loop's **task queue**, and a burst of
+tasks wakes the loop once. There are no other locks on the data path. What a turn
+of the loop queues is written at its end, one write per connection. Names are
+looked up on the node's thread pool, never here. The loop of reactor 0 is also the
+node's control loop (`ctx.runtime`), so **nothing on it may block**: a debug build
+logs a warning when something held a network thread for 50 ms or more.
 
 **`ReactorPool` (`src/librats/transport/reactor_pool.h`)** owns N reactors
 (`NodeConfig::reactor_threads`, default **1** — which is plenty for thousands of
@@ -602,12 +607,13 @@ crashes under load. The rules:
 4. **Don't add locks or blocking calls to the per-connection path.** The
    shared-nothing model is the performance story; honor it.
 
-5. **A subsystem that needs to do periodic or blocking work runs its own thread**
-   (PubSub's heartbeat, PingService's prober, ReconnectionService's redial loop,
-   the NAT clients). They reach the network through the thread-safe `PeerNetwork`
-   methods.
+5. **A subsystem's periodic work goes on the node's control loop, its blocking work
+   on the pool** (`ctx.runtime`; `PingService` is the example to copy). Several
+   older ones still run a thread of their own (PubSub's heartbeat,
+   ReconnectionService's redial loop, the NAT clients) and reach the network
+   through the thread-safe `PeerNetwork` methods.
 
-Where synchronization *does* exist, it's deliberate and narrow: the MPSC task
+Where synchronization *does* exist, it's deliberate and narrow: the task
 queue at the reactor boundary, the `shared_mutex` around the read-mostly
 `PeerTable`, and the mutex inside the `EventBus`. None of it is on the per-byte
 data path.
@@ -682,7 +688,7 @@ The directory tree mirrors the layers in this document:
 
 | Directory | Contents |
 |-----------|----------|
-| `src/librats/core` | sockets, buffers, `IOPoller`, MPSC/timer queues, `EventBus`, `ServiceRegistry` |
+| `src/librats/core` | addresses, I/O events, socket wrappers, handlers, `EventBus`, `ServiceRegistry`, log categories |
 | `src/librats/wire` | two-level framing + `MessageRouter` |
 | `src/librats/transport` | `ReactorPool`, `Reactor`, `Connection` state machine, the `Transport` interface: `StreamTransport` over a `Link` (`TcpLink`; `RelayLink` + `Circuit`) and the datagram transport (`UdpConnection` + `Recovery` + streams, `UdpMux`, `UdpTransport`) |
 | `src/librats/security` | `Identity`, `Handshaker`/`Session`, Noise & plaintext providers |
@@ -716,8 +722,9 @@ capability, **write a `Subsystem`** — don't touch `Node`:
 3. **Wire up coordination in `attach()`** — subscribe to events you care about
    (`ctx.events.on<...>`), and `provide<>` / `get<>` any capability interface you
    expose or depend on.
-4. **Do heavy or periodic work on your own thread**, reaching peers through the
-   thread-safe `PeerNetwork` methods. Keep reactor-thread callbacks short.
+4. **Put periodic work on `ctx.runtime.loop()` and blocking work on
+   `ctx.runtime.pool()`**, reaching peers through the thread-safe `PeerNetwork`
+   methods. Keep reactor-thread callbacks short.
 5. **Register the test:** add a `tests/test_your_thing.cpp` *and* list it in the
    appropriate `TEST_SOURCES` block in `CMakeLists.txt` (there is no glob). Test
    against a mock `PeerNetwork` — no real sockets needed.
@@ -741,7 +748,7 @@ behind one of the three contracts instead.
 | **PeerNetwork** | The narrow network contract subsystems use; `Node` implements it; tests mock it. |
 | **EventBus** | Typed fire-and-forget pub/sub for "something happened" (one → many). |
 | **ServiceRegistry** | Interface-keyed lookup for "do X / give me Y" (one → one, with a return value). |
-| **Reactor** | A single thread driving an `IOPoller`, owning a shard of connections with no locks. |
+| **Reactor** | A single thread driving an event loop, owning a shard of connections with no locks. |
 | **ReactorPool** | The set of reactors; shards connections across cores (default 1). |
 | **Connection** | Per-peer state machine (Connecting → … → Closed); touched only by its reactor's thread. |
 | **Frame** | A decoded inner message: a `FrameHeader` (`type`, `flags`, `channel`) + payload view. |

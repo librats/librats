@@ -17,7 +17,7 @@ std::uint16_t random_id() {
     return static_cast<std::uint16_t>(degitx::uniform_int<std::uint64_t>(rng, 1, 0xfffd));
 }
 
-/// Datagrams read per readable event before we go back to the poller. Without a
+/// Datagrams read per readable event before we go back to the loop. Without a
 /// bound, a peer able to fill the socket faster than we drain it would keep the
 /// loop here indefinitely and starve every other connection and timer.
 constexpr int kMaxRecvPerWakeup = 256;
@@ -45,7 +45,7 @@ bool Manager::open(std::uint16_t port, const std::string& bind_address) {
     if (!is_valid_socket(socket_)) return false;
     set_socket_nonblocking(socket_);
     port_ = std::uint16_t(get_bound_port(socket_));
-    if (!reactor_.add(socket_, PollIn, [this](std::uint32_t) { on_readable(); })) {
+    if (!reactor_.add(socket_, Interest::read, [this](IoEvents) { on_readable(); })) {
         close_socket(socket_);
         socket_ = RATS_INVALID_SOCKET;
         port_   = 0;

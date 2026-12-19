@@ -1,6 +1,5 @@
 #include "librats/transport/relay_link.h"
 
-#include "librats/core/io_poller.h"   // PollIn / PollOut / PollErr
 #include "librats/core/log.h"
 
 #include <algorithm>
@@ -41,8 +40,8 @@ std::shared_ptr<Circuit> Circuit::accepted(uint32_t id, std::shared_ptr<CircuitC
 
 // ── Fed by the relay module ─────────────────────────────────────────────────
 
-uint32_t Circuit::on_data(ByteView bytes) {
-    if (state_ == State::Closed || bytes.empty()) return 0;
+IoEvents Circuit::on_data(ByteView bytes) {
+    if (state_ == State::Closed || bytes.empty()) return {};
 
     // The window is the ONE thing bounding what this circuit can cost us and the
     // relay carrying it, so a peer that sends past what it was granted is not
@@ -68,35 +67,35 @@ uint32_t Circuit::on_data(ByteView bytes) {
     }
 
     inbox_.insert(inbox_.end(), bytes.begin(), bytes.end());
-    return PollIn;
+    return kReadable;
 }
 
-uint32_t Circuit::on_accept(uint32_t peer_window) {
-    if (state_ != State::Pending) return 0;
+IoEvents Circuit::on_accept(uint32_t peer_window) {
+    if (state_ != State::Pending) return {};
     state_       = State::Open;
     send_credit_ = peer_window;
     // Unconditional, unlike the other openings below: the Connection is still in
     // Connecting and has nothing queued, so want_write_ is false — yet this is
     // precisely the event it is waiting for to finish connecting and start its
     // handshake (see Connection::on_writable).
-    return PollOut;
+    return kWritable;
 }
 
-uint32_t Circuit::on_credit(uint32_t bytes) {
-    if (state_ == State::Closed || bytes == 0) return 0;
+IoEvents Circuit::on_credit(uint32_t bytes) {
+    if (state_ == State::Closed || bytes == 0) return {};
     // Saturate rather than wrap: a far end that grants nonsense should cost us
     // nothing worse than an over-generous window, and the receiver's own window
     // check is what actually bounds the traffic.
     if (bytes > UINT32_MAX - send_credit_) send_credit_ = UINT32_MAX;
     else                                   send_credit_ += bytes;
 
-    if (!credit_blocked_) return 0;
+    if (!credit_blocked_) return {};
     credit_blocked_ = false;
     return writable_event();
 }
 
-uint32_t Circuit::on_closed(CloseReason reason, bool orderly) {
-    if (state_ == State::Closed) return 0;
+IoEvents Circuit::on_closed(CloseReason reason, bool orderly) {
+    if (state_ == State::Closed) return {};
     state_   = State::Closed;
     reason_  = reason;
     orderly_ = orderly;
@@ -104,18 +103,18 @@ uint32_t Circuit::on_closed(CloseReason reason, bool orderly) {
     // it: read() drains the inbox first and only then reports the end of stream, so
     // what this needs is a readable event, not an error. That is the same contract
     // the other links keep (see Link::read).
-    return orderly ? PollIn : PollErr;
+    return orderly ? kReadable : kBroken;
 }
 
-uint32_t Circuit::on_carrier_writable() {
-    if (!carrier_blocked_) return 0;
+IoEvents Circuit::on_carrier_writable() {
+    if (!carrier_blocked_) return {};
     carrier_blocked_ = false;
     return writable_event();
 }
 
-uint32_t Circuit::writable_event() const noexcept {
-    if (blocked() || !want_write_ || state_ != State::Open) return 0;
-    return PollOut;
+IoEvents Circuit::writable_event() const noexcept {
+    if (blocked() || !want_write_ || state_ != State::Open) return {};
+    return kWritable;
 }
 
 // ── Driven by the Connection ────────────────────────────────────────────────

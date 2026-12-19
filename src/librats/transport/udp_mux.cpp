@@ -1,5 +1,4 @@
 #include "librats/transport/udp_mux.h"
-#include "librats/core/io_poller.h"
 #include "librats/transport/udp_transport.h"
 #include "librats/core/log.h"
 
@@ -34,19 +33,18 @@ void put_cid(uint8_t* p, Cid cid) noexcept {
 
 } // namespace
 
-UdpMux::UdpMux(socket_t socket, AddressFamily family, UdpMuxDelegate& delegate,
-               SecurityProvider& security, UdpMuxLimits limits, CongestionAlgorithm congestion)
-    : socket_(socket), family_(family), delegate_(delegate), security_(security), limits_(limits),
+UdpMux::UdpMux(degitx::net::UdpSocket socket, AddressFamily family, UdpMuxDelegate& delegate,
+               SecurityProvider& security, const UdpMuxLimits& limits, CongestionAlgorithm congestion)
+    : socket_(std::move(socket)), family_(family), delegate_(delegate), security_(security), limits_(limits),
       congestion_(congestion),
       receive_budget_(limits.receive_budget),
-      // Probed before the socket buffers are sized or anything is read, so the
-      // receive batch is built for what the socket will actually hand it.
-      offload_(limits.offload ? enable_udp_offload(socket) : UdpOffload{}),
-      send_(offload_.max_segments),
-      recv_(kMaxDatagram, offload_.coalesced_receive),
       secret_rotated_at_(Clock::now()),
       rng_(degitx::sys::secure_random_u64()) {
-    set_socket_buffer_sizes(socket_, kSocketBufferBytes, kSocketBufferBytes);
+    // The system gives what it allows, and less is only slower.
+    static_cast<void>(socket_.set_receive_buffer_size(kSocketBufferBytes));
+    static_cast<void>(socket_.set_send_buffer_size(kSocketBufferBytes));
+    timer_ = socket_.loop()->add_timer_at(wake_at_, [this] { tick(); });
+    timer_.cancel();   // nothing is due yet
     for (Secret& secret : token_secret_) fill_secret(secret.data(), secret.size());
 
     const bool keyed = std::any_of(limits.reset_key.begin(), limits.reset_key.end(),
@@ -57,6 +55,12 @@ UdpMux::UdpMux(socket_t socket, AddressFamily family, UdpMuxDelegate& delegate,
 
 UdpMux::~UdpMux() {
     shutdown();
+}
+
+Status UdpMux::watch() {
+    // Whatever the event: an error on a datagram socket belongs to one datagram,
+    // and reading is what clears it.
+    return socket_.watch(degitx::async::Interest::read, [this](IoEvents) { on_readable(); });
 }
 
 UdpConnectionConfig UdpMux::connection_config(DialProfile profile) noexcept {
@@ -73,13 +77,17 @@ UdpConnectionConfig UdpMux::connection_config(DialProfile profile) noexcept {
 
 uint8_t* UdpMux::datagram_buffer() {
     // Built where it will leave from. An empty batch always has room for one.
-    if (uint8_t* room = send_.stage(kMaxDatagram)) return room;
-    flush_output();
-    return send_.stage(kMaxDatagram);
+    degitx::net::MutableBuffer room = send_.prepare(kMaxDatagram);
+    if (room.empty()) {
+        flush_output();
+        room = send_.prepare(kMaxDatagram);
+    }
+    return to_uint8(room).data();
 }
 
 void UdpMux::send_datagram(const Address& to, size_t len) {
-    send_.commit(to, len);
+    if (send_.empty()) delegate_.flush_soon();
+    send_.commit(len, to);
     // Never more at once than one release of the pacer: what one flush hands the
     // socket leaves at line rate, and a batch that kept collecting would glue
     // releases the pacer spread over time back into one burst. That is what a
@@ -90,25 +98,26 @@ void UdpMux::send_datagram(const Address& to, size_t len) {
 
 void UdpMux::flush_output() {
     if (send_.empty()) return;
-    const size_t staged = send_.datagrams();
-    // Spent either way: what the socket refused is a dropped datagram.
-    const size_t sent = send_.flush(socket_, family_);
-    if (sent < staged)
-        DEGITX_LOG_DEBUG(kLogUdp, "Socket took {}/{} datagrams; the rest are dropped (recovery "
-                         "covers them)", sent, staged);
+    const degitx::net::UdpSendResult result = socket_.try_send(send_);
+    // Spent either way: what the socket did not take is a dropped datagram.
+    if (result.refused > 0 || result.would_block)
+        DEGITX_LOG_DEBUG(kLogUdp, "{} datagrams sent, {} refused, {} past the send buffer; what did "
+                         "not go is dropped (recovery covers it)", result.sent, result.refused,
+                         send_.size());
+    send_.clear();
 }
 
-void UdpMux::connection_events(UdpConnection& conn, uint32_t events) {
+void UdpMux::connection_events(UdpConnection& conn, IoEvents events) {
     // Recorded, never delivered from here. A connection with no transport (one
     // lingering after its transport went away) has nowhere to send events.
     const ConnId id = conn.conn_id();
     if (id == kInvalidConnId) return;
 
-    // Coalesced: a connection raises PollIn for every packet that completes data,
+    // Coalesced: a connection raises kReadable for every packet that completes data,
     // and only the first dispatch finds anything to do. Scanning only the tail
     // keeps this O(1) in the size of the node: during a receive batch the list is
     // no longer than the batch.
-    const size_t from = pending_events_.size() > kUdpBatchMax ? pending_events_.size() - kUdpBatchMax : 0;
+    const size_t from = pending_events_.size() > kDispatchEvery ? pending_events_.size() - kDispatchEvery : 0;
     for (size_t i = from; i < pending_events_.size(); ++i) {
         if (pending_events_[i].first != id) continue;
         pending_events_[i].second |= events;
@@ -205,6 +214,13 @@ void UdpMux::arm(Cid cid, Entry& entry) {
     entry.armed     = true;
     due_.push_back(Due{*due, cid});
     std::push_heap(due_.begin(), due_.end(), LaterFirst{});
+    wake_by(*due);
+}
+
+void UdpMux::wake_by(Clock::time_point at) {
+    if (at >= wake_at_) return;
+    wake_at_ = at;
+    timer_.reset_at(at);
 }
 
 void UdpMux::compact_due() {
@@ -222,21 +238,20 @@ void UdpMux::compact_due() {
     std::make_heap(due_.begin(), due_.end(), LaterFirst{});
 }
 
-int UdpMux::next_timeout_ms(int max_ms) const noexcept {
-    if (due_.empty() && shaping_.empty()) return max_ms;
-    const auto now = Clock::now();
+std::optional<UdpMux::Clock::time_point> UdpMux::next_deadline() const {
     auto at = due_.empty() ? (Clock::time_point::max)() : due_.front().at;
-    // A queue held back by its rate is due when its next datagram fits.
-    for (const Cid cid : shaping_) {
-        const auto it = forwards_.find(cid);
-        if (it != forwards_.end() && !it->second.queue.empty())
-            at = (std::min)(at, it->second.rate.fits_at(it->second.queue.front().size(), now));
+    if (!shaping_.empty()) {
+        // A queue held back by its rate is due when its next datagram fits.
+        const auto now = Clock::now();
+        for (const Cid cid : shaping_) {
+            const auto it = forwards_.find(cid);
+            if (it != forwards_.end() && !it->second.queue.empty())
+                at = (std::min)(at, it->second.rate.fits_at(it->second.queue.front().size(), now));
+        }
     }
-    if (at <= now) return 0;
-    // Rounded up, as TimerQueue does: truncating a sub-millisecond remainder to 0
-    // would spin until the deadline instead of sleeping through it.
-    const auto ms = std::chrono::ceil<std::chrono::milliseconds>(at - now).count();
-    return static_cast<int>((std::min<long long>)(ms, max_ms));
+    for (const auto& [cid, expected] : expected_) at = (std::min)(at, expected.until);
+    if (at == (Clock::time_point::max)()) return std::nullopt;
+    return at;
 }
 
 void UdpMux::touch(UdpConnection& conn) {
@@ -283,52 +298,43 @@ void UdpMux::rotate_token_secret(Clock::time_point now) {
 
 // ── Inbound datagrams ───────────────────────────────────────────────────────
 
-bool UdpMux::on_readable() {
-    const auto now = Clock::now();
+void UdpMux::on_readable() {
     // Tokens are minted from here, so this is where the secret has to be current:
     // a node with no connections has no ticks, and that is the node a flood of
     // Initials arrives at.
-    rotate_token_secret(now);
+    rotate_token_secret(Clock::now());
 
     size_t drained        = 0;
     size_t since_dispatch = 0;
-    bool   more           = false;
-    for (;;) {
-        if (drained >= kMaxDatagramsPerRead) { more = true; break; }
-        const size_t room = (kMaxDatagramsPerRead - drained) / recv_.max_datagrams_per_buffer();
-        const size_t want = (std::max)(size_t{1}, (std::min)(kUdpBatchMax, room));
-
-        const std::ptrdiff_t got = recv_.receive(socket_, want);
-        if (got == kUdpRecvWouldBlock) break;
-        // A per-destination error (an ICMP unreachable for an earlier datagram,
-        // which Windows reports on the next receive) says nothing about the socket.
-        if (got == kUdpRecvError) { ++drained; continue; }
+    while (drained < kMaxDatagramsPerRead) {
+        const auto received = socket_.try_receive(recv_);
+        if (!received) {
+            DEGITX_LOG_DEBUG(kLogUdp, "{}", received.error().message());
+            break;
+        }
+        if (!*received) break;
+        drained += recv_.size();
 
         // Stamped per batch, not per drain: handlers run as the drain goes, and on a
         // slow host a drain lasts tens of milliseconds — an ACK read at its end
         // stamped with its start once measured a 33 ms path at 2 ms.
         const auto at = Clock::now();
-        for (std::ptrdiff_t i = 0; i < got; ++i) {
-            const Address from = recv_[static_cast<size_t>(i)].from;
-            recv_.for_each_datagram(static_cast<size_t>(i), [&](uint8_t* data, size_t len) {
-                ++drained;
-                handle_datagram(data, len, from, at);
-                // Events every kUdpBatchMax datagrams rather than at the end of the
-                // drain: what a connection completes waits in its inbox until the
-                // transport reads it, and holding the events for the whole drain let
-                // that grow to everything one peer managed to send in it.
-                if (++since_dispatch == kUdpBatchMax) {
-                    dispatch_pending();
-                    since_dispatch = 0;
-                }
-            });
+        for (const degitx::net::BatchDatagram& datagram : recv_) {
+            const std::span<uint8_t> data = to_uint8(datagram.data);
+            handle_datagram(data.data(), data.size(), datagram.from, at);
+            // Events as the drain goes rather than at its end: what a connection
+            // completes waits in its inbox until the transport reads it, and that
+            // would grow to everything one peer managed to send in a drain.
+            if (++since_dispatch == kDispatchEvery) {
+                dispatch_pending();
+                since_dispatch = 0;
+            }
         }
         end_bursts();
     }
 
     dispatch_pending();
     flush_output();   // the ACKs and data the batch above produced leave together
-    return more;
 }
 
 void UdpMux::handle_datagram(uint8_t* data, size_t len, const Address& from, Clock::time_point now) {
@@ -475,7 +481,10 @@ void UdpMux::pass_on(Cid cid, Forward& forward, const uint8_t* data, size_t len,
         return;
     }
     if (forward.queued + len > forward.queue_limit) return;
-    if (forward.queue.empty()) shaping_.push_back(cid);
+    if (forward.queue.empty()) {
+        shaping_.push_back(cid);
+        wake_by(forward.rate.fits_at(len, now));
+    }
     forward.queue.emplace_back(data, data + len);
     forward.queued += len;
 }
@@ -581,8 +590,9 @@ std::unique_ptr<Transport> UdpMux::dial(const Address& remote, Cid cid, DialProf
 
 bool UdpMux::expect_relayed(Cid cid, const Address& relay, ConnId id, ForwardedCircuit circuit) {
     if ((cid & 1) != 0 || pair_taken(cid)) return false;
-    expected_.emplace(paired_cid(cid),
-                      Expected{relay, id, Clock::now() + kExpectTimeout, std::move(circuit)});
+    const auto until = Clock::now() + kExpectTimeout;
+    expected_.emplace(paired_cid(cid), Expected{relay, id, until, std::move(circuit)});
+    wake_by(until);
     return true;
 }
 
@@ -654,6 +664,14 @@ void UdpMux::release(UdpConnection& conn) {
 }
 
 void UdpMux::tick() {
+    // The timer is set once, at the end, and not for each deadline armed on the way.
+    wake_at_ = (Clock::time_point::min)();
+    service_due();
+    wake_at_ = (Clock::time_point::max)();
+    if (const auto next = next_deadline()) wake_by(*next);
+}
+
+void UdpMux::service_due() {
     if (!expected_.empty()) expire_expected();
     if (!shaping_.empty()) {
         release_shaped(Clock::now());
@@ -666,8 +684,8 @@ void UdpMux::tick() {
     rotate_token_secret(now);
 
     // Only the slots already scheduled when this call began: servicing re-arms,
-    // and a re-arm landing on "now" is left to the next turn — which the reactor
-    // takes at once, since next_timeout_ms() then returns 0.
+    // and a re-arm landing on "now" is left to the next turn of the loop, which
+    // then comes at once.
     size_t budget = due_.size();
     while (budget-- > 0 && !due_.empty() && due_.front().at <= now) {
         const Due slot = due_.front();

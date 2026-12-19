@@ -28,9 +28,8 @@ DEGITX_LOG_CATEGORY(kLogUdp, "rats.udp");
 DEGITX_LOG_CATEGORY(kLogRouter, "rats.router");
 DEGITX_LOG_CATEGORY(kLogNoise, "rats.noise");
 
-// Platform: sockets, the poller, interfaces, files, HTTP.
+// Platform: sockets, interfaces, files, HTTP.
 DEGITX_LOG_CATEGORY(kLogSocket, "rats.socket");
-DEGITX_LOG_CATEGORY(kLogPoller, "rats.poller");
 DEGITX_LOG_CATEGORY(kLogNetwork, "rats.network");
 DEGITX_LOG_CATEGORY(kLogNetmon, "rats.netmon");
 DEGITX_LOG_CATEGORY(kLogFiles, "rats.files");

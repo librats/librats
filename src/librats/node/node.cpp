@@ -5,9 +5,11 @@
 #include "librats/security/noise_security.h"
 #include "librats/security/plaintext_security.h"
 #include "librats/core/log.h"
+#include "librats/core/socket.h"   // init_socket_library, for the modules still on it
 #include "librats/util/network_monitor.h"
 #include "librats/core/network.h"
 
+#include <degitx/async/event_loop.hpp>
 #include <degitx/core/assert.hpp>
 #include <degitx/core/version.hpp>
 #include <degitx/crypto/blake2.hpp>
@@ -35,17 +37,33 @@ constexpr auto kStandbyCheck = std::chrono::milliseconds(250);
 // Nothing near this size is an identity key (32 bytes).
 constexpr std::size_t kMaxKeyFileSize = 4096;
 
-// Pick the listen socket's address family from the bind address:
-//   - empty or "::"  → DualStack wildcard: one IPv6 socket that also accepts IPv4
-//                      (IPv4-mapped), so the node is reachable over both families.
-//   - other IPv6 literal (contains ':') → IPv6-only, bound to that interface.
-//   - IPv4 literal / hostname → IPv4.
-// A specific (non-wildcard) address pins a single interface, so dual-stack only
-// applies to the wildcard cases where binding both families is meaningful.
-AddressFamily family_for_bind(const std::string& bind_address) {
-    if (bind_address.empty() || bind_address == "::") return AddressFamily::DualStack;
-    if (bind_address.find(':') != std::string::npos)   return AddressFamily::IPv6;
-    return AddressFamily::IPv4;
+/// What the listening sockets are bound to.
+struct BindTarget {
+    IpAddress     ip;
+    AddressFamily family = AddressFamily::DualStack;
+};
+
+/// From NodeConfig::bind_address. The IPv6 wildcard, which no address at all means
+/// too, is one socket for both families, so the node is reachable over either; any
+/// other address pins one interface, and with it one family.
+Result<BindTarget> bind_target(const std::string& address) {
+    if (address.empty()) return BindTarget{IpAddress::any(IpFamily::v6), AddressFamily::DualStack};
+    const auto ip = IpAddress::parse(address);
+    if (!ip) return Error{ip.error()}.with_context("the bind address");
+    if (ip->is_v4()) return BindTarget{*ip, AddressFamily::IPv4};
+    return BindTarget{*ip, ip->is_unspecified() ? AddressFamily::DualStack : AddressFamily::IPv6};
+}
+
+/// Whether a bind failed over the port itself, so that another one may do.
+bool is_port_unavailable(const Error& error) {
+#ifdef _WIN32
+    // Not "denied" in the POSIX sense: how Windows refuses a port inside a reserved
+    // range (the blocks Hyper-V, WinNAT and WSL2 carve out of the ephemeral one) or
+    // held exclusively by another process. The ranges differ between TCP and UDP, so
+    // a port one of them was given can be refused to the other.
+    if (error == Errc::permission_denied) return true;
+#endif
+    return error == Errc::address_in_use;
 }
 
 std::unique_ptr<SecurityProvider> make_security(const NodeConfig& cfg, const Identity& id) {
@@ -91,7 +109,6 @@ UdpMuxLimits udp_limits_for(const NodeConfig& config, const Identity& identity) 
     if (config.udp_receive_window != 0) limits.receive_window = config.udp_receive_window;
     if (config.udp_receive_budget != 0) limits.receive_budget = config.udp_receive_budget;
     if (config.udp_idle_timeout.count() != 0) limits.idle_timeout = config.udp_idle_timeout;
-    limits.offload = config.udp_offload;
     // Stateless resets are keyed by something that survives a restart, so a node
     // that comes back on the same port can still tell its old peers it has
     // forgotten them — instead of leaving them to time out. One-way, and bound to
@@ -125,7 +142,7 @@ Node::Node(NodeConfig config)
       reactors_(std::make_unique<ReactorPool>(config_.reactor_threads, *this, *security_)),
       reflexive_([this](const Address& to, Bytes datagram) {
           if (!running_.load() || !reactors_->has_udp()) return false;
-          reactors_->pick(TransportKind::Udp).send_foreign_datagram(to, std::move(datagram));
+          reactors_->first().send_foreign_datagram(to, std::move(datagram));
           return true;
       }) {
     check_degitx_build();
@@ -170,14 +187,27 @@ Status Node::open_listeners() {
     // host without a node.
     constexpr int kBindAttempts = 5;
 
-    const AddressFamily family = family_for_bind(config_.bind_address);
+    const auto bound = bind_target(config_.bind_address);
+    if (!bound) return bound.error();
     const bool listen_tcp = config_.enable_listen && config_.enable_tcp;
     const bool listen_udp = config_.enable_listen && config_.enable_udp;
-    // Exclusive: every peer's datagrams come to this one socket. On a port another
-    // socket already serves, a shared bind succeeds and the node hears nothing, with
-    // no error anywhere; refused, it moves to a port of its own below.
-    const auto open_udp = [&](int port) {
-        return create_udp_socket(port, config_.bind_address, family, UdpPortMode::Exclusive);
+    const bool dual_stack = bound->family == AddressFamily::DualStack;
+    degitx::async::EventLoop& loop = reactors_->first().loop();
+
+    using degitx::net::TcpListener;
+    using degitx::net::UdpSocket;
+    const auto open_tcp = [&](uint16_t port) {
+        return TcpListener::listen(loop, Address{bound->ip, port}, {.dual_stack = dual_stack});
+    };
+    // Never shared: every peer's datagrams come to this one socket, and on a port
+    // another socket already serves a shared bind would succeed and hear nothing.
+    const auto open_udp = [&](uint16_t port) {
+        return UdpSocket::bind(loop, Address{bound->ip, port},
+                               {.dual_stack = dual_stack, .offload = config_.udp_offload});
+    };
+    const auto listen_on = [&](UdpSocket socket) {
+        reactors_->first().listen_udp(std::move(socket), bound->family, config_.congestion_control,
+                                      udp_limits_for(config_, identity_));
     };
 
     if (config_.enable_listen && !listen_tcp && !listen_udp)
@@ -189,17 +219,16 @@ Status Node::open_listeners() {
         // every peer one NAT mapping instead of one each. It just does not need a
         // predictable port, since nobody dials us.
         if (!config_.enable_udp) return {};
-        udp_socket_ = open_udp(0);
-        if (!is_valid_socket(udp_socket_))
-            DEGITX_LOG_WARN(kLogNode, "Could not open a UDP socket; dials will fall back to TCP");
+        if (auto udp = open_udp(0)) listen_on(*std::move(udp));
         else
-            reactors_->listen_udp(udp_socket_, family, config_.congestion_control, udp_limits_for(config_, identity_));
+            DEGITX_LOG_WARN(kLogNode, "{}; dials will fall back to TCP", udp.error().message());
         return {};
     }
 
     for (int attempt = 0; attempt < kBindAttempts; ++attempt) {
-        socket_t udp  = RATS_INVALID_SOCKET;
-        socket_t tcp  = RATS_INVALID_SOCKET;
+        // Going round again closes what this attempt had opened.
+        UdpSocket   udp;
+        TcpListener tcp;
 
         // Walk upward from the configured port; an ephemeral one is re-requested
         // as 0 each time, since the kernel picks a different port on its own.
@@ -237,68 +266,56 @@ Status Node::open_listeners() {
         // attempts still ends on the conservative order.
         const bool udp_names_port = listen_tcp && listen_udp && port == 0
                                     && attempt % 2 == 1 && attempt + 1 < kBindAttempts;
+        // The port a socket was given when it asked for any.
+        const auto port_of = [](const auto& socket) -> uint16_t {
+            const auto address = socket.local_address();
+            return address ? address->port : uint16_t{0};
+        };
         if (udp_names_port) {
-            udp = open_udp(0);
             // Failing on a port the kernel picked itself is not a failure another
             // port would fix, so there is nothing to walk to: leave the datagram
             // socket to the usual path below and let TCP name the port after all.
-            if (is_valid_socket(udp))
-                port = static_cast<uint16_t>(get_bound_port(udp));
+            if (auto opened = open_udp(0)) {
+                udp  = *std::move(opened);
+                port = port_of(udp);
+            }
         }
 
+        // Worth another attempt only for a port another one can stand in for. Every
+        // other failure — no permission for a privileged port, a bind address that is
+        // not on this host, IPv6 switched off — is the same on all 65535 of them, and
+        // walking the range would only bury it under four more copies of itself.
+        const auto retry = [&](const Error& error) {
+            return is_port_unavailable(error) && attempt + 1 < kBindAttempts;
+        };
+
         if (listen_tcp) {
-            tcp = create_tcp_server(port, 128, config_.bind_address, family);
-            if (!is_valid_socket(tcp)) {
-                // Read before close_socket() below can overwrite it.
-                Error error = last_socket_error();
-                // A port that is taken, or that Windows keeps reserved, is the
-                // bind failure another port can answer. Every other one — no
-                // permission for a privileged port, a bind address that is not on
-                // this host, IPv6 switched off — fails identically on all 65535 of
-                // them, and walking the range would only bury the real error under
-                // four more copies of it.
-                const bool retry = last_error_was_port_unavailable()
-                                   && attempt + 1 < kBindAttempts;
-                if (is_valid_socket(udp)) close_socket(udp);
-                if (retry) {
-                    DEGITX_LOG_WARN(kLogNode, "TCP port {} is unavailable, trying another", port);
-                    continue;
-                }
-                return std::move(error).with_context("listening on TCP {}:{}",
-                                                     config_.bind_address, port);
+            auto opened = open_tcp(port);
+            if (!opened) {
+                if (!retry(opened.error())) return std::move(opened).error();
+                DEGITX_LOG_WARN(kLogNode, "TCP port {} is unavailable, trying another", port);
+                continue;
             }
-            if (port == 0) port = static_cast<uint16_t>(get_bound_port(tcp));
+            tcp = *std::move(opened);
+            if (port == 0) port = port_of(tcp);
         }
 
         // Skipped when the datagram socket already has the port: it named it.
-        if (listen_udp && !is_valid_socket(udp)) {
-            udp = open_udp(port);
-            if (is_valid_socket(udp)) {
-                if (port == 0) port = static_cast<uint16_t>(get_bound_port(udp));
+        if (listen_udp && !udp.is_open()) {
+            auto opened = open_udp(port);
+            if (opened) {
+                udp = *std::move(opened);
+                if (port == 0) port = port_of(udp);
+            } else if (retry(opened.error())) {
+                DEGITX_LOG_WARN(kLogNode, "UDP port {} is unavailable, trying another", port);
+                continue;
             } else if (listen_tcp) {
-                // Worth another attempt only for a port another port would fix,
-                // and only while the next attempt would actually move: both the
-                // ephemeral case and the configured one land on a different port
-                // next time round. Windows makes this path the common one — its
-                // reserved ranges differ between TCP and UDP, so a port the stream
-                // socket was handed can be refused to the datagram one.
-                if (last_error_was_port_unavailable() && attempt + 1 < kBindAttempts) {
-                    close_socket(tcp);
-                    continue;
-                }
                 // Out of attempts, or a failure no other port would fix: the node
                 // still has a working transport, so it runs on that one rather
                 // than refusing to start.
-                DEGITX_LOG_WARN(kLogNode, "UDP port {} unavailable; this node runs TCP-only", port);
+                DEGITX_LOG_WARN(kLogNode, "{}; this node runs TCP-only", opened.error().message());
             } else {
-                // UDP-only node: nothing to fall back to, so an unavailable port
-                // is walked past exactly as it is for TCP above.
-                if (last_error_was_port_unavailable() && attempt + 1 < kBindAttempts) {
-                    DEGITX_LOG_WARN(kLogNode, "UDP port {} is unavailable, trying another", port);
-                    continue;
-                }
-                return last_socket_error().with_context("listening on UDP {}:{}",
-                                                        config_.bind_address, port);
+                return std::move(opened).error();
             }
         }
 
@@ -307,15 +324,13 @@ Status Node::open_listeners() {
                             config_.listen_port, port);
         }
 
-        listen_socket_ = tcp;
-        udp_socket_    = udp;
-        listen_port_   = port;
-        if (is_valid_socket(tcp)) {
-            reactors_->listen(tcp);
+        listen_port_ = port;
+        if (tcp.is_open()) {
+            reactors_->first().listen(std::move(tcp));
             transports_ |= PeerTransportTcp;
         }
-        if (is_valid_socket(udp)) {
-            reactors_->listen_udp(udp, family, config_.congestion_control, udp_limits_for(config_, identity_));
+        if (udp.is_open()) {
+            listen_on(std::move(udp));
             transports_ |= PeerTransportUdp;
         }
         return {};
@@ -345,11 +360,13 @@ Status Node::start() {
 
     dialer_->start();  // a node may be restarted; clear any state from the last run
 
-    if (Status running = runtime_.start(); !running) return fail(std::move(running).error(), 0);
+    if (Status opened = reactors_->open(); !opened) return fail(std::move(opened).error(), 0);
+    if (Status running = runtime_.start(reactors_->first().loop()); !running)
+        return fail(std::move(running).error(), 0);
     if (Status listening = open_listeners(); !listening)
         return fail(std::move(listening).error(), 0);
     if (reactors_->has_udp()) {
-        reactors_->pick(TransportKind::Udp).on_foreign_datagram(
+        reactors_->first().on_foreign_datagram(
             [this](ByteView datagram, const Address& from) { reflexive_.on_datagram(datagram, from); });
     }
 
@@ -376,7 +393,8 @@ Status Node::start() {
     if (sample_ms == 0 && !peer_path_.empty()) sample_ms = 100;
     reactors_->for_each([&](Reactor& r) { r.sample_paths(std::chrono::milliseconds(sample_ms)); });
 
-    reactors_->start();
+    if (Status started = reactors_->start(&runtime_.pool()); !started)
+        return fail(std::move(started).error(), 0);
 
     // A subsystem the application asked for that cannot run fails the start: a
     // node without the discovery or transfer it was configured with is not the
@@ -419,23 +437,11 @@ void Node::stop_subsystems(size_t started) {
 }
 
 void Node::close_network() {
-    reactors_->stop();                      // join reactors; close connections
+    reactors_->stop();                      // close connections and sockets; join reactors
     runtime_.stop();
     {
         std::lock_guard lock(standby_mutex_);
         standbys_.clear();
-    }
-    // The listen sockets are owned by us, not the reactors — close them here,
-    // after the reactor threads have joined (so nothing is still polling them), to
-    // release the bound port immediately on stop() rather than leaking it until
-    // destruction.
-    if (is_valid_socket(listen_socket_)) {
-        close_socket(listen_socket_);
-        listen_socket_ = RATS_INVALID_SOCKET;
-    }
-    if (is_valid_socket(udp_socket_)) {
-        close_socket(udp_socket_);
-        udp_socket_ = RATS_INVALID_SOCKET;
     }
     transports_ = 0;
 }
@@ -498,7 +504,7 @@ void Node::maintenance_loop() {
         // datagram peer is told so by a packet from wherever that is, and proves
         // the move back (udp_connection.h, "Migration") — at once, rather than at
         // the next keep-alive.
-        if (reactors_->has_udp()) reactors_->pick(TransportKind::Udp).nudge_datagram_peers();
+        reactors_->first().nudge_datagram_peers();
         events_.emit(NetworkChanged{std::move(addresses)});
     }
 }
@@ -562,7 +568,7 @@ Result<PeerRoute> Node::adopt_circuit(const PeerId& carrier, std::unique_ptr<Lin
     return PeerRoute{carrier_route->reactor, id};
 }
 
-void Node::wake_circuit(PeerRoute route, uint32_t events) {
+void Node::wake_circuit(PeerRoute route, IoEvents events) {
     reactors_->by_index(route.reactor).wake(route.conn, events);
 }
 
@@ -614,7 +620,7 @@ Status Node::forward_datagrams(const PeerId& dialer, const PeerId& responder, ui
 }
 
 void Node::stop_forwarding(uint64_t cid) {
-    if (reactors_->has_udp()) reactors_->pick(TransportKind::Udp).stop_forwarding(cid);
+    reactors_->first().stop_forwarding(cid);
 }
 
 void Node::report_dial_failed(const std::string& host, uint16_t port) {
@@ -736,17 +742,16 @@ void Node::route_send(PeerRoute route, FrameHeader header, Bytes payload, Deadli
                       uint64_t tag, uint8_t rank, std::shared_ptr<std::atomic<size_t>> owed) {
     Reactor& reactor = reactors_->by_index(route.reactor);
     ConnId conn = route.conn;
-    auto data = std::make_shared<Bytes>(std::move(payload));
-    const size_t weight = data->size();
-    reactor.execute([&reactor, conn, header, data, deadline, tag, rank, owed, weight] {
+    reactor.execute([&reactor, conn, header, payload = std::move(payload), deadline, tag, rank,
+                     owed = std::move(owed)] {
         // Discharged whether or not the connection is still there, and *before*
         // the frame is queued rather than after: from here on these bytes are
         // counted by the send queue instead, and the connection weighs both
         // together (Connection::backlog). Discharging afterwards would leave a
         // window where they were counted twice — and, worse, one where they were
         // counted by neither, which is what an opening must never be reported on.
-        if (owed) owed->fetch_sub(weight, std::memory_order_relaxed);
-        if (auto* c = reactor.find(conn)) c->send(header, ByteView(*data), deadline, tag, rank);
+        if (owed) owed->fetch_sub(payload.size(), std::memory_order_relaxed);
+        if (auto* c = reactor.find(conn)) c->send(header, ByteView(payload), deadline, tag, rank);
     });
 }
 

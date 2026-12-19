@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
+#include "test_status.h"
 
-#include "librats/core/io_poller.h"      // PollIn / PollOut / PollErr
+#include "librats/core/io_events.h"
 #include "librats/security/identity.h"
 #include "librats/security/noise_security.h"
 #include "librats/transport/reactor.h"
@@ -122,7 +123,7 @@ TEST(CircuitTest, NothingFlowsUntilTheFarEndAccepts) {
 
     // Acceptance is what the waiting Connection is woken by, and it carries the
     // window the far end is willing to receive.
-    EXPECT_EQ(f.circuit->on_accept(4096), static_cast<uint32_t>(PollOut));
+    EXPECT_EQ(f.circuit->on_accept(4096), kWritable);
     EXPECT_TRUE(f.circuit->is_open());
     EXPECT_EQ(f.circuit->send_credit(), 4096u);
 
@@ -175,7 +176,7 @@ TEST(CircuitTest, RunningOutOfCreditStopsTheSenderUntilMoreIsGranted) {
 
     // The Connection has more queued, so it has asked to be told when it may write.
     f.circuit->want_write(true);
-    EXPECT_EQ(f.circuit->on_credit(500), static_cast<uint32_t>(PollOut));
+    EXPECT_EQ(f.circuit->on_credit(500), kWritable);
 
     const degitx::net::ConstBuffer rest = ByteView(payload.data() + 1000, payload.size() - 1000).as_bytes();
     const Link::IoResult r = f.circuit->write({&rest, 1});
@@ -187,12 +188,12 @@ TEST(CircuitTest, RunningOutOfCreditStopsTheSenderUntilMoreIsGranted) {
 // writable event costs a whole pass over the send path for nothing.
 TEST(CircuitTest, CreditRaisesNoEventWhenNothingIsWaitingToWrite) {
     Fixture f(/*peer_window=*/100);
-    EXPECT_EQ(f.circuit->on_credit(100), 0u);
+    EXPECT_TRUE(f.circuit->on_credit(100).empty());
 
     // Even after a write ran out of credit, an unwanted write stays unwanted.
     const Bytes payload = pattern(500);
     write_all(*f.circuit, payload);
-    EXPECT_EQ(f.circuit->on_credit(100), 0u) << "want_write was never asked for";
+    EXPECT_TRUE(f.circuit->on_credit(100).empty()) << "want_write was never asked for";
 }
 
 // The other half of backpressure: the carrier itself filling up. The bytes are
@@ -209,7 +210,7 @@ TEST(CircuitTest, CarrierBackpressureStopsTheCircuitWithoutLosingBytes) {
 
     f.circuit->want_write(true);
     f.carrier->has_room = true;
-    EXPECT_EQ(f.circuit->on_carrier_writable(), static_cast<uint32_t>(PollOut));
+    EXPECT_EQ(f.circuit->on_carrier_writable(), kWritable);
     EXPECT_EQ(write_all(*f.circuit, Bytes(payload.begin() + static_cast<std::ptrdiff_t>(written), payload.end())),
               payload.size() - written);
 }
@@ -221,7 +222,7 @@ TEST(CircuitTest, ReadingReturnsTheWindowInBatches) {
     Fixture f(/*peer_window=*/Circuit::kDefaultWindow, /*recv_window=*/1000);
 
     const Bytes first = pattern(400);
-    EXPECT_EQ(f.circuit->on_data(ByteView(first)), static_cast<uint32_t>(PollIn));
+    EXPECT_EQ(f.circuit->on_data(ByteView(first)), kReadable);
     EXPECT_EQ(f.circuit->pending_input(), first.size());
 
     Link::Status status = Link::Status::Ok;
@@ -243,10 +244,10 @@ TEST(CircuitTest, ReadingReturnsTheWindowInBatches) {
 TEST(CircuitTest, OverrunningTheReceiveWindowFailsTheCircuit) {
     Fixture f(/*peer_window=*/Circuit::kDefaultWindow, /*recv_window=*/100);
 
-    EXPECT_EQ(f.circuit->on_data(ByteView(pattern(100))), static_cast<uint32_t>(PollIn));
+    EXPECT_EQ(f.circuit->on_data(ByteView(pattern(100))), kReadable);
 
     const Bytes flood = pattern(1);
-    EXPECT_EQ(f.circuit->on_data(ByteView(flood)), static_cast<uint32_t>(PollErr));
+    EXPECT_EQ(f.circuit->on_data(ByteView(flood)), kBroken);
     EXPECT_TRUE(f.circuit->is_closed());
     EXPECT_EQ(f.circuit->close_reason(), CloseReason::ProtocolError);
 }
@@ -260,7 +261,7 @@ TEST(CircuitTest, AnOrderlyCloseDeliversWhatArrivedBeforeIt) {
     const Bytes payload = pattern(128);
     f.circuit->on_data(ByteView(payload));
     EXPECT_EQ(f.circuit->on_closed(CloseReason::PeerClosed, /*orderly=*/true),
-              static_cast<uint32_t>(PollIn));
+              kReadable);
 
     Link::Status status = Link::Status::Ok;
     EXPECT_EQ(read_all(*f.circuit, status), payload) << "buffered data was dropped by the close";
@@ -273,7 +274,7 @@ TEST(CircuitTest, AFailedCircuitReportsItsReasonAtOnce) {
     Fixture f;
     f.circuit->on_data(ByteView(pattern(16)));
     EXPECT_EQ(f.circuit->on_closed(CloseReason::PeerReset, /*orderly=*/false),
-              static_cast<uint32_t>(PollErr));
+              kBroken);
 
     Link::Status status = Link::Status::Ok;
     read_all(*f.circuit, status);
@@ -316,7 +317,6 @@ TEST(RelayLinkTest, ItHasNoEndpointOfItsOwn) {
     Fixture f;
     RelayLink link(f.circuit);
     EXPECT_FALSE(link.remote_endpoint().has_value());
-    EXPECT_EQ(link.fd(), RATS_INVALID_SOCKET);
 }
 
 // The Link is a handle and nothing more — every call has to reach the shared state,
@@ -414,8 +414,8 @@ public:
     }
     /// Apply everything held to the right end in one task, and wake its connection
     /// once with every event that produced plus `extra`.
-    void release_right(uint32_t extra) {
-        std::vector<std::function<uint32_t(End&)>> held;
+    void release_right(IoEvents extra) {
+        std::vector<std::function<IoEvents(End&)>> held;
         {
             std::lock_guard<std::mutex> lock(held_mutex_);
             holding_right_ = false;
@@ -423,7 +423,7 @@ public:
         }
         right.reactor->post([this, held = std::move(held), extra] {
             if (!right.circuit) return;
-            uint32_t events = extra;
+            IoEvents events = extra;
             for (const auto& fn : held) events |= fn(right);
             right.reactor->wake(right.conn, events);
         });
@@ -454,7 +454,7 @@ private:
 
     mutable std::mutex                          held_mutex_;
     bool                                        holding_right_ = false;
-    std::vector<std::function<uint32_t(End&)>>  held_;
+    std::vector<std::function<IoEvents(End&)>>  held_;
 };
 
 /// Records what a connection did, and answers one frame with another.
@@ -523,8 +523,8 @@ TEST(CircuitPlumbingTest, AFullNoiseHandshakeRunsOverARelayedStream) {
     // drains its tasks, and those tasks name the relay.
     Reactor left_reactor(0, left_delegate, left_security);
     Reactor right_reactor(1, right_delegate, right_security);
-    left_reactor.start();
-    right_reactor.start();
+    ASSERT_OK(left_reactor.start());
+    ASSERT_OK(right_reactor.start());
 
     // The end that opens the circuit: pending until the far end accepts, exactly
     // like a non-blocking connect that has not completed.
@@ -607,8 +607,8 @@ TEST(CircuitPlumbingTest, TheLastMessageBeforeAHangUpIsDelivered) {
     RecordingDelegate left_delegate, right_delegate;
     Reactor left_reactor(0, left_delegate, left_security);
     Reactor right_reactor(1, right_delegate, right_security);
-    left_reactor.start();
-    right_reactor.start();
+    ASSERT_OK(left_reactor.start());
+    ASSERT_OK(right_reactor.start());
 
     relay->left.reactor = &left_reactor;
     relay->left.circuit = Circuit::opening(LoopbackRelay::kLeftId, relay);
@@ -641,7 +641,7 @@ TEST(CircuitPlumbingTest, TheLastMessageBeforeAHangUpIsDelivered) {
         << "the message and the close never left the left end";
 
     // ...then reported together, with the hang-up a poller adds to them.
-    relay->release_right(PollHup);
+    relay->release_right(IoEvents(IoEvents::kHangup));
     ASSERT_TRUE(wait_for([&] { return right_delegate.closed() == 1; }));
     ASSERT_EQ(right_delegate.received().size(), 1u) << "the message that came before the FIN was lost";
     EXPECT_EQ(Bytes(last.begin(), last.end()), right_delegate.received().front());
@@ -666,8 +666,8 @@ TEST(CircuitPlumbingTest, ABulkTransferIsPacedByTheWindowAndArrivesIntact) {
     RecordingDelegate left_delegate, right_delegate;
     Reactor left_reactor(0, left_delegate, left_security);
     Reactor right_reactor(1, right_delegate, right_security);
-    left_reactor.start();
-    right_reactor.start();
+    ASSERT_OK(left_reactor.start());
+    ASSERT_OK(right_reactor.start());
 
     // A deliberately small window, so the transfer below has to be paced by credit
     // rather than sailing through on the first grant.

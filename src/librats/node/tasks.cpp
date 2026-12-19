@@ -34,7 +34,9 @@ Tasks::Tasks(async::EventLoop& loop) : scopes_(std::make_unique<Scopes>(loop)) {
 
 Tasks::~Tasks() {
     async::EventLoop& loop = scopes_->tasks.loop();
-    DEGITX_CHECK_MSG(!loop.in_loop_thread(), "Tasks destroyed on the thread they run on");
+    // Not in_loop_thread(), which any thread is while the loop is yet to start.
+    DEGITX_CHECK_MSG(async::EventLoop::current() != &loop,
+                     "Tasks destroyed on the thread they run on");
     std::promise<void> ended;
     loop.post([scopes = scopes_.get(), &ended] {
         scopes->tasks.request_stop();

@@ -46,6 +46,7 @@
  * any transport that arrives from outside the reactor pool.
  */
 
+#include "librats/core/io_events.h"
 #include "librats/core/result.h"
 #include "librats/core/types.h"
 #include "librats/peer/peer_id.h"
@@ -73,7 +74,7 @@ public:
     /// @param connected whether the far end is already there. An inbound circuit is
     ///                  (the opener would not have sent it otherwise); an outbound
     ///                  one is not until its acceptance arrives, and until then the
-    ///                  connection waits in Connecting for a PollOut.
+    ///                  connection waits in Connecting for a kWritable.
     /// @return the new connection's route; Errc::not_connected when the carrier is
     ///         no longer a peer, limit_exceeded when an inbound circuit would push
     ///         this node past its peer limit. Nothing is started in that case and
@@ -81,11 +82,10 @@ public:
     virtual Result<PeerRoute> adopt_circuit(const PeerId& carrier, std::unique_ptr<Link> link,
                                             ConnRole role, bool connected) = 0;
 
-    /// Deliver poll-equivalent events (PollIn / PollOut / PollErr, see
-    /// core/io_poller.h) to a circuit connection — the events a socket-backed link
-    /// would have got from the poller. Thread-safe, and a no-op for a route that is
+    /// Deliver events (core/io_events.h) to a circuit connection — the ones a socket would
+    /// have given it. Thread-safe, and a no-op for a route that is
     /// already gone.
-    virtual void wake_circuit(PeerRoute route, uint32_t events) = 0;
+    virtual void wake_circuit(PeerRoute route, IoEvents events) = 0;
 
     /// Tear a circuit connection down. Thread-safe; a no-op for a route that is
     /// already gone.

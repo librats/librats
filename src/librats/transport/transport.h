@@ -28,7 +28,6 @@
 
 #include "librats/core/address.h"
 #include "librats/core/bytes.h"
-#include "librats/core/socket.h"
 #include "librats/core/types.h"
 #include "librats/peer/peer_id.h"
 #include "librats/wire/frame.h"
@@ -75,11 +74,6 @@ public:
 
     virtual TransportKind kind() const noexcept = 0;
 
-    /// The kernel socket the reactor polls for this transport, or
-    /// RATS_INVALID_SOCKET when there is none of its own (UDP connections share
-    /// the mux's socket; a relayed circuit has no socket at all).
-    virtual socket_t fd() const noexcept = 0;
-
     /// The peer's endpoint as the path sees it, port included. The port is the
     /// peer's ephemeral source port on TCP and the NAT's mapping on UDP; see
     /// Connection::remote_endpoint. nullopt if the path cannot say.
@@ -101,7 +95,7 @@ public:
 
     virtual bool on_readable() = 0;
     virtual bool on_writable() = 0;
-    /// The poller reported an error on the transport's socket. Always breaks it.
+    /// The path reported an error (kBroken). Always breaks the transport.
     virtual bool on_error() = 0;
 
     /// Why the transport broke, once an entry point has returned false.

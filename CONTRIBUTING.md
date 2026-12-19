@@ -431,7 +431,7 @@ the same way.
 librats/
 ├── src/                        # Include root — nothing lives here directly
 │   ├── librats/                # Everything installed, mirrors include/librats/
-│   │   ├── core/              # Sockets, buffers, IOPoller, MPSC/timer queues,
+│   │   ├── core/              # Addresses, I/O events, socket wrappers, handlers,
 │   │   │                      #   EventBus, ServiceRegistry, log categories
 │   │   ├── wire/              # Two-level framing + MessageRouter
 │   │   ├── transport/         # ReactorPool, Reactor, Connection, TCP/UDP links

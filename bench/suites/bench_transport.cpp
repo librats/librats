@@ -38,7 +38,7 @@
 //               does not.
 //   small       many small frames. Per-packet costs dominate, which is where
 //               syscall batching (sendmmsg/recvmmsg, kUdpBatchMax) and
-//               segmentation offload (udp_io.h; --no-offload to compare) pay off.
+//               segmentation offload (--no-offload to compare) pay off.
 //   idle        N connected peers doing nothing. The datagram side schedules
 //               each stream at its own deadline rather than sweeping them, so
 //               this is what a connected-but-silent stream still costs.
@@ -510,7 +510,7 @@ SmallResult bench_small(TransportKind kind, int count, size_t size, int credit_m
 // Also reports resident memory. Each peer here is a whole Node, so the figure
 // covers both ends — and on the datagram side most of the difference is not
 // per-stream at all but per-*node*: UdpMux allocates its batches up front and
-// keeps them for life (UdpSendBatch + UdpRecvBatch, udp_io.h). Neither is zeroed,
+// keeps them for life (UdpSendBatch + UdpReceiveBatch). Neither is zeroed,
 // so what is resident is only what traffic has written — even the 2 MiB a
 // coalescing receive batch reserves. A stream itself starts nearly empty — its
 // queues and reorder map only grow to what is actually outstanding.

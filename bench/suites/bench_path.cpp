@@ -266,7 +266,7 @@ public:
     // — UdpConnectionHost —
     uint8_t* datagram_buffer() override { return buf_.data(); }
     void     send_datagram(const Address& to, size_t len) override;
-    void     connection_events(UdpConnection&, uint32_t) override {}
+    void     connection_events(UdpConnection&, IoEvents) override {}
     void     reset_token(udp::Cid cid, uint8_t* out) override {
         std::memset(out, 0, udp::kResetTokenSize);
         std::memcpy(out, &cid, sizeof(cid));

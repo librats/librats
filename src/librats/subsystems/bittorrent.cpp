@@ -27,6 +27,10 @@ void Bittorrent::attach(NodeContext& ctx) {
 Status Bittorrent::start() {
     if (client_) return {};  // already running
     client_ = std::make_unique<bittorrent::Client>(config_.client);
+    if (Status ready = client_->reactor().status(); !ready) {
+        client_.reset();
+        return std::move(ready).error().with_context("BitTorrent");
+    }
 
     // Borrow the node's DHT swarm if a DhtDiscovery published one and it is up.
     // set_external_dht() must be called before start(); otherwise the client runs

@@ -27,15 +27,15 @@ TcpPeerLink::~TcpPeerLink() {
 void TcpPeerLink::start(Observer* obs) {
     obs_ = obs;
     set_socket_nonblocking(sock_);
-    reactor_.add(sock_, PollIn, [this](std::uint32_t ev) { on_io(ev); });
+    reactor_.add(sock_, Interest::read, [this](IoEvents events) { on_io(events); });
 }
 
-void TcpPeerLink::on_io(std::uint32_t events) {
+void TcpPeerLink::on_io(IoEvents events) {
     // The observer may close us from inside any of these, which clears obs_ — so
     // each step re-checks rather than assuming the link is still alive.
-    if ((events & PollOut) && obs_ != nullptr) obs_->on_link_writable();
-    if ((events & PollIn) && obs_ != nullptr) obs_->on_link_readable();
-    if ((events & (PollErr | PollHup)) && obs_ != nullptr) obs_->on_link_error("socket error");
+    if (events.writable() && obs_ != nullptr) obs_->on_link_writable();
+    if (events.readable() && obs_ != nullptr) obs_->on_link_readable();
+    if ((events.error() || events.hangup()) && obs_ != nullptr) obs_->on_link_error("socket error");
 }
 
 PeerLink::IoResult TcpPeerLink::read(degitx::net::MutableBuffer into) {
@@ -52,7 +52,7 @@ PeerLink::IoResult TcpPeerLink::write(std::span<const degitx::net::ConstBuffer> 
     const std::ptrdiff_t n = send_vectored(sock_, slices);
     if (n > 0) return {std::size_t(n), Status::Ok};
     // Zero accepted is not an error: the socket buffer is full right now. Treated
-    // the same as would-block, i.e. retry when the poller says we may.
+    // the same as would-block, i.e. retry when the loop says we may.
     if (n == 0) return {0, Status::WouldBlock};
     return {0, would_block() ? Status::WouldBlock : Status::Error};
 }
@@ -60,7 +60,7 @@ PeerLink::IoResult TcpPeerLink::write(std::span<const degitx::net::ConstBuffer> 
 void TcpPeerLink::want_write(bool on) {
     if (on == want_write_ || !is_valid_socket(sock_)) return;
     want_write_ = on;
-    reactor_.modify(sock_, PollIn | (on ? PollOut : PollNone));
+    reactor_.modify(sock_, on ? Interest::read_write : Interest::read);
 }
 
 void TcpPeerLink::close() {

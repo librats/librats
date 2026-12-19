@@ -3,6 +3,7 @@
 #include "librats/node/tasks.h"
 
 #include <degitx/async/event_loop.hpp>
+#include <degitx/async/loop_thread.hpp>
 #include <degitx/async/sleep.hpp>
 #include <degitx/async/thread_pool.hpp>
 
@@ -38,6 +39,10 @@ async::Task<void> set_value(std::promise<std::thread::id>& ran_on) {
     co_return;
 }
 
+std::unique_ptr<async::LoopThread> make_loop_thread() {
+    return async::LoopThread::create().value();
+}
+
 NodeConfig quiet_config(bool listen) {
     NodeConfig config;
     config.bind_address = "127.0.0.1";
@@ -49,9 +54,12 @@ NodeConfig quiet_config(bool listen) {
 
 } // namespace
 
-TEST(RuntimeTest, TheLoopAndThePoolRunOnThreadsOfTheirOwn) {
+TEST(RuntimeTest, GivesTheLoopItWasStartedWithAndAPoolOfItsOwn) {
+    const auto network = make_loop_thread();
+    ASSERT_OK(network->start());
     Runtime runtime;
-    ASSERT_OK(runtime.start());
+    ASSERT_OK(runtime.start(network->loop()));
+    EXPECT_EQ(&runtime.loop(), &network->loop());
 
     std::promise<std::thread::id> loop_thread;
     runtime.loop().post([&] { loop_thread.set_value(std::this_thread::get_id()); });
@@ -66,28 +74,28 @@ TEST(RuntimeTest, TheLoopAndThePoolRunOnThreadsOfTheirOwn) {
 
 // What was handed over before the end still runs, and the next run is as good as the first.
 TEST(RuntimeTest, EndsWithNothingLeftBehindAndStartsAgain) {
+    const auto network = make_loop_thread();
     Runtime runtime;
     runtime.stop(); // not running: nothing to do
     std::atomic<int> ran{0};
     for (int run = 1; run <= 3; ++run) {
-        ASSERT_OK(runtime.start());
+        ASSERT_OK(runtime.start(network->loop()));
         for (int i = 0; i < 100; ++i) {
-            runtime.loop().post([&] { ++ran; });
             runtime.pool().submit([&] { ++ran; });
         }
         runtime.stop();
-        EXPECT_EQ(ran, 200 * run);
+        EXPECT_EQ(ran, 100 * run);
     }
 }
 
 TEST(TasksTest, RunOnTheLoopAndEndWithTheirOwner) {
-    Runtime runtime;
-    ASSERT_OK(runtime.start());
+    const auto network = make_loop_thread();
+    ASSERT_OK(network->start());
 
     std::atomic<int> started{0};
     std::atomic<int> cancelled{0};
     {
-        Tasks tasks(runtime.loop());
+        Tasks tasks(network->loop());
         std::promise<std::thread::id> ran_on;
         tasks.spawn(set_value(ran_on));
         EXPECT_NE(ran_on.get_future().get(), std::this_thread::get_id());
@@ -99,7 +107,7 @@ TEST(TasksTest, RunOnTheLoopAndEndWithTheirOwner) {
     EXPECT_EQ(started, 10);
     EXPECT_EQ(cancelled, 10);
 
-    const Tasks none(runtime.loop()); // nothing to wait for
+    const Tasks none(network->loop()); // nothing to wait for
 }
 
 // A subsystem is attached once, and has the loop and the pool in every run of its node.

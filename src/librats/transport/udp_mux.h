@@ -29,8 +29,8 @@
  * O(connections) whether or not anything is due and wakes the reactor fifty times
  * a second forever. So each connection reports when it next needs servicing
  * (UdpConnection::next_deadline) and the mux keeps them in a min-heap. tick()
- * services only what has come due, and next_timeout_ms() tells the reactor how
- * long it may sleep, so an idle mux contributes no wake-ups at all.
+ * services only what has come due, called by one timer on the reactor's loop set
+ * to the earliest of them, so an idle mux contributes no wake-ups at all.
  *
  * Keeping that honest is one rule: a deadline must never move *earlier* without
  * the mux being told. Every path that can change a connection re-arms it — the
@@ -41,12 +41,12 @@
  * ── Why the socket is worked in batches ─────────────────────────────────────
  * A datagram transport emits one packet per call, so at 1220 bytes a bulk
  * transfer costs tens of thousands of trips through the kernel per megabyte. So
- * outgoing datagrams are built straight into a UdpSendBatch (udp_io.h) — sealed
- * where they will leave from — and go together, and incoming ones are collected
- * in a UdpRecvBatch and decrypted where they landed. Where the kernel has
+ * outgoing datagrams are built straight into a UdpSendBatch — sealed where they
+ * will leave from — and go together, and incoming ones are collected in a
+ * UdpReceiveBatch and decrypted where they landed. Where the kernel has
  * segmentation offload (Linux UDP_SEGMENT/UDP_GRO, Windows USO/URO) a run of
  * equal-size datagrams to one peer goes down as one buffer, and a run from one
- * peer comes back up as one; UdpMuxLimits::offload turns it off.
+ * peer comes back up as one, if the socket was bound with UdpOptions::offload.
  *
  * The acknowledgements follow the same shape: everything one receive brings a
  * connection is a burst (UdpConnection::begin_burst), and the ACK it owes goes
@@ -107,21 +107,24 @@
  * Threading follows the rest of the transport: the mux belongs to exactly one
  * Reactor and is touched only by that reactor's thread. Events are never
  * delivered from inside a connection's packet handling — a connection records
- * them and the mux dispatches between datagrams, every kUdpBatchMax of them,
+ * them and the mux dispatches between datagrams, every kDispatchEvery of them,
  * coalescing repeats for the same connection.
  */
 
 #include "librats/core/address.h"
-#include "librats/core/socket.h"
+#include "librats/core/io_events.h"
+#include "librats/core/result.h"
 #include "librats/core/types.h"
-#include "librats/core/udp_io.h"
 #include "librats/security/handshaker.h"
 #include "librats/transport/relay_link.h"
 #include "librats/transport/transport.h"
 #include "librats/transport/udp_connection.h"
 
+#include <degitx/async/event_loop.hpp>
 #include <degitx/core/random.hpp>
 #include <degitx/net/token_bucket.hpp>
+#include <degitx/net/udp.hpp>
+#include <degitx/net/udp_batch.hpp>
 
 #include <array>
 #include <atomic>
@@ -156,8 +159,11 @@ public:
         return false;
     }
 
-    /// Deliver poll-equivalent events (PollIn/PollOut/PollErr) to a connection.
-    virtual void dispatch_link_events(ConnId id, uint32_t events) = 0;
+    /// Deliver events (core/io_events.h) to a connection.
+    virtual void dispatch_link_events(ConnId id, IoEvents events) = 0;
+
+    /// Datagrams are staged: have flush_output() called before the loop waits.
+    virtual void flush_soon() {}
 };
 
 /// What the mux is willing to spend on peers, and on peers it has not heard a
@@ -190,9 +196,6 @@ struct UdpMuxLimits {
     /// udp::UdpReceiveBudget).
     size_t receive_budget = 64 * 1024 * 1024;
 
-    /// Whether to use the kernel's segmentation offload where it has one.
-    bool offload = true;
-
     /// Silence from a peer that ends its connection (see
     /// UdpConnectionConfig::idle_timeout).
     std::chrono::milliseconds idle_timeout = UdpConnectionConfig::kDefaultIdleTimeout;
@@ -216,8 +219,9 @@ public:
     static constexpr std::chrono::seconds kLingerTimeout{5};
 
     /// Datagrams drained in one readable event before yielding back to the
-    /// reactor, so a flood cannot monopolise the loop. Hitting it is reported so
-    /// the caller comes straight back (kqueue is edge-triggered).
+    /// reactor, so a flood cannot monopolise the loop: the socket stays readable,
+    /// and the loop comes back for the rest. Counted between receives, so a batch
+    /// of merged datagrams may take it past this.
     static constexpr size_t kMaxDatagramsPerRead = 4096;
 
     /// Replies sent per kUnsolicitedReplyWindow to datagrams no connection owns —
@@ -236,6 +240,9 @@ public:
     /// and a burst that overruns it is dropped by the kernel.
     static constexpr int kSocketBufferBytes = 4 * 1024 * 1024;
 
+    /// Datagrams handled between two rounds of events to the connections.
+    static constexpr size_t kDispatchEvery = 32;
+
     /// How long an expected relayed dial is waited for: as long as a connection
     /// is given to establish (Reactor::kEstablishTimeout).
     static constexpr std::chrono::seconds kExpectTimeout{15};
@@ -247,31 +254,34 @@ public:
     /// Probes one forward may have a leg make (see the file comment).
     static constexpr std::chrono::seconds      kForwardProbeInterval{1};
 
-    UdpMux(socket_t socket, AddressFamily family, UdpMuxDelegate& delegate,
-           SecurityProvider& security, UdpMuxLimits limits = {},
+    /// Takes the socket every datagram connection will share. `family` is what it
+    /// can reach.
+    UdpMux(degitx::net::UdpSocket socket, AddressFamily family, UdpMuxDelegate& delegate,
+           SecurityProvider& security, const UdpMuxLimits& limits = {},
            CongestionAlgorithm congestion = CongestionAlgorithm::Bbr);
     ~UdpMux() override;
 
     UdpMux(const UdpMux&) = delete;
     UdpMux& operator=(const UdpMux&) = delete;
 
-    socket_t      socket() const noexcept { return socket_; }
+    /// Serve the socket from its loop from now on. The deadlines are the loop's
+    /// from the start; without this nothing is read except by on_readable().
+    Status watch();
+
     AddressFamily family() const noexcept { return family_; }
 
     /// The budget every connection's held data is charged to.
     const udp::UdpReceiveBudget& receive_budget() const noexcept { return receive_budget_; }
 
-    /// Drain the socket and route what arrives. True if it stopped at
-    /// kMaxDatagramsPerRead with more possibly pending.
-    bool on_readable();
+    /// Drain the socket and route what arrives. For the loop, and for tests.
+    void on_readable();
 
     /// Service the connections whose deadline has passed and retire finished
-    /// lingering ones. One comparison when nothing is due.
+    /// lingering ones. For the loop, and for tests.
     void tick();
 
-    /// Milliseconds until the earliest deadline (rounded up), 0 if one has passed,
-    /// `max_ms` when nothing is scheduled.
-    int next_timeout_ms(int max_ms) const noexcept;
+    /// When tick() has something to do next; nullopt when nothing is scheduled.
+    std::optional<Clock::time_point> next_deadline() const;
 
     /// Re-read `conn`'s deadline after something outside the datagram path changed
     /// it (a send, a flush, a close).
@@ -340,7 +350,8 @@ public:
     void flush_output();
 
     size_t stream_count() const noexcept { return conns_.size(); }
-    const UdpOffload& offload() const noexcept { return offload_; }
+    /// What the kernel does for the socket beyond moving single datagrams.
+    degitx::net::UdpOffload offload() const noexcept { return socket_.offload(); }
 
 private:
     struct Entry {
@@ -390,7 +401,7 @@ private:
     // — UdpConnectionHost —
     uint8_t* datagram_buffer() override;
     void     send_datagram(const Address& to, size_t len) override;
-    void     connection_events(UdpConnection& conn, uint32_t events) override;
+    void     connection_events(UdpConnection& conn, IoEvents events) override;
     void     reset_token(udp::Cid cid, uint8_t* out) override;
     void     peer_moved(UdpConnection& conn) override;
 
@@ -419,7 +430,11 @@ private:
     void end_bursts();
     UdpConnectionConfig connection_config(DialProfile profile = {}) noexcept;
 
+    /// tick() without the timer.
+    void service_due();
     void arm(udp::Cid cid, Entry& entry);
+    /// Have tick() called by `at`, if it would not be.
+    void wake_by(Clock::time_point at);
     void compact_due();
 
     // — address validation —
@@ -428,7 +443,7 @@ private:
     bool token_valid(const Address& from, udp::Cid dcid, ByteView token) const;
     void rotate_token_secret(Clock::time_point now);
 
-    socket_t            socket_;
+    degitx::net::UdpSocket socket_;
     AddressFamily       family_;
     UdpMuxDelegate&     delegate_;
     SecurityProvider&   security_;
@@ -443,13 +458,15 @@ private:
     std::unordered_map<udp::Cid, Forward>    forwards_;   ///< keyed by the id packets name
     std::vector<udp::Cid>                    shaping_;    ///< forwards with a queue
     std::vector<Due>                         due_;     ///< min-heap of deadlines
-    std::vector<std::pair<ConnId, uint32_t>> pending_events_;
+    std::vector<std::pair<ConnId, IoEvents>> pending_events_;
     std::vector<udp::Cid>                    bursts_;  ///< connections the current receive reached
 
-    // Built from offload_, so declared after it; allocated once, never grown.
-    UdpOffload   offload_;
-    UdpSendBatch send_;
-    UdpRecvBatch recv_;
+    degitx::async::Timer timer_;     ///< calls tick()
+    Clock::time_point    wake_at_ = (Clock::time_point::max)();   ///< when, at the latest
+
+    // Their memory is allocated once, and stays.
+    degitx::net::UdpSendBatch    send_;
+    degitx::net::UdpReceiveBatch recv_{udp::kMaxDatagram};
 
     std::array<Secret, 2> token_secret_{};   ///< [0] current, [1] the one it replaced
     Clock::time_point     secret_rotated_at_{};

@@ -1,9 +1,9 @@
 #include "librats/transport/udp_connection.h"
-#include "librats/core/io_poller.h"   // PollIn / PollOut / PollErr
 #include "librats/core/log.h"
 
 #include <algorithm>
 #include <cstring>
+#include <utility>
 
 namespace librats {
 
@@ -215,7 +215,7 @@ void UdpConnection::on_long(const LongPacket& p, size_t len, Clock::time_point n
         heard_       = true;
         hs_deadline_ = kNever;
         if (hs_attempts_ == 1) recovery_.sample_rtt(now - hs_sent_at_, Clock::duration::zero());
-        raise(PollOut);
+        raise(kWritable);
     }
     last_recv_ = now;
 
@@ -280,7 +280,7 @@ void UdpConnection::establish(std::unique_ptr<Session> session, const PeerId& re
     // repeats; both hand the peer what a stateless reset for them will look like.
     if (role_ == ConnRole::Inbound) ping_owed_ = true;
     token_owed_ = true;
-    raise(PollIn | PollOut);
+    raise(kReadable | kWritable);
     DEGITX_LOG_DEBUG(kLogUdp, "Connection {} to {} established", local_cid_, remote_.to_string());
 
     // What arrived before the keys did, in the order it came.
@@ -527,7 +527,7 @@ bool UdpConnection::on_stream(const StreamFrame& f, Clock::time_point now, bool&
     }
     if (const uint64_t moved = lane->recv.in_order() - next_before; moved > 0) {
         consumed_ += moved;
-        raise(PollIn);
+        raise(kReadable);
         // In order is consumed as far as the window goes, but held until the
         // message is whole: that is bounded here, not by the window.
         if (!lane->recv.track_messages(framer::kMaxBlockSize)) {
@@ -553,7 +553,7 @@ bool UdpConnection::on_live(const LiveFrame& f, Clock::time_point now, bool& ref
     // stopped repairing it: slack for a repair that left just in time.
     switch (live_recv_.on_frame(f, now, recovery_.probe_timeout(), account_, one_way())) {
         case LiveReceiver::Result::Taken:
-            if (live_recv_.has_messages()) raise(PollIn);
+            if (live_recv_.has_messages()) raise(kReadable);
             return true;
         case LiveReceiver::Result::Refused:
             refused = true;
@@ -571,7 +571,7 @@ bool UdpConnection::on_live_repair(const LiveRepairFrame& f, Clock::time_point n
     last_data_recv_ = now;
     switch (live_recv_.on_repair(f, now, recovery_.probe_timeout(), account_, one_way())) {
         case LiveReceiver::Result::Taken:
-            if (live_recv_.has_messages()) raise(PollIn);
+            if (live_recv_.has_messages()) raise(kReadable);
             return true;
         case LiveReceiver::Result::Refused:
             refused = true;
@@ -765,7 +765,7 @@ void UdpConnection::on_path_challenge(uint64_t data, uint8_t flags, Clock::time_
     // estimate of it as for the peer's.
     if (flags & kPathNewIp) restart_path(now);
     moved_ = true;
-    raise(PollIn);
+    raise(kReadable);
 }
 
 void UdpConnection::path_proven(Clock::time_point now) {
@@ -780,7 +780,7 @@ void UdpConnection::path_proven(Clock::time_point now) {
     address_validated_ = true;
     if (proven.new_ip) restart_path(now);
     moved_ = true;
-    raise(PollIn);
+    raise(kReadable);
     host_.peer_moved(*this);
 }
 
@@ -1517,12 +1517,12 @@ void UdpConnection::pump(Clock::time_point now) {
     recovery_.note_send_limits(waiting > 0, window_stopped, dry && !padding, ceiling_stopped);
 
     // Sending — or dropping what expired — made room.
-    if (want_write_ && queued_bytes() < queued_before) raise(PollOut);
+    if (want_write_ && queued_bytes() < queued_before) raise(kWritable);
     // An orderly close finishes once everything is delivered.
     if (closing_ && flushed()) {
         send_close(now, kCloseOrderly);
         die(CloseReason::LocalClose);
-        events_ = 0;
+        events_ = {};
     }
 }
 
@@ -1642,7 +1642,7 @@ void UdpConnection::close(CloseReason reason, Clock::time_point now) {
         // Nothing is waited for, but it is a leaving all the same: a peer that
         // took it for a failure would keep a place for us and dial us again.
         fail(now, reason, kCloseOrderly);
-        events_ = 0;
+        events_ = {};
         return;
     }
     abort(now);
@@ -1870,19 +1870,18 @@ void UdpConnection::die(CloseReason reason, bool keep_inbox) {
     handshaker_.reset();
     hs_deadline_ = kNever;
     ack_sent();
-    raise(keep_inbox ? PollIn : PollErr);
+    raise(keep_inbox ? kReadable : kBroken);
 }
 
 void UdpConnection::flush_events() {
     // Settled where acknowledgements and deadlines are handled, read where
-    // messages are: by the transport, on PollIn — unless nobody reads any more.
+    // messages are: by the transport, on kReadable — unless nobody reads any more.
     if (live_send_.has_outcomes()) {
-        if (reading_) raise(PollIn);
+        if (reading_) raise(kReadable);
         else          live_send_.take_outcomes();
     }
-    if (events_ == 0) return;
-    const uint32_t events = events_;
-    events_ = 0;
+    if (events_.empty()) return;
+    const IoEvents events = std::exchange(events_, {});
     host_.connection_events(*this, events);
 }
 

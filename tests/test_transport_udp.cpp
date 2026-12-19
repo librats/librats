@@ -7,6 +7,7 @@
 #include "test_status.h"
 #include "test_paths.h"
 
+#include "librats/core/io_events.h"
 #include "librats/core/socket.h"
 #include "librats/node/node.h"
 #include "librats/security/noise_security.h"
@@ -15,6 +16,7 @@
 #include "librats/transport/udp_transport.h"
 #include "librats/transport/udp_wire.h"
 #include "test_address.h"
+#include "test_loopback.h"
 
 #include <atomic>
 #include <chrono>
@@ -55,9 +57,9 @@ NodeConfig base_config() {
 
 // ── A mux driven by hand, on real sockets ───────────────────────────────────
 //
-// The test stands in for the reactor: it calls on_readable()/tick() instead of a
-// poll loop, adopts what the mux accepts, and hands each transport the events the
-// mux dispatches — exactly what Reactor::dispatch_events does with them.
+// The test stands in for the reactor: it runs the loop a turn at a time, adopts
+// what the mux accepts, and hands each transport the events the mux dispatches —
+// exactly what Reactor::dispatch_link_events does with them.
 
 /// What a Connection would be told, recorded.
 class Sink final : public TransportSink {
@@ -93,16 +95,16 @@ struct Side {
         return id;
     }
 
-    void dispatch(ConnId id, uint32_t events) {
+    void dispatch(ConnId id, IoEvents events) {
         ++dispatches;
         auto it = held.find(id);
         if (it == held.end() || it->second.broken) return;
         Held& h = it->second;
         bool ok = true;
-        if (events & PollErr) ok = h.transport->on_error();
+        if (events.error()) ok = h.transport->on_error();
         else {
-            if (ok && (events & PollIn))  ok = h.transport->on_readable();
-            if (ok && (events & PollOut)) ok = h.transport->on_writable();
+            if (ok && events.readable())  ok = h.transport->on_readable();
+            if (ok && events.writable()) ok = h.transport->on_writable();
         }
         if (!ok) { h.broken = true; h.reason = h.transport->error_reason(); }
     }
@@ -128,7 +130,7 @@ public:
         side.add(std::move(transport), /*inbound=*/true, id);
         return true;
     }
-    void dispatch_link_events(ConnId id, uint32_t events) override { side.dispatch(id, events); }
+    void dispatch_link_events(ConnId id, IoEvents events) override { side.dispatch(id, events); }
 
     Side side;
     int  adopted = 0;
@@ -160,18 +162,36 @@ socket_t loopback_socket(uint16_t port = 0) {
     return s;
 }
 
+/// A mux served by `loop`, on a loopback socket whose address is `at`.
+std::unique_ptr<UdpMux> make_mux(degitx::async::EventLoop& loop, MuxHost& host,
+                                 SecurityProvider& security, Address& at,
+                                 const UdpMuxLimits& limits = {}, uint16_t port = 0) {
+    auto socket = librats_test::loopback_udp(loop, port, {.offload = true});
+    at = socket.local_address().value();
+    auto mux = std::make_unique<UdpMux>(std::move(socket), AddressFamily::IPv4, host, security, limits);
+    EXPECT_OK(mux->watch());
+    return mux;
+}
+
+/// What a reactor's loop does in a turn: waits for something, and sends what it led to.
+bool run_turn(degitx::async::EventLoop& loop, std::initializer_list<UdpMux*> muxes) {
+    for (UdpMux* mux : muxes)
+        if (mux) mux->flush_output();   // what the test itself staged
+    const auto ran = loop.run_once(1ms);
+    EXPECT_OK(ran);
+    for (UdpMux* mux : muxes)
+        if (mux) mux->flush_output();
+    return ran.has_value();
+}
+
 /// Two muxes on two loopback sockets. Transports go before muxes, as in the
 /// Reactor: each tells its mux on destruction that its connection may go.
 struct MuxPair {
     explicit MuxPair(UdpMuxLimits b_limits = {})
         : id_a(Identity::generate()), id_b(Identity::generate()), sec_a(id_a), sec_b(id_b) {
         init_socket_library();
-        sock_a = loopback_socket();
-        sock_b = loopback_socket();
-        addr_a = make_address("127.0.0.1", static_cast<uint16_t>(get_bound_port(sock_a)));
-        addr_b = make_address("127.0.0.1", static_cast<uint16_t>(get_bound_port(sock_b)));
-        a = std::make_unique<UdpMux>(sock_a, AddressFamily::IPv4, host_a, sec_a);
-        b = std::make_unique<UdpMux>(sock_b, AddressFamily::IPv4, host_b, sec_b, b_limits);
+        a = make_mux(*loop, host_a, sec_a, addr_a);
+        b = make_mux(*loop, host_b, sec_b, addr_b, b_limits);
     }
 
     ~MuxPair() {
@@ -179,21 +199,15 @@ struct MuxPair {
         host_b.side.held.clear();
         a.reset();
         b.reset();
-        if (is_valid_socket(sock_a)) close_socket(sock_a);
-        if (is_valid_socket(sock_b)) close_socket(sock_b);
     }
 
     template <typename Pred>
     bool pump_until(Pred pred, std::chrono::milliseconds timeout = 10s) {
         const auto deadline = std::chrono::steady_clock::now() + timeout;
         for (;;) {
-            if (a) a->on_readable();
-            if (b) b->on_readable();
             if (pred()) return true;
-            if (std::chrono::steady_clock::now() >= deadline) return pred();
-            if (a) a->tick();
-            if (b) b->tick();
-            std::this_thread::sleep_for(1ms);
+            if (std::chrono::steady_clock::now() >= deadline) return false;
+            if (!run_turn(*loop, {a.get(), b.get()})) return false;
         }
     }
 
@@ -216,7 +230,7 @@ struct MuxPair {
     Identity      id_a, id_b;
     NoiseSecurity sec_a, sec_b;
     MuxHost       host_a, host_b;
-    socket_t      sock_a = RATS_INVALID_SOCKET, sock_b = RATS_INVALID_SOCKET;
+    std::unique_ptr<degitx::async::EventLoop> loop = librats_test::make_loop();
     std::unique_ptr<UdpMux> a, b;
     Address       addr_a, addr_b;
 };
@@ -242,13 +256,9 @@ struct RelayedTrio {
           sec_a(id_a), sec_r(id_r), sec_b(id_b),
           carrier(std::make_shared<RecordingCarrier>()) {
         init_socket_library();
-        for (socket_t* sock : {&sock_a, &sock_r, &sock_b}) *sock = loopback_socket();
-        addr_a = make_address("127.0.0.1", static_cast<uint16_t>(get_bound_port(sock_a)));
-        addr_r = make_address("127.0.0.1", static_cast<uint16_t>(get_bound_port(sock_r)));
-        addr_b = make_address("127.0.0.1", static_cast<uint16_t>(get_bound_port(sock_b)));
-        a = std::make_unique<UdpMux>(sock_a, AddressFamily::IPv4, host_a, sec_a);
-        r = std::make_unique<UdpMux>(sock_r, AddressFamily::IPv4, host_r, sec_r);
-        b = std::make_unique<UdpMux>(sock_b, AddressFamily::IPv4, host_b, sec_b);
+        a = make_mux(*loop, host_a, sec_a, addr_a);
+        r = make_mux(*loop, host_r, sec_r, addr_r);
+        b = make_mux(*loop, host_b, sec_b, addr_b);
     }
 
     ~RelayedTrio() {
@@ -259,19 +269,15 @@ struct RelayedTrio {
         a.reset();
         r.reset();
         b.reset();
-        for (socket_t sock : {sock_a, sock_r, sock_b})
-            if (is_valid_socket(sock)) close_socket(sock);
     }
 
     template <typename Pred>
     bool pump_until(Pred pred, std::chrono::milliseconds timeout = 10s) {
         const auto deadline = std::chrono::steady_clock::now() + timeout;
         for (;;) {
-            for (UdpMux* mux : {a.get(), r.get(), b.get()}) mux->on_readable();
             if (pred()) return true;
-            if (std::chrono::steady_clock::now() >= deadline) return pred();
-            for (UdpMux* mux : {a.get(), r.get(), b.get()}) mux->tick();
-            std::this_thread::sleep_for(1ms);
+            if (std::chrono::steady_clock::now() >= deadline) return false;
+            if (!run_turn(*loop, {a.get(), r.get(), b.get()})) return false;
         }
     }
 
@@ -297,7 +303,7 @@ struct RelayedTrio {
     Identity      id_a, id_r, id_b;
     NoiseSecurity sec_a, sec_r, sec_b;
     MuxHost       host_a, host_r, host_b;
-    socket_t      sock_a = RATS_INVALID_SOCKET, sock_r = RATS_INVALID_SOCKET, sock_b = RATS_INVALID_SOCKET;
+    std::unique_ptr<degitx::async::EventLoop> loop = librats_test::make_loop();
     std::unique_ptr<UdpMux> a, r, b;
     Address       addr_a, addr_r, addr_b;
     std::shared_ptr<RecordingCarrier>      carrier;
@@ -357,35 +363,6 @@ TEST(UdpMuxTest, ARefusedDialLeavesNothingBehindAndIsTold) {
     ASSERT_TRUE(net.pump_until([&] { return net.host_b.refused >= 1; }));
     EXPECT_EQ(net.b->stream_count(), 0u) << "a refused connection was kept";
     ASSERT_TRUE(net.pump_until([&] { return net.out(id).broken; }, 2s)) << "the dialer was never told";
-    EXPECT_EQ(net.out(id).reason, CloseReason::PeerReset);
-}
-
-// A node that has forgotten a connection — restarted on the same port, say —
-// answers its peer's next packet with a stateless reset, and the peer gives up at
-// once instead of retransmitting for a minute. Only a node holding the key the
-// reset token was made from can do that.
-TEST(UdpMuxTest, ARestartedNodeResetsWhatItForgot) {
-    UdpMuxLimits keyed;
-    keyed.reset_key.fill(0x42);
-    MuxPair net(keyed);
-    ConnId id = kInvalidConnId;
-    ASSERT_TRUE(net.connect(id));
-    ASSERT_TRUE(net.pump_until([&] { return false; }, 200ms) || true);   // let the tokens cross
-
-    // B goes away without a word: its socket first, so no goodbye leaves.
-    const uint16_t port = net.addr_b.port;
-    close_socket(net.sock_b);
-    net.sock_b = RATS_INVALID_SOCKET;
-    net.host_b.side.held.clear();
-    net.b.reset();
-    // ...and comes back on the same port, with the same key.
-    net.sock_b = loopback_socket(port);
-    net.b = std::make_unique<UdpMux>(net.sock_b, AddressFamily::IPv4, net.host_b, net.sec_b, keyed);
-
-    ASSERT_TRUE(net.out(id).transport->send(FrameHeader{MessageType::App, 0, 1}, ByteView(std::string("still there?")), {}));
-    ASSERT_TRUE(net.out(id).transport->flush());
-    ASSERT_TRUE(net.pump_until([&] { return net.out(id).broken; }, 3s))
-        << "the reset never reached the connection it was for";
     EXPECT_EQ(net.out(id).reason, CloseReason::PeerReset);
 }
 
@@ -467,9 +444,9 @@ TEST(UdpMuxTest, ADialTheNodeWouldNotAdoptCostsNoHandshake) {
     CountingSecurity sec_b(id_b);
     MuxHost host_b;
     host_b.admit = false;
-    socket_t sock_b = loopback_socket();
-    const Address addr_b = make_address("127.0.0.1", static_cast<uint16_t>(get_bound_port(sock_b)));
-    auto b = std::make_unique<UdpMux>(sock_b, AddressFamily::IPv4, host_b, sec_b);
+    const auto loop = librats_test::make_loop();
+    Address addr_b;
+    auto b = make_mux(*loop, host_b, sec_b, addr_b);
     socket_t probe = loopback_socket();
 
     const udp::Cid cid = 0x5EED00;
@@ -488,7 +465,6 @@ TEST(UdpMuxTest, ADialTheNodeWouldNotAdoptCostsNoHandshake) {
     EXPECT_EQ(b->stream_count(), 0u);
 
     b.reset();
-    close_socket(sock_b);
     close_socket(probe);
 }
 
@@ -554,14 +530,16 @@ TEST(UdpMuxTest, RepliesToStrangersAreCapped) {
 
 TEST(UdpMuxTest, AMuxWithNoConnectionsAsksForNoWakeups) {
     MuxPair net;
-    EXPECT_EQ(net.a->next_timeout_ms(60000), 60000);
+    EXPECT_FALSE(net.a->next_deadline());
     ConnId id = kInvalidConnId;
     ASSERT_TRUE(net.connect(id));
     // Long enough for the slots the handshake's timers left behind to surface:
     // the heap deletes lazily, and each costs one early, empty wake-up.
     net.pump_until([&] { return false; }, 1500ms);
     // Connected and idle: woken for the keep-alive, not every few milliseconds.
-    EXPECT_GT(net.a->next_timeout_ms(60000), 5000);
+    const auto next = net.a->next_deadline();
+    ASSERT_TRUE(next);
+    EXPECT_GT(*next - std::chrono::steady_clock::now(), 5s);
 }
 
 // The relay in the middle forwards a connection it is no party to: the two ends
@@ -613,7 +591,7 @@ TEST(UdpMuxTest, ARelayForwardsNothingFromAnotherAddress) {
     close_socket(stranger);
 
     // The same datagram from the address the circuit names goes through.
-    ASSERT_GT(send_udp_to(net.sock_a, packet, sizeof(packet), net.addr_r, AddressFamily::IPv4), 0);
+    net.a->send_foreign(net.addr_r, ByteView(packet, sizeof(packet)));
     EXPECT_TRUE(net.pump_until([&] { return net.bytes->load() == sizeof(packet); }, 2s));
 }
 
@@ -635,7 +613,7 @@ TEST(UdpMuxTest, ARateHeldForwardQueuesThenDropsLikeABottleneck) {
         packet[1 + i] = static_cast<uint8_t>(udp::paired_cid(RelayedTrio::kCid) >> (56 - 8 * i));
     const auto start = std::chrono::steady_clock::now();
     for (int i = 0; i < 100; ++i)
-        ASSERT_GT(send_udp_to(net.sock_a, packet, sizeof(packet), net.addr_r, AddressFamily::IPv4), 0);
+        net.a->send_foreign(net.addr_r, ByteView(packet, sizeof(packet)));
 
     // The burst at once, and not much more.
     net.pump_until([&] { return net.bytes->load() >= kBurst; }, 1s);
@@ -666,7 +644,7 @@ TEST(UdpMuxTest, ARateWithNoBurstStillLetsDatagramsThrough) {
     for (int i = 0; i < 8; ++i)
         packet[1 + i] = static_cast<uint8_t>(udp::paired_cid(RelayedTrio::kCid) >> (56 - 8 * i));
     for (int i = 0; i < 5; ++i)
-        ASSERT_GT(send_udp_to(net.sock_a, packet, sizeof(packet), net.addr_r, AddressFamily::IPv4), 0);
+        net.a->send_foreign(net.addr_r, ByteView(packet, sizeof(packet)));
     EXPECT_TRUE(net.pump_until([&] { return net.bytes->load() == 5 * sizeof(packet); }, 2s))
         << net.bytes->load() << " bytes passed on";
     close_socket(sink);
@@ -730,6 +708,41 @@ struct UserspaceNat {
     Address  target, inside_addr, client;
     socket_t inside = RATS_INVALID_SOCKET, outside = RATS_INVALID_SOCKET;
 };
+
+// A node that has forgotten a connection — restarted on the same port, say —
+// answers its peer's next packet with a stateless reset, and the peer gives up at
+// once instead of retransmitting for a minute. Only a node holding the key the
+// reset token was made from can do that.
+TEST(UdpMuxTest, ARestartedNodeResetsWhatItForgot) {
+    UdpMuxLimits keyed;
+    keyed.reset_key.fill(0x42);
+    MuxPair net(keyed);
+    UserspaceNat path(net.addr_b);
+    const auto pump_until = [&](auto pred, std::chrono::milliseconds timeout = 10s) {
+        return net.pump_until([&] { path.pump(); return pred(); }, timeout);
+    };
+    auto t = net.a->connect(path.inside_addr);
+    ASSERT_TRUE(t);
+    const ConnId id = net.host_a.side.add(std::move(t), /*inbound=*/false);
+    ASSERT_TRUE(pump_until([&] {
+        return net.out(id).sink->established && net.host_b.side.only() && net.host_b.side.only()->sink->established;
+    }));
+    pump_until([] { return false; }, 200ms);   // let the tokens cross
+
+    // B goes away, and its goodbye is lost on the path.
+    net.host_b.side.held.clear();
+    net.b.reset();
+    Bytes goodbye;
+    EXPECT_TRUE(read_datagram(path.outside, goodbye));
+    // ...and comes back on the same port, with the same key.
+    net.b = make_mux(*net.loop, net.host_b, net.sec_b, net.addr_b, keyed, net.addr_b.port);
+
+    ASSERT_TRUE(net.out(id).transport->send(FrameHeader{MessageType::App, 0, 1}, ByteView(std::string("still there?")), {}));
+    ASSERT_TRUE(net.out(id).transport->flush());
+    ASSERT_TRUE(pump_until([&] { return net.out(id).broken; }, 3s))
+        << "the reset never reached the connection it was for";
+    EXPECT_EQ(net.out(id).reason, CloseReason::PeerReset);
+}
 
 // The dialer's NAT gives it a new port in the middle of a relayed connection. Its
 // leg to the relay follows it there (udp_connection.h, "Migration"), and so does

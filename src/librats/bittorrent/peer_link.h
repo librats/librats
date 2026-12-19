@@ -105,7 +105,7 @@ public:
     void          close() override;
 
 private:
-    void on_io(std::uint32_t events);
+    void on_io(IoEvents events);
 
     Reactor&  reactor_;
     socket_t  sock_;

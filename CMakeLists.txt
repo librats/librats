@@ -254,17 +254,11 @@ set(LIBRARY_SOURCES
 # core/ — sockets, platform I/O multiplexing, reactor primitives
     src/librats/core/socket.h
     src/librats/core/socket.cpp
-    src/librats/core/udp_io.h
-    src/librats/core/udp_io.cpp
-    src/librats/core/io_poller.h
-    src/librats/core/io_poller.cpp
+    src/librats/core/io_events.h
     src/librats/core/bytes.h
     src/librats/core/address.h
     src/librats/core/types.h
     src/librats/core/types.cpp
-    src/librats/core/mpsc_queue.h
-    src/librats/core/timer_queue.h
-    src/librats/core/notifier.h
     src/librats/core/event_bus.h
     src/librats/core/handlers.h
     src/librats/core/handlers.cpp
@@ -807,8 +801,6 @@ if(RATS_BUILD_TESTS)
         tests/test_portmap.cpp
 # Network change detection tests
         tests/test_network_monitor.cpp
-# I/O poller abstraction (epoll/kqueue/IOCP)
-        tests/test_io_poller.cpp
 # Buffer utilities for file transfer and bittorrent
 # Wire framing, reactor transport, node + subsystems
         tests/test_frame.cpp

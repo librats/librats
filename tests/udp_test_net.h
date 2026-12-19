@@ -118,7 +118,7 @@ public:
         ++sent;
         wire_.carry(addr_, to, buf_.data(), len);
     }
-    void connection_events(UdpConnection&, uint32_t e) override { events |= e; }
+    void connection_events(UdpConnection&, IoEvents e) override { events |= e; }
     void peer_moved(UdpConnection&) override { ++moves; }
     void reset_token(udp::Cid cid, uint8_t* out) override {
         // Deterministic per id and per end, which is all a test needs of it.
@@ -133,7 +133,7 @@ public:
     uint64_t bytes_in    = 0;
     bool     count_only  = false;
     bool     listening   = true;
-    uint32_t events      = 0;
+    IoEvents events;
     size_t   sent        = 0;
     size_t   received    = 0;
     size_t   moves       = 0;   ///< peer_moved() calls

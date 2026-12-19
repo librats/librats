@@ -192,13 +192,6 @@ void Connection::transport_live_outcome(const LiveOutcome& outcome) {
 
 // ── Teardown ────────────────────────────────────────────────────────────────
 
-void Connection::cancel_establish_timer() {
-    if (establish_timer_ != kInvalidTimerId) {
-        reactor_.cancel(establish_timer_);
-        establish_timer_ = kInvalidTimerId;
-    }
-}
-
 bool Connection::fail(CloseReason reason) {
     close_reason_ = reason;
     state_ = ConnState::Closing;

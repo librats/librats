@@ -4,9 +4,12 @@
 # reformats it and clears its clang-tidy findings (COMMON_MIGRATION.md, step 0.6b); new files
 # are added when they are created.
 
+src/librats/bittorrent/reactor.cpp
+src/librats/bittorrent/reactor.h
 src/librats/core/address.h
 src/librats/core/handlers.cpp
 src/librats/core/handlers.h
+src/librats/core/io_events.h
 src/librats/core/log.h
 src/librats/core/log_output.cpp
 src/librats/core/log_output.h
@@ -29,6 +32,11 @@ src/librats/subsystems/message_json.cpp
 src/librats/subsystems/message_json.h
 src/librats/subsystems/ping_service.cpp
 src/librats/subsystems/ping_service.h
+src/librats/transport/reactor.cpp
+src/librats/transport/reactor.h
+src/librats/transport/reactor_pool.h
+src/librats/transport/tcp_link.cpp
+src/librats/transport/tcp_link.h
 src/librats/util/file_tree.cpp
 src/librats/util/file_tree.h
 src/librats/wire
@@ -45,6 +53,7 @@ tests/test_frame.cpp
 tests/test_handshake.cpp
 tests/test_logging.cpp
 tests/test_handlers.cpp
+tests/test_loopback.h
 tests/test_mdns.cpp
 tests/test_network.cpp
 tests/test_peer_table.cpp

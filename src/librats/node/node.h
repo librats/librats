@@ -185,7 +185,7 @@ public:
     //   (see node/circuit_service.h; used by the relay module) —
     Result<PeerRoute>        adopt_circuit(const PeerId& carrier, std::unique_ptr<Link> link,
                                            ConnRole role, bool connected) override;
-    void                     wake_circuit(PeerRoute route, uint32_t events) override;
+    void                     wake_circuit(PeerRoute route, IoEvents events) override;
     void                     close_circuit(PeerRoute route, CloseReason reason) override;
     Result<PeerRoute>        dial_relayed(const PeerId& carrier, uint64_t cid,
                                           ForwardedCircuit circuit) override;
@@ -341,9 +341,9 @@ private:
     /// them run from here on.
     void stop_subsystems(size_t started);
     /// Open the listeners the config asks for, keeping both transports on one
-    /// port. Sets listen_socket_/udp_socket_/listen_port_/transports_.
+    /// port, and give them to the first reactor. Sets listen_port_/transports_.
     Status open_listeners();
-    /// Join the reactors, then close the listen sockets: the network half of
+    /// Close every connection and socket and join the reactors: the network half of
     /// stop(), and of undoing a start() that a subsystem failed.
     void close_network();
     /// Report a target every dial attempt failed on (called by the Dialer).
@@ -404,7 +404,7 @@ private:
     MessageRouter                     router_;
     EventBus                          events_;      ///< host/cross-module notifications
     ServiceRegistry                   services_;    ///< capability lookup between modules
-    Runtime                           runtime_;     ///< event loop and pool shared by the subsystems
+    Runtime                           runtime_;     ///< the first reactor's loop and the pool, for the subsystems
     std::unique_ptr<ReactorPool>      reactors_;
     std::unique_ptr<Dialer>           dialer_;      ///< transport choice + fallback race
 
@@ -429,8 +429,6 @@ private:
     bool                            maintenance_pending_ = false;
     bool                            maintenance_stop_    = false;
 
-    socket_t            listen_socket_ = RATS_INVALID_SOCKET;  ///< TCP listener
-    socket_t            udp_socket_    = RATS_INVALID_SOCKET;  ///< shared datagram socket
     uint16_t            listen_port_   = 0;   ///< bound by both transports
     uint8_t             transports_    = 0;   ///< PeerTransports bitmask actually running
     std::atomic<bool>   running_{false};
