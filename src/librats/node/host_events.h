@@ -13,7 +13,7 @@
 #include "librats/nat/port_mapping.h"
 
 #include <cstdint>
-#include <string>
+#include <optional>
 #include <vector>
 
 namespace librats {
@@ -29,13 +29,14 @@ struct NetworkChanged {
 
 /// The router forwards a public port to the node's listen port (UPnP / NAT-PMP):
 /// what a peer outside is to dial over `protocol`. Emitted by PortMappingService
-/// each time a mapping with a genuinely public address comes up or is renewed,
-/// from a backend's worker thread; one discovery announces it (DhtDiscovery).
-/// After NetworkChanged a mapping is told again only once it is renewed.
+/// on the node's control loop each time such a port is opened or kept open, and
+/// with `external_port` 0 once no router forwards one any more; one discovery
+/// announces it (DhtDiscovery). NetworkChanged ends it too, without saying so
+/// here: the port is told again when a router has opened it anew.
 struct PortMapped {
-    PortMapProtocol protocol = PortMapProtocol::UDP;
-    std::string     external_ip;
-    uint16_t        external_port = 0;
+    PortMapProtocol          protocol = PortMapProtocol::UDP;
+    std::optional<IpAddress> external_ip;    ///< if the router says
+    uint16_t                 external_port = 0;
 };
 
 } // namespace librats

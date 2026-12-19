@@ -2,8 +2,7 @@
 
 /**
  * @file http.h
- * @brief Minimal blocking HTTP/1.1 client used by UPnP discovery and BitTorrent
- *        tracker announces.
+ * @brief Minimal blocking HTTP/1.1 client used by BitTorrent tracker announces.
  *
  * Deliberately tiny: one request per connection, no TLS, no redirects, no
  * connection reuse. What it does provide is the part a hand-rolled "recv until

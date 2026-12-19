@@ -8,15 +8,18 @@
  * Provides functionality to discover public IP address and port mappings.
  */
 
+#include "librats/core/address.h"
 #include "librats/core/bytes.h"
-#include "librats/core/socket.h"
+#include "librats/core/result.h"
+
+#include <degitx/async/task.hpp>
+
 #include <array>
-#include <vector>
-#include <string>
-#include <optional>
-#include <cstdint>
-#include <memory>
 #include <chrono>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
 
 namespace librats {
 
@@ -42,11 +45,8 @@ constexpr uint16_t STUNS_DEFAULT_PORT = 5349;
 /// Maximum STUN message size (RFC 5389 recommends path MTU, typically ~1500)
 constexpr size_t STUN_MAX_MESSAGE_SIZE = 1500;
 
-/// Default retransmission timeout (ms)
-constexpr int STUN_DEFAULT_RTO_MS = 500;
-
-/// Maximum retransmissions
-constexpr int STUN_MAX_RETRANSMISSIONS = 7;
+/// A request unanswered this long is sent again (RFC 5389's first interval).
+constexpr std::chrono::milliseconds kStunRepeat{500};
 
 // ============================================================================
 // STUN Message Types (RFC 5389 Section 6)
@@ -310,110 +310,22 @@ struct StunMessage {
 };
 
 // ============================================================================
-// STUN Client
+// Asking a STUN server
 // ============================================================================
 
-/**
- * STUN client configuration
- */
-struct StunClientConfig {
-    int rto_ms = STUN_DEFAULT_RTO_MS;           // Initial retransmission timeout
-    int max_retransmissions = STUN_MAX_RETRANSMISSIONS;
-    int total_timeout_ms = 39500;               // Total timeout (RFC 5389: 39.5 seconds)
-    std::string software = "librats";           // Software attribute value
-    
-    StunClientConfig() = default;
+/// The answer to a Binding request: where the server saw it come from.
+struct StunAnswer {
+    std::array<uint8_t, STUN_TRANSACTION_ID_SIZE> transaction_id{};  ///< the request's
+    Address seen;
 };
 
-/**
- * STUN transaction result
- */
-struct StunResult {
-    bool success;
-    std::optional<Address> mapped_address;
-    std::optional<StunError> error;
-    int rtt_ms;  // Round-trip time in milliseconds
-    
-    StunResult() : success(false), rtt_ms(0) {}
-};
+/// The answer in a datagram that may be anyone's; nothing for any other.
+std::optional<StunAnswer> read_stun_answer(ByteView datagram);
 
-/**
- * STUN Client for NAT traversal
- * 
- * Example usage:
- * @code
- *   StunClient client;
- *   auto result = client.binding_request("stun.l.google.com", 19302);
- *   if (result.success && result.mapped_address) {
- *       std::cout << "Public address: " << result.mapped_address->to_string() << std::endl;
- *   }
- * @endcode
- */
-class StunClient {
-public:
-    StunClient();
-    explicit StunClient(const StunClientConfig& config);
-    ~StunClient();
-    
-    // Non-copyable, movable
-    StunClient(const StunClient&) = delete;
-    StunClient& operator=(const StunClient&) = delete;
-    StunClient(StunClient&&) noexcept;
-    StunClient& operator=(StunClient&&) noexcept;
-    
-    /**
-     * Send STUN Binding Request to discover public address
-     * @param server STUN server hostname or IP
-     * @param port STUN server port (default: 3478)
-     * @param timeout_ms Total timeout in milliseconds (0 for config default)
-     * @return Result containing mapped address or error
-     */
-    StunResult binding_request(const std::string& server, 
-                               uint16_t port = STUN_DEFAULT_PORT,
-                               int timeout_ms = 0);
-    
-    /**
-     * Send STUN Binding Request using existing socket
-     * Useful when you need to discover the mapped address for a specific local socket
-     * @param socket UDP socket to use (must be bound)
-     * @param server STUN server hostname or IP
-     * @param port STUN server port
-     * @param timeout_ms Total timeout in milliseconds
-     * @return Result containing mapped address or error
-     */
-    StunResult binding_request_with_socket(socket_t socket,
-                                           const std::string& server,
-                                           uint16_t port,
-                                           int timeout_ms = 0);
-    
-    /**
-     * Send a raw STUN message and wait for response
-     * @param socket UDP socket to use
-     * @param request STUN message to send
-     * @param server Destination server
-     * @param port Destination port
-     * @param timeout_ms Total timeout
-     * @return Response message or empty if timeout/error
-     */
-    std::optional<StunMessage> send_request(socket_t socket,
-                                            const StunMessage& request,
-                                            const std::string& server,
-                                            uint16_t port,
-                                            int timeout_ms);
-    
-    /**
-     * Get the configuration
-     */
-    const StunClientConfig& config() const { return config_; }
-    
-    /**
-     * Set configuration
-     */
-    void set_config(const StunClientConfig& config) { config_ = config; }
-    
-private:
-    StunClientConfig config_;
-};
+/// Where `server` sees a socket made for the question. Its port says nothing about
+/// another socket, so this is for the IP (ReflexiveAddressService is for the port).
+/// Asks again until answered: give it a time with async::with_timeout.
+degitx::async::Task<Result<Address>> ask_stun(Address server);
 
 // ============================================================================
 // STUN Utility Functions
@@ -432,10 +344,5 @@ std::vector<uint8_t> stun_compute_long_term_key(const std::string& username,
  */
 Address stun_xor_address(const Address& addr,
                                    const std::array<uint8_t, STUN_TRANSACTION_ID_SIZE>& transaction_id);
-
-/**
- * Get a list of well-known public STUN servers
- */
-std::vector<std::pair<std::string, uint16_t>> get_public_stun_servers();
 
 } // namespace librats

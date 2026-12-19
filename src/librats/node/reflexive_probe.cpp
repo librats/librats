@@ -1,53 +1,55 @@
 #include "librats/node/reflexive_probe.h"
-#include "librats/nat/stun.h"
 
-#include <algorithm>
-#include <cstring>
+#include <degitx/async/timeout.hpp>
+#include <degitx/core/scope_exit.hpp>
 
 namespace librats {
 
-std::optional<Address> ReflexiveProbe::udp_endpoint(const Address& server,
-                                                    std::chrono::milliseconds timeout) {
+namespace async = degitx::async;
+
+namespace {
+
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-reference-coroutine-parameters): awaited at once
+async::Task<Status> wait_for(async::Event& event) {
+    co_return co_await event.wait();
+}
+
+} // namespace
+
+async::Task<Result<Address>> ReflexiveProbe::udp_endpoint(Address server) {
     const StunMessage request(StunMessageType::BindingRequest);
     const Bytes datagram = request.serialize();
-    const TransactionId id = request.transaction_id;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        waiting_[id];
-    }
 
-    std::optional<Address> answer;
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
-    for (;;) {
-        if (!send_(server, datagram)) break;
-        const auto repeat = (std::min)(std::chrono::steady_clock::now() + kRepeat, deadline);
-        std::unique_lock<std::mutex> lock(mutex_);
-        if (answered_.wait_until(lock, repeat, [&] { return waiting_[id].has_value(); })) {
-            answer = waiting_[id];
-            break;
+    Waiting waiting;
+    waiting_.emplace(request.transaction_id, &waiting);
+    const degitx::ScopeExit forget([&] { waiting_.erase(request.transaction_id); });
+
+    while (true) {
+        if (!send_(server, datagram)) {
+            co_return Error{Errc::not_connected, "STUN: the node has no datagram socket"};
         }
-        if (repeat >= deadline) break;
+        const Status answered =
+            co_await async::with_timeout(wait_for(waiting.answered), kStunRepeat);
+        if (waiting.seen) {
+            co_return *waiting.seen;
+        }
+        if (answered != Errc::timed_out) {
+            co_return answered.error();
+        }
     }
-    std::lock_guard<std::mutex> lock(mutex_);
-    waiting_.erase(id);
-    return answer;
 }
 
 void ReflexiveProbe::on_datagram(ByteView datagram, const Address& /*from*/) {
-    // Anyone's datagram: the cookie first, before anything is copied.
-    if (!StunMessage::is_stun_message(datagram)) return;
-
-    const std::optional<StunMessage> message = StunMessage::deserialize(datagram);
-    if (!message || !message->is_success_response()) return;
-    std::optional<Address> mapped = message->get_xor_mapped_address();
-    if (!mapped) mapped = message->get_mapped_address();
-    if (!mapped || !is_dialable(*mapped)) return;
-
-    std::lock_guard<std::mutex> lock(mutex_);
-    const auto it = waiting_.find(message->transaction_id);
-    if (it == waiting_.end() || it->second) return;
-    it->second = mapped;
-    answered_.notify_all();
+    const auto answer = read_stun_answer(datagram);
+    if (!answer) {
+        return;
+    }
+    const auto it = waiting_.find(answer->transaction_id);
+    if (it == waiting_.end() || it->second->seen) {
+        return;
+    }
+    it->second->seen = answer->seen;
+    it->second->answered.set();
 }
 
 } // namespace librats

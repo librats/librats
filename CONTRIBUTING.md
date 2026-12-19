@@ -475,7 +475,7 @@ librats/
 | Networking | `core/socket.{cpp,h}` | Cross-platform socket abstraction |
 | Transport | `transport/connection.{cpp,h}`, `transport/reactor.{cpp,h}` | Per-peer state machine + reactor threads |
 | Discovery | `dht/dht.{cpp,h}`, `mdns/mdns.{cpp,h}` | Peer discovery mechanisms |
-| NAT | `nat/stun.{cpp,h}`, `nat/port_mapping.h`, `nat/upnp.{cpp,h}`, `nat/natpmp.{cpp,h}` | STUN client and UPnP / NAT-PMP port mapping |
+| NAT | `nat/stun.{cpp,h}`, `nat/port_mapper.h`, `nat/upnp.{cpp,h}`, `nat/natpmp.{cpp,h}` | STUN, and asking a router for a port over UPnP / NAT-PMP |
 | NAT traversal | `subsystems/hole_punch.{cpp,h}`, `subsystems/relay.{cpp,h}`, `transport/relay_link.{cpp,h}` | UDP hole punching and relayed circuits |
 | Security | `crypto/noise.{cpp,h}`, `security/noise_security.{cpp,h}` | End-to-end encryption |
 | Messaging | `subsystems/pubsub.{cpp,h}` | GossipSub pub-sub |

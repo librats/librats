@@ -79,7 +79,7 @@ Projects and companies building on librats:
 - **Plaintext option**: select `Security::Plaintext` for local debugging or trusted networks
 
 ### **NAT Traversal**
-- **Automatic port forwarding**: built-in **UPnP IGD** and **NAT-PMP** — the `PortMappingService` asks the router to forward the listen port (for TCP *and* UDP, which share it) on startup (both backends run in parallel; whichever the router supports wins), so peers behind a NAT can accept inbound connections with zero manual configuration. Mappings are refreshed automatically and removed on `stop()`.
+- **Automatic port forwarding**: built-in **UPnP IGD** and **NAT-PMP** — the `PortMappingService` asks the router to forward the listen port (for TCP *and* UDP, which share it) on startup (both backends run in parallel; whichever the router supports wins), so peers behind a NAT can accept inbound connections with zero manual configuration. Mappings are refreshed automatically, asked for again when the router restarts or the network changes, and removed on `stop()`.
 - **UDP hole punching**: when no port forwarding is possible, `HolePunch` reaches a peer behind a NAT by arranging — through a peer both sides already have — that the two dial each other at the same instant, so each side's outbound packet opens the mapping the other's needs. The rendezvous is timed from the round trip itself (no clock synchronisation), and the node learns the external endpoint to advertise from its own mesh rather than from a STUN server
 - **Relaying**: for the pairs a punch cannot reach — a symmetric NAT, a network that drops UDP and blocks inbound TCP — `Relay` carries the connection itself through a node both ends already reach. It is a *byte stream* that is relayed, so the Noise handshake still runs end to end and the relay moves ciphertext it cannot read; a circuit that comes up then tries to upgrade itself to a direct link, and the swap costs the application nothing
 - **NAT awareness**: several peers' independent views of the node's shared UDP socket say whether its mapping is stable enough to punch through at all (endpoint-independent) or per-destination (symmetric, where punching cannot work) — see `node.nat_status()`
@@ -309,7 +309,7 @@ node.start();
 
 Three subsystems form a ladder. Each one exists for the networks the previous rung cannot reach, and they hand off to each other on their own.
 
-**Rung 1: port mapping.** `PortMappingService` asks the router to forward the listen port on startup, over UPnP IGD and NAT-PMP in parallel. Both TCP and UDP are mapped, since both transports share one port. Mappings are refreshed automatically and removed on `stop()`.
+**Rung 1: port mapping.** `PortMappingService` asks the router to forward the listen port on startup, over UPnP IGD and NAT-PMP in parallel. Both TCP and UDP are mapped, since both transports share one port. Mappings are refreshed automatically and removed on `stop()`. When no router answers, it is looked for again after 15 seconds, then less and less often, down to every half hour, and at once when this host's network changes.
 
 ```cpp
 #include <librats/node/node.h>
@@ -322,9 +322,9 @@ node.start();
 // Public endpoint as seen from outside the NAT (if a mapping succeeded).
 // Each protocol is mapped independently; a router may accept one and refuse the other.
 if (auto pub = portmap->mapped_public_address(PortMapProtocol::TCP))
-    std::cout << "public tcp: " << pub->first << ":" << pub->second << "\n";
+    std::cout << "public tcp: " << pub->to_string() << "\n";
 if (auto pub = portmap->mapped_public_address(PortMapProtocol::UDP))
-    std::cout << "public udp: " << pub->first << ":" << pub->second << "\n";
+    std::cout << "public udp: " << pub->to_string() << "\n";
 ```
 
 **Rung 2: hole punching.** Where the router forwards nothing (carrier-grade NAT, an office network, UPnP switched off), two peers that cannot be dialed can still reach each other if they dial *at the same moment*: each side's outbound packet opens the mapping the other side needs. `HolePunch` arranges that moment through a peer both already have and times it from the relayed round trip, so no clocks need to agree. The node learns the external endpoint to advertise from the peers it already has rather than from a STUN server.

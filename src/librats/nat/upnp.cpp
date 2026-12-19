@@ -1,616 +1,460 @@
-/**
- * @file upnp.cpp
- * @brief UPnP IGD port mapping client implementation
- */
-
 #include "librats/nat/upnp.h"
-#include "librats/core/socket.h"
-#include "librats/util/http.h"
+
 #include "librats/core/log.h"
 
-#include <degitx/core/random.hpp>
+#include <degitx/async/offload.hpp>
+#include <degitx/async/task_scope.hpp>
+#include <degitx/async/timeout.hpp>
+#include <degitx/core/ascii.hpp>
+#include <degitx/core/parse.hpp>
+#include <degitx/core/strings.hpp>
+#include <degitx/http/client.hpp>
+#include <degitx/net/interfaces.hpp>
+#include <degitx/net/udp.hpp>
 #include <degitx/sys/random.hpp>
 
-#include <cstring>
-#include <cstdio>
-#include <cstdlib>
 #include <algorithm>
-#include <cctype>
-#include <sstream>
+#include <array>
+#include <cstddef>
+#include <format>
+#include <span>
+#include <utility>
 
+// A reference given to a task here outlives it: it is awaited or joined where the reference came
+// from. NOLINTBEGIN(cppcoreguidelines-avoid-reference-coroutine-parameters): see above
 
 namespace librats {
 
+namespace async = degitx::async;
+namespace http = degitx::http;
+namespace net = degitx::net;
+namespace url = degitx::url;
+
 namespace {
 
-// Service types we know how to drive, in preference order.
-const char* kWantedServices[] = {
+using namespace std::chrono_literals;
+
+// The question is asked this many times (datagrams get lost), each time for the answers of two
+// seconds: the time (MX) devices are told to spread them over.
+constexpr int kSearches = 3;
+constexpr auto kSearchTime = 2s;
+// A network has a handful of devices that describe themselves; more is somebody's flood.
+constexpr std::size_t kMaxDevices = 32;
+
+// A device on the local network that has anything to say says it at once; what is above that is
+// for a router busy with its table of ports.
+constexpr auto kConnectTimeout = 4s;
+constexpr auto kSilence = 4s;
+constexpr auto kWholeExchange = 10s;
+constexpr std::uint64_t kMaxPage = std::uint64_t{256} * 1024;
+
+// Routers describe themselves as the first or the second; some answer only to the third, as do
+// many that are no routers.
+constexpr std::array<std::string_view, 3> kSearchTargets{
+    "urn:schemas-upnp-org:device:InternetGatewayDevice:1",
+    "urn:schemas-upnp-org:device:InternetGatewayDevice:2",
+    "upnp:rootdevice",
+};
+
+constexpr std::array<std::string_view, 3> kWanServices{
     "urn:schemas-upnp-org:service:WANIPConnection:2",
     "urn:schemas-upnp-org:service:WANIPConnection:1",
     "urn:schemas-upnp-org:service:WANPPPConnection:1",
 };
 
-std::string to_lower(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return s;
+// UPnP errors with an answer to them.
+constexpr int kActionFailed = 501; // what some routers say for a conflict
+constexpr int kConflict = 718;     // the external port is another host's
+constexpr int kOnlyPermanent = 725;
+
+constexpr int kPortsToTry = 6;
+
+std::size_t find_ignoring_case(std::string_view text, std::string_view what, std::size_t from) {
+    const std::string_view rest = text.substr((std::min)(from, text.size()));
+    const auto found =
+        std::ranges::search(rest, what, {}, degitx::ascii_to_lower, degitx::ascii_to_lower);
+    if (found.empty() && !what.empty()) {
+        return std::string_view::npos;
+    }
+    return from + static_cast<std::size_t>(found.begin() - rest.begin());
 }
 
-// Case-insensitive search for `needle` in `haystack` starting at `from`.
-size_t ifind(const std::string& haystack, const std::string& needle, size_t from = 0) {
-    auto it = std::search(haystack.begin() + static_cast<std::ptrdiff_t>(from), haystack.end(), needle.begin(), needle.end(),
-                          [](char a, char b) { return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b)); });
-    if (it == haystack.end()) return std::string::npos;
-    return static_cast<size_t>(it - haystack.begin());
+// The contents of the first element `tag` at or after `from`, and where it ends.
+struct Element {
+    std::string_view text;
+    std::size_t end = 0;
+};
+std::optional<Element> find_element(std::string_view xml, std::string_view tag,
+                                    std::size_t from = 0) {
+    const std::string opening = std::format("<{}", tag);
+    const std::string closing = std::format("</{}>", tag);
+    for (std::size_t at = find_ignoring_case(xml, opening, from); at != std::string_view::npos;
+         at = find_ignoring_case(xml, opening, at + 1)) {
+        const std::size_t name_end = at + opening.size();
+        if (name_end >= xml.size()) {
+            return std::nullopt;
+        }
+        // <service>, <service a="b">, but not <serviceList>.
+        if (xml[name_end] != '>' && !degitx::ascii_is_space(xml[name_end])) {
+            continue;
+        }
+        const std::size_t begin = xml.find('>', name_end);
+        if (begin == std::string_view::npos) {
+            return std::nullopt;
+        }
+        const std::size_t end = find_ignoring_case(xml, closing, begin);
+        if (end == std::string_view::npos) {
+            return std::nullopt;
+        }
+        return Element{.text = xml.substr(begin + 1, end - begin - 1), .end = end + closing.size()};
+    }
+    return std::nullopt;
 }
 
-// Determine which local IPv4 address the OS would use to reach `dest_ip`.
-std::string local_ip_for_destination(const std::string& dest_ip, uint16_t dest_port) {
-    socket_t s = ::socket(AF_INET, SOCK_DGRAM, 0);
-    if (!is_valid_socket(s)) return "";
-    struct sockaddr_in dest;
-    std::memset(&dest, 0, sizeof(dest));
-    dest.sin_family = AF_INET;
-    dest.sin_port = htons(dest_port);
-    inet_pton(AF_INET, dest_ip.c_str(), &dest.sin_addr);
+// http, and to a numeric address that is not the Internet's.
+bool is_local(const url::Url& address) {
+    const auto ip = IpAddress::parse(address.hostname());
+    return degitx::iequals(address.scheme(), "http") && ip && !ip->is_public() &&
+           !ip->is_unspecified();
+}
 
-    std::string result;
-    if (::connect(s, reinterpret_cast<struct sockaddr*>(&dest), sizeof(dest)) == 0) {
-        struct sockaddr_in local;
-        socklen_t len = sizeof(local);
-        if (::getsockname(s, reinterpret_cast<struct sockaddr*>(&local), &len) == 0) {
-            char ip[INET_ADDRSTRLEN];
-            if (inet_ntop(AF_INET, &local.sin_addr, ip, sizeof(ip))) {
-                result = ip;
+// The interfaces the search goes out on: each network of this host may have the router.
+std::vector<std::uint32_t> multicast_networks() {
+    std::vector<std::uint32_t> networks;
+    const auto interfaces = net::network_interfaces();
+    if (!interfaces) {
+        return {0}; // the one the system picks
+    }
+    for (const net::NetworkInterface& nic : *interfaces) {
+        const bool has_v4 = std::ranges::any_of(
+            nic.addresses, [](const net::InterfaceAddress& address) { return address.ip.is_v4(); });
+        if (nic.up && nic.multicast && !nic.loopback && has_v4) {
+            networks.push_back(nic.index);
+        }
+    }
+    return networks;
+}
+
+std::string search_request(std::string_view target) {
+    return std::format("M-SEARCH * HTTP/1.1\r\n"
+                       "HOST: {}\r\n"
+                       "MAN: \"ssdp:discover\"\r\n"
+                       "MX: {}\r\n"
+                       "ST: {}\r\n"
+                       "\r\n",
+                       upnp::kSearchAddress.to_string(), kSearchTime.count(), target);
+}
+
+async::Task<Status> ask_for_devices(net::UdpSocket& socket, Address to,
+                                    const std::vector<std::uint32_t>& networks) {
+    Status sent = Error{Errc::network_unreachable, "UPnP: no network to look for a router on"};
+    bool any_sent = false;
+    for (const std::uint32_t network : networks) {
+        if (to.ip.is_multicast()) {
+            if (Status chosen = socket.set_multicast_interface(network); !chosen) {
+                sent = std::move(chosen);
+                continue;
             }
         }
-    }
-    close_socket(s);
-    return result;
-}
-
-// One blocking HTTP exchange with an IGD (or, during discovery, with whatever
-// answered our SSDP search). `extra_headers` must each end with CRLF.
-//
-// `interrupt_fd` is watched alongside the socket so a read can be abandoned the
-// moment stop() signals; pass RATS_INVALID_SOCKET for requests that must still
-// complete during shutdown (removing our mappings). Returns false on transport
-// failure.
-bool http_request(const std::string& host, uint16_t port, const std::string& method,
-                  const std::string& path, const std::string& extra_headers,
-                  const std::string& body, int& status_code, std::string& response_body,
-                  socket_t interrupt_fd = RATS_INVALID_SOCKET) {
-    http::Request req;
-    req.host = host;
-    req.port = port;
-    req.method = method;
-    req.path = path;
-    req.extra_headers = extra_headers;
-    req.body = body;
-
-    // A LAN device that has anything to say says it at once; the generous budget is
-    // only there for a router busy rebuilding its mapping table.
-    http::Options opt;
-    opt.connect_timeout_ms = 10000;
-    opt.read_timeout_ms = 4000;
-    opt.total_timeout_ms = 10000;
-    opt.max_body_bytes = 256 * 1024;  // sanity cap for IGD descriptions
-    opt.interrupt_fd = interrupt_fd;
-
-    http::Response resp;
-    if (!http::request(req, opt, resp)) return false;
-
-    status_code = resp.status;
-    response_body = std::move(resp.body);
-    return true;
-}
-
-} // anonymous namespace
-
-namespace upnp_detail {
-
-std::string extract_xml_tag(const std::string& xml, const std::string& tag, size_t from) {
-    std::string open = "<" + tag;
-    size_t s = ifind(xml, open, from);
-    if (s == std::string::npos) return "";
-    size_t gt = xml.find('>', s);
-    if (gt == std::string::npos) return "";
-    std::string close = "</" + tag + ">";
-    size_t e = ifind(xml, close, gt + 1);
-    if (e == std::string::npos) return "";
-    std::string value = xml.substr(gt + 1, e - gt - 1);
-    // trim whitespace
-    size_t b = value.find_first_not_of(" \t\r\n");
-    size_t en = value.find_last_not_of(" \t\r\n");
-    if (b == std::string::npos) return "";
-    return value.substr(b, en - b + 1);
-}
-
-bool parse_http_url(const std::string& url, std::string& host, uint16_t& port, std::string& path) {
-    http::Url parsed;
-    // UPnP control URLs are plain http; anything else (an https device description,
-    // a garbled LOCATION header) is not something we can drive.
-    if (!http::parse_url(url, parsed) || parsed.scheme != "http") return false;
-    host = parsed.host;
-    port = parsed.port;
-    path = parsed.path;
-    return true;
-}
-
-std::string resolve_control_url(std::string control_url, std::string url_base,
-                                const std::string& desc_host, uint16_t desc_port) {
-    if (control_url.empty()) return "";
-
-    // Already absolute.
-    if (to_lower(control_url).compare(0, 7, "http://") == 0) {
-        return control_url;
-    }
-
-    // Ensure a leading slash so we can append to an authority.
-    if (control_url.front() != '/') control_url = "/" + control_url;
-
-    if (!url_base.empty()) {
-        // <URLBase> is typically http://host:port[/]; drop a trailing slash so we
-        // don't produce a doubled "//" when joining with the rooted control path.
-        if (url_base.back() == '/') url_base.pop_back();
-        return url_base + control_url;
-    }
-
-    // Fall back to the host the description itself was fetched from.
-    return "http://" + desc_host + ":" + std::to_string(desc_port) + control_url;
-}
-
-} // namespace upnp_detail
-
-UpnpClient::UpnpClient() = default;
-
-UpnpClient::~UpnpClient() {
-    stop();
-}
-
-void UpnpClient::add_mapping(PortMapProtocol protocol, uint16_t internal_port, uint16_t external_port,
-                             const std::string& description) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    for (const auto& m : mappings_) {
-        if (m.protocol == protocol && m.internal_port == internal_port) {
-            return;
+        for (const std::string_view target : kSearchTargets) {
+            const std::string request = search_request(target);
+            sent = co_await socket.send_to(std::as_bytes(std::span(request)), to);
+            any_sent = any_sent || sent;
         }
     }
-    Mapping m;
-    m.protocol = protocol;
-    m.internal_port = internal_port;
-    m.external_port = external_port == 0 ? internal_port : external_port;
-    m.description = description;
-    mappings_.push_back(m);
-    DEGITX_LOG_DEBUG(kLogUpnp, "Registered mapping {} internal={} external={}",
-                     to_string(protocol), internal_port, m.external_port);
-    // Wake the worker to install the new mapping immediately. wake_worker_ must be
-    // set under cv_mutex_ (the mutex the worker waits on) so the notification can't
-    // be lost in the gap between the worker evaluating its predicate and blocking.
-    if (running_.load()) {
-        {
-            std::lock_guard<std::mutex> lk(cv_mutex_);
-            wake_worker_ = true;
+    co_return any_sent ? Status{} : std::move(sent);
+}
+
+std::string mapping_arguments(const PortMapping& mapping) {
+    return std::format("<NewRemoteHost></NewRemoteHost>"
+                       "<NewExternalPort>{}</NewExternalPort>"
+                       "<NewProtocol>{}</NewProtocol>",
+                       mapping.external_port, to_string(mapping.protocol));
+}
+
+Error refusal(std::string_view action, int fault) {
+    return {Errc::permission_denied, fault < 0 ? std::format("UPnP: {}: HTTP {}", action, -fault)
+                                               : std::format("UPnP: {}: error {}", action, fault)};
+}
+
+} // namespace
+
+namespace upnp {
+
+std::string_view xml_text(std::string_view xml, std::string_view tag) {
+    const auto element = find_element(xml, tag);
+    return element ? degitx::trim(element->text) : std::string_view{};
+}
+
+std::optional<url::Url> description_url(std::string_view answer) {
+    constexpr std::string_view kLocation = "location:";
+    for (const std::string_view line : degitx::split(answer, '\n')) {
+        if (!degitx::istarts_with(line, kLocation)) {
+            continue;
         }
-        cv_.notify_all();
+        auto location = url::Url::parse(degitx::trim(line.substr(kLocation.size())));
+        if (!location || !is_local(*location)) {
+            return std::nullopt;
+        }
+        return *std::move(location);
+    }
+    return std::nullopt;
+}
+
+Result<WanService> find_wan_service(std::string_view description, const url::Url& from) {
+    for (auto service = find_element(description, "service"); service;
+         service = find_element(description, "service", service->end)) {
+        const std::string_view type = xml_text(service->text, "serviceType");
+        const std::string_view control = xml_text(service->text, "controlURL");
+        if (control.empty() || std::ranges::none_of(kWanServices, [type](std::string_view wanted) {
+                return degitx::iequals(type, wanted);
+            })) {
+            continue;
+        }
+        // Against <URLBase>, else where the description came from; and from the root, whatever
+        // the path of either, as routers mean it.
+        const auto given_base = url::Url::parse(xml_text(description, "URLBase"));
+        const url::Url& base = given_base && is_local(*given_base) ? *given_base : from;
+        const bool absolute = degitx::istarts_with(control, "http://");
+        const std::string reference = absolute || control.starts_with('/')
+                                          ? std::string(control)
+                                          : std::format("/{}", control);
+        DEGITX_TRY_ASSIGN(url::Url resolved, base.resolve(reference));
+        if (!is_local(resolved)) {
+            return Error{
+                Errc::permission_denied,
+                std::format("the router's control URL {} is not its own", resolved.text())};
+        }
+        return WanService{.type = std::string(type), .control = std::move(resolved)};
+    }
+    return Error{Errc::not_found, "it forwards no ports"};
+}
+
+} // namespace upnp
+
+UpnpMapper::UpnpMapper(const Address& search)
+    : search_(search), random_(degitx::sys::secure_random_u64()) {}
+
+async::Task<Status> UpnpMapper::find_router(async::ThreadPool& pool) {
+    pool_ = &pool;
+    async::EventLoop& loop = co_await async::current_loop();
+    const std::vector<std::uint32_t> networks =
+        search_.ip.is_multicast() ? co_await async::offload(pool, multicast_networks)
+                                  : std::vector<std::uint32_t>{0};
+    // An answer says which of this host's addresses it was sent to: the one to forward to.
+    DEGITX_CO_TRY_ASSIGN(
+        net::UdpSocket socket,
+        net::UdpSocket::bind(loop, Address{.ip = IpAddress::any(net::IpFamily::v4), .port = 0},
+                             {.packet_info = true}));
+
+    // The devices that answer are looked at side by side: a television that takes its time holds
+    // up nobody.
+    std::optional<Router> found;
+    std::vector<std::string> seen;
+    Status asked;
+    async::TaskScope looking(loop, co_await async::current_stop_token());
+    for (int i = 0; i < kSearches && !looking.stop_requested(); ++i) {
+        asked = co_await ask_for_devices(socket, search_, networks);
+        if (!asked) {
+            break;
+        }
+        const auto until = loop.clock().now() + kSearchTime;
+        std::array<std::byte, 2048> buffer; // NOLINT(cppcoreguidelines-pro-type-member-init)
+        while (true) {
+            const Result<net::Datagram> answer = co_await async::with_deadline(
+                socket.receive_from(buffer), until, looking.stop_token());
+            if (!answer) {
+                break; // the time is up, or a router was found, or this task is cancelled
+            }
+            const std::string_view text(
+                // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): bytes as text
+                reinterpret_cast<const char*>(buffer.data()), answer->size);
+            auto location = upnp::description_url(text);
+            if (!location || seen.size() >= kMaxDevices ||
+                std::ranges::find(seen, location->text()) != seen.end()) {
+                continue;
+            }
+            seen.emplace_back(location->text());
+            looking.spawn(look_at(*std::move(location), answer->to, looking, found));
+        }
+    }
+    co_await looking.join();
+
+    if (!found) {
+        if ((co_await async::current_stop_token()).stop_requested()) {
+            co_return Errc::cancelled;
+        }
+        if (!asked) {
+            co_return std::move(asked).error();
+        }
+        co_return Error{
+            Errc::not_found,
+            std::format("UPnP: no router among the {} device(s) that answered", seen.size())};
+    }
+    router_ = *std::move(found);
+    DEGITX_LOG_DEBUG(kLogUpnp, "Found a router: {} at {}, this host is {}", router_.service.type,
+                     router_.service.control.text(), router_.us.to_string());
+    co_return {};
+}
+
+async::Task<void> UpnpMapper::look_at(url::Url location, IpAddress us, async::TaskScope& search,
+                                      std::optional<Router>& found) {
+    http::ClientRequest request;
+    request.url = location;
+    const Result<Page> page = co_await fetch(std::move(request));
+    if (!page || page->status != 200) {
+        DEGITX_LOG_DEBUG(kLogUpnp, "No description at {}: {}", location.text(),
+                         page ? std::format("HTTP {}", page->status) : page.error().message());
+        co_return;
+    }
+    Result<upnp::WanService> service = upnp::find_wan_service(page->body, location);
+    if (!service) {
+        DEGITX_LOG_DEBUG(kLogUpnp, "Not a router at {}: {}", location.text(),
+                         service.error().message());
+        co_return;
+    }
+    if (!found) {
+        found = Router{.service = *std::move(service), .us = us};
+        search.request_stop();
     }
 }
 
-std::string UpnpClient::external_ip() const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return external_ip_;
-}
+async::Task<Result<UpnpMapper::Page>> UpnpMapper::fetch(http::ClientRequest request) {
+    // A client for one request: what is asked for next comes minutes later, or on a connection
+    // that the small servers in routers have closed by then.
+    http::ClientOptions options;
+    options.limits.max_body_size = kMaxPage;
+    options.connect_timeout = kConnectTimeout;
+    options.io_timeout = kSilence;
+    http::Client client(*pool_, std::move(options));
+    request.follow_redirects = false; // the URL was checked, where it leads was not
+    DEGITX_CO_TRY(request.headers.add("Connection", "close"));
 
-bool UpnpClient::start() {
-    if (running_.exchange(true)) {
-        return false;
-    }
-    stop_requested_.store(false);
-    worker_ = std::thread(&UpnpClient::worker_loop, this);
-    return true;
-}
-
-void UpnpClient::stop() {
-    // Guard idempotency on stop_requested_, NOT running_: the worker clears
-    // running_ itself when discovery fails (see worker_loop), so gating the join
-    // on running_ would skip it and leave the thread joinable — destroying it
-    // then calls std::terminate ("terminate called without an active exception").
-    if (stop_requested_.exchange(true)) {
-        return;
-    }
-    {
-        // Take cv_mutex_ before notifying so a worker about to sleep can't miss the
-        // stop request (same lost-wakeup hazard as add_mapping).
-        std::lock_guard<std::mutex> lk(cv_mutex_);
-        wake_worker_ = true;
-    }
-    cv_.notify_all();
-    wakeup_.signal();  // unblock an in-flight SSDP receive so the join is immediate
-    if (worker_.joinable()) {
-        worker_.join();
-    }
-    running_.store(false);
-}
-
-void UpnpClient::notify(const Mapping& m, bool success, const std::string& error) {
-    if (!callback_) return;
-    PortMapResult r;
-    r.transport = PortMapTransport::UPnP;
-    r.protocol = m.protocol;
-    r.success = success;
-    r.internal_port = m.internal_port;
-    r.external_port = m.external_port;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        r.external_ip = external_ip_;
-    }
-    r.error = error;
-    callback_(r);
-}
-
-bool UpnpClient::discover_device(Device& out) {
-    socket_t sock = create_udp_socket(0, "", AddressFamily::IPv4);
-    if (!is_valid_socket(sock)) {
-        DEGITX_LOG_ERROR(kLogUpnp, "Failed to create SSDP socket");
-        return false;
-    }
-
-    // SSDP M-SEARCH. MX=2 asks devices to spread responses over up to 2 seconds.
-    // Search for several targets: IGD v1/v2 directly, and the generic root-device
-    // target (some routers only answer the latter). We then validate the WAN
-    // service from each device description, so over-broad replies are harmless.
-    static const char* kSearchTargets[] = {
-        "urn:schemas-upnp-org:device:InternetGatewayDevice:1",
-        "urn:schemas-upnp-org:device:InternetGatewayDevice:2",
-        "upnp:rootdevice",
+    const auto exchange = [](http::Client& via,
+                             http::ClientRequest what) -> async::Task<Result<Page>> {
+        DEGITX_CO_TRY_ASSIGN(http::ResponseStream stream, co_await via.open(std::move(what)));
+        Page page;
+        page.status = stream.response().status;
+        while (true) {
+            const Result<std::string_view> piece = co_await stream.read_some();
+            if (!piece && (page.body.empty() || piece == Errc::cancelled)) {
+                co_return piece.error();
+            }
+            // An error in the middle: these servers get the length wrong, or keep the connection
+            // when they said they would not. What was said is said.
+            if (!piece || piece->empty()) {
+                co_return page;
+            }
+            page.body.append(*piece);
+        }
     };
-    std::vector<std::vector<uint8_t>> payloads;
-    for (const char* st : kSearchTargets) {
-        std::string msearch =
-            "M-SEARCH * HTTP/1.1\r\n"
-            "HOST: 239.255.255.250:1900\r\n"
-            "MAN: \"ssdp:discover\"\r\n"
-            "MX: 2\r\n"
-            "ST: " + std::string(st) + "\r\n"
-            "\r\n";
-        payloads.emplace_back(msearch.begin(), msearch.end());
-    }
-
-    bool found = false;
-    std::vector<std::string> tried; // device descriptions already fetched this run
-    // Send a few bursts (UDP is lossy) and harvest responses for a few seconds.
-    for (int attempt = 0; attempt < 3 && !found && !stop_requested_.load(); ++attempt) {
-        for (const auto& payload : payloads) {
-            send_udp_data(sock, payload, SSDP_MULTICAST_ADDR, SSDP_PORT, AddressFamily::IPv4);
-        }
-
-        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-        while (std::chrono::steady_clock::now() < deadline && !stop_requested_.load()) {
-            Address from;
-            auto resp = receive_udp_data(sock, 2048, from, 1000, wakeup_.fd());
-            if (resp.empty()) continue;
-
-            std::string text(reinterpret_cast<const char*>(resp.data()), resp.size());
-            size_t loc = ifind(text, "location:");
-            if (loc == std::string::npos) continue;
-            size_t value_start = loc + std::string("location:").size();
-            size_t line_end = text.find("\r\n", value_start);
-            std::string location = text.substr(value_start, line_end - value_start);
-            // trim
-            size_t b = location.find_first_not_of(" \t");
-            size_t e = location.find_last_not_of(" \t\r\n");
-            if (b == std::string::npos) continue;
-            location = location.substr(b, e - b + 1);
-
-            // The broadened search may surface non-IGD root devices and duplicate
-            // replies; fetch each unique description at most once.
-            if (std::find(tried.begin(), tried.end(), location) != tried.end()) continue;
-            tried.push_back(location);
-
-            std::string local_ip = local_ip_for_destination(from.ip.to_string(), from.port);
-            DEGITX_LOG_DEBUG(kLogUpnp, "SSDP reply from {} location={}", from.ip.to_string(),
-                             location);
-            if (fetch_description(location, local_ip, out)) {
-                found = true;
-                break;
-            }
-        }
-    }
-
-    close_socket(sock);
-    return found;
+    co_return co_await async::with_timeout(exchange(client, std::move(request)), kWholeExchange);
 }
 
-bool UpnpClient::fetch_description(const std::string& location, const std::string& local_ip, Device& out) {
-    std::string host, path;
-    uint16_t port = 0;
-    if (!upnp_detail::parse_http_url(location, host, port, path)) {
-        return false;
+async::Task<Result<UpnpMapper::Answer>> UpnpMapper::call(std::string action,
+                                                         std::string arguments) {
+    const upnp::WanService& service = router_.service;
+    http::ClientRequest request;
+    request.method = "POST";
+    request.url = service.control;
+    DEGITX_CO_TRY(request.headers.add("Content-Type", "text/xml; charset=\"utf-8\""));
+    DEGITX_CO_TRY(
+        request.headers.add("SOAPAction", std::format("\"{}#{}\"", service.type, action)));
+    request.body = std::format("<?xml version=\"1.0\"?>\r\n"
+                               "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" "
+                               "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">"
+                               "<s:Body><u:{0} xmlns:u=\"{1}\">{2}</u:{0}></s:Body></s:Envelope>",
+                               action, service.type, arguments);
+
+    Result<Page> page = co_await fetch(std::move(request));
+    if (!page) {
+        co_return std::move(page).error().with_context("UPnP: {}", action);
     }
-
-    int status = 0;
-    std::string body;
-    // Watched by the read: SSDP answers come from arbitrary LAN devices (a TV, a
-    // printer, a cast box), and one of those holding the connection open must not
-    // outlive stop().
-    if (!http_request(host, port, "GET", path, "", "", status, body, wakeup_.fd()) || status != 200) {
-        DEGITX_LOG_DEBUG(kLogUpnp, "Failed to fetch device description from {} (status {})",
-                         location, status);
-        return false;
+    // An error comes with HTTP 500, from some routers with 200.
+    if (const std::string_view code = upnp::xml_text(page->body, "errorCode"); !code.empty()) {
+        const int fault = degitx::parse_int<int>(code).value_or(kActionFailed);
+        co_return Answer{.body = std::move(page->body), .fault = fault};
     }
-
-    // Find a usable WAN connection service and its control URL.
-    std::string service_type, control_url;
-    size_t pos = 0;
-    while (true) {
-        size_t svc_start = ifind(body, "<service", pos);
-        if (svc_start == std::string::npos) break;
-        size_t svc_end = ifind(body, "</service>", svc_start);
-        if (svc_end == std::string::npos) break;
-        std::string segment = body.substr(svc_start, svc_end - svc_start);
-        std::string type = upnp_detail::extract_xml_tag(segment, "serviceType");
-        for (const char* wanted : kWantedServices) {
-            if (to_lower(type) == to_lower(wanted)) {
-                std::string ctrl = upnp_detail::extract_xml_tag(segment, "controlURL");
-                if (!ctrl.empty()) {
-                    service_type = type;
-                    control_url = ctrl;
-                }
-                break;
-            }
-        }
-        if (!service_type.empty()) break;
-        pos = svc_end + 1;
+    if (page->status != 200) {
+        co_return Answer{.body = std::move(page->body), .fault = -page->status};
     }
-
-    if (service_type.empty() || control_url.empty()) {
-        DEGITX_LOG_DEBUG(kLogUpnp, "No WAN connection service found at {}", location);
-        return false;
-    }
-
-    // Resolve control URL (absolute, root-relative or relative to <URLBase>).
-    std::string control_absolute = upnp_detail::resolve_control_url(
-        control_url, upnp_detail::extract_xml_tag(body, "URLBase"), host, port);
-
-    std::string c_host, c_path;
-    uint16_t c_port = 0;
-    if (!upnp_detail::parse_http_url(control_absolute, c_host, c_port, c_path)) {
-        return false;
-    }
-
-    out.control_url = control_absolute;
-    out.service_type = service_type;
-    out.control_host = c_host;
-    out.control_port = c_port;
-    out.control_path = c_path;
-    out.local_ip = !local_ip.empty() ? local_ip : local_ip_for_destination(c_host, c_port);
-
-    DEGITX_LOG_INFO(kLogUpnp, "Found UPnP IGD: service={} control={} localIP={}", service_type,
-                    control_absolute, out.local_ip);
-    return out.valid();
+    co_return Answer{.body = std::move(page->body), .fault = 0};
 }
 
-bool UpnpClient::soap_action(const Device& dev, const std::string& action,
-                             const std::string& body_args, std::string& response_body,
-                             int* upnp_error) {
-    if (upnp_error) *upnp_error = 0;
-
-    std::ostringstream soap;
-    soap << "<?xml version=\"1.0\"?>\r\n"
-         << "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" "
-         << "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">"
-         << "<s:Body><u:" << action << " xmlns:u=\"" << dev.service_type << "\">"
-         << body_args
-         << "</u:" << action << "></s:Body></s:Envelope>";
-    std::string body = soap.str();
-
-    std::ostringstream headers;
-    headers << "Content-Type: text/xml; charset=\"utf-8\"\r\n"
-            << "SOAPAction: \"" << dev.service_type << "#" << action << "\"\r\n";
-
-    int status = 0;
-    if (!http_request(dev.control_host, dev.control_port, "POST", dev.control_path,
-                      headers.str(), body, status, response_body)) {
-        return false;
+async::Task<Result<IpAddress>> UpnpMapper::external_ip() {
+    DEGITX_CO_TRY_ASSIGN(const Answer answer, co_await call("GetExternalIPAddress", ""));
+    if (answer.fault != 0) {
+        co_return refusal("GetExternalIPAddress", answer.fault);
     }
-
-    // UPnP faults are carried in a SOAP body that typically rides on HTTP 500, but
-    // some routers answer 200 with a fault too. Parse the body regardless of status.
-    std::string err_code = upnp_detail::extract_xml_tag(response_body, "errorCode");
-    if (!err_code.empty()) {
-        int code = std::atoi(err_code.c_str());
-        if (upnp_error) *upnp_error = code;
-        DEGITX_LOG_DEBUG(kLogUpnp, "SOAP {} returned status {} upnp errorCode {}", action, status,
-                         code);
-        return false;
+    auto ip = IpAddress::parse(upnp::xml_text(answer.body, "NewExternalIPAddress"));
+    if (!ip || ip->is_unspecified()) {
+        co_return Error{Errc::not_found, "UPnP: the router has no address outside"};
     }
-
-    if (status != 200) {
-        DEGITX_LOG_DEBUG(kLogUpnp, "SOAP {} returned status {}", action, status);
-        return false;
-    }
-    return true;
+    co_return *ip;
 }
 
-bool UpnpClient::add_port_mapping(const Device& dev, Mapping& m) {
-    // A few routers reject the requested external port (718 conflict / 501 action
-    // failed) or only accept permanent leases (725). Mirror libtorrent: retry with
-    // a fresh random external port on conflict, and drop to a permanent lease on
-    // 725, instead of giving up on the first error.
-    static constexpr int kMaxAttempts = 6;
-    int last_error = 0;
-
-    for (int attempt = 0; attempt < kMaxAttempts && !stop_requested_.load(); ++attempt) {
-        const uint32_t lease = permanent_lease_only_ ? 0 : lease_duration_;
-
-        std::ostringstream args;
-        args << "<NewRemoteHost></NewRemoteHost>"
-             << "<NewExternalPort>" << m.external_port << "</NewExternalPort>"
-             << "<NewProtocol>" << to_string(m.protocol) << "</NewProtocol>"
-             << "<NewInternalPort>" << m.internal_port << "</NewInternalPort>"
-             << "<NewInternalClient>" << dev.local_ip << "</NewInternalClient>"
-             << "<NewEnabled>1</NewEnabled>"
-             << "<NewPortMappingDescription>" << m.description << "</NewPortMappingDescription>"
-             << "<NewLeaseDuration>" << lease << "</NewLeaseDuration>";
-
-        std::string resp;
-        int upnp_error = 0;
-        if (soap_action(dev, "AddPortMapping", args.str(), resp, &upnp_error)) {
-            m.active = true;
-            uint32_t refresh = lease > 0 ? lease / 2 : 1800;
-            if (refresh < 60) refresh = 60;
-            m.expires = std::chrono::steady_clock::now() + std::chrono::seconds(refresh);
-
-            DEGITX_LOG_INFO(kLogUpnp, "UPnP mapped {} external {} -> {}:{} (lease {}s)",
-                            to_string(m.protocol), m.external_port, dev.local_ip,
-                            m.internal_port, lease);
-            notify(m, true, "");
-            return true;
+async::Task<Result<std::chrono::seconds>> UpnpMapper::open(PortMapping& mapping,
+                                                           std::chrono::seconds lease) {
+    int fault = 0;
+    for (int i = 0; i < kPortsToTry; ++i) {
+        if (router_.permanent_only) {
+            lease = std::chrono::seconds::zero();
         }
-
-        last_error = upnp_error;
-
-        if (upnp_error == 725 && !permanent_lease_only_) {
-            // IGD only supports permanent leases: switch and retry immediately.
-            DEGITX_LOG_DEBUG(kLogUpnp, "IGD supports permanent leases only; retrying without a "
-                             "lease");
-            permanent_lease_only_ = true;
-            continue;
+        if (mapping.state == PortMapping::State::Closed) {
+            mapping.state = PortMapping::State::Asked;
         }
-
-        if (upnp_error == 718 || upnp_error == 501) {
-            // External port conflicts with an existing mapping (some routers report
-            // 501 Action Failed instead): pick another port and retry.
-            // thread_local: a plain static generator raced between mapping threads.
-            static thread_local degitx::Xoshiro256PlusPlus rng{degitx::sys::secure_random_u64()};
-            const uint16_t new_port = degitx::uniform_int<uint16_t>(rng, 49152, 65535);
-            DEGITX_LOG_DEBUG(kLogUpnp, "External port {} conflicts (error {}); retrying with {}",
-                             m.external_port, upnp_error, new_port);
-            m.external_port = new_port;
-            continue;
+        DEGITX_CO_TRY_ASSIGN(
+            const Answer answer,
+            co_await call("AddPortMapping",
+                          std::format("{}<NewInternalPort>{}</NewInternalPort>"
+                                      "<NewInternalClient>{}</NewInternalClient>"
+                                      "<NewEnabled>1</NewEnabled>"
+                                      "<NewPortMappingDescription>rats</NewPortMappingDescription>"
+                                      "<NewLeaseDuration>{}</NewLeaseDuration>",
+                                      mapping_arguments(mapping), mapping.internal_port,
+                                      router_.us.to_string(), lease.count())));
+        if (answer.fault == 0) {
+            mapping.state = PortMapping::State::Open;
+            co_return lease;
         }
-
-        // Any other error is not retryable.
-        break;
+        mapping.state = PortMapping::State::Closed;
+        fault = answer.fault;
+        if (fault == kOnlyPermanent && !router_.permanent_only) {
+            router_.permanent_only = true;
+        } else if (fault == kConflict || fault == kActionFailed) {
+            const auto port = degitx::uniform_int<std::uint16_t>(random_, 49152, 65535);
+            DEGITX_LOG_DEBUG(kLogUpnp, "The router's port {} is taken (error {}); trying {}",
+                             mapping.external_port, fault, port);
+            mapping.external_port = port;
+        } else {
+            break;
+        }
     }
-
-    std::string err = "AddPortMapping failed";
-    if (last_error) err += " (UPnP error " + std::to_string(last_error) + ")";
-    DEGITX_LOG_WARN(kLogUpnp, "UPnP {} for {} port {}", err, to_string(m.protocol),
-                    m.internal_port);
-    notify(m, false, err);
-    return false;
+    co_return refusal("AddPortMapping", fault);
 }
 
-bool UpnpClient::delete_port_mapping(const Device& dev, const Mapping& m) {
-    std::ostringstream args;
-    args << "<NewRemoteHost></NewRemoteHost>"
-         << "<NewExternalPort>" << m.external_port << "</NewExternalPort>"
-         << "<NewProtocol>" << to_string(m.protocol) << "</NewProtocol>";
-    std::string resp;
-    bool ok = soap_action(dev, "DeletePortMapping", args.str(), resp);
-    if (ok) {
-        DEGITX_LOG_INFO(kLogUpnp, "UPnP removed mapping {} external {}", to_string(m.protocol),
-                        m.external_port);
-    }
-    return ok;
+async::Task<Result<bool>> UpnpMapper::is_ours(PortMapping mapping) {
+    DEGITX_CO_TRY_ASSIGN(const Answer answer,
+                         co_await call("GetSpecificPortMappingEntry", mapping_arguments(mapping)));
+    co_return answer.fault == 0 &&
+        IpAddress::parse(upnp::xml_text(answer.body, "NewInternalClient")) ==
+            router_.us&& degitx::parse_int<std::uint16_t>(
+                upnp::xml_text(answer.body, "NewInternalPort")) == mapping.internal_port;
 }
 
-bool UpnpClient::query_external_ip(const Device& dev) {
-    std::string resp;
-    if (!soap_action(dev, "GetExternalIPAddress", "", resp)) {
-        return false;
-    }
-    std::string ip = upnp_detail::extract_xml_tag(resp, "NewExternalIPAddress");
-    if (!ip.empty()) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        external_ip_ = ip;
-        DEGITX_LOG_INFO(kLogUpnp, "UPnP external IP: {}", ip);
-        return true;
-    }
-    return false;
-}
-
-void UpnpClient::remove_all_mappings(const Device& dev) {
-    std::vector<Mapping> snapshot;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        snapshot = mappings_;
-    }
-    for (const auto& m : snapshot) {
-        if (m.active) {
-            delete_port_mapping(dev, m);
+async::Task<Status> UpnpMapper::close(PortMapping mapping) {
+    // A router closes any port for anyone: one that we only asked for may be another host's.
+    if (mapping.state == PortMapping::State::Asked) {
+        DEGITX_CO_TRY_ASSIGN(const bool ours, co_await is_ours(mapping));
+        if (!ours) {
+            co_return {};
         }
     }
-}
-
-void UpnpClient::worker_loop() {
-    DEGITX_LOG_DEBUG(kLogUpnp, "UPnP worker started");
-
-    Device dev;
-    if (!discover_device(dev)) {
-        DEGITX_LOG_WARN(kLogUpnp, "UPnP disabled: no Internet Gateway Device found");
-        running_.store(false);
-        return;
-    }
-
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        device_ = dev;
-        device_found_ = true;
-    }
-
-    query_external_ip(dev);
-
-    while (!stop_requested_.load()) {
-        auto now = std::chrono::steady_clock::now();
-
-        // Install / refresh mappings that are due.
-        std::vector<size_t> indices;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            for (size_t i = 0; i < mappings_.size(); ++i) {
-                if (!mappings_[i].active || mappings_[i].expires <= now) {
-                    indices.push_back(i);
-                }
-            }
-        }
-        for (size_t idx : indices) {
-            if (stop_requested_.load()) break;
-            Mapping local;
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                if (idx >= mappings_.size()) continue;
-                local = mappings_[idx];
-            }
-            bool ok = add_port_mapping(dev, local);
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (idx < mappings_.size() && ok) {
-                mappings_[idx].active = local.active;
-                mappings_[idx].expires = local.expires;
-                mappings_[idx].external_port = local.external_port;
-            }
-        }
-
-        // Sleep until the soonest refresh (default: lease/2).
-        auto next_wake = std::chrono::steady_clock::now() +
-                         std::chrono::seconds(lease_duration_ > 0 ? lease_duration_ / 2 : 1800);
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            for (const auto& m : mappings_) {
-                if (m.active && m.expires < next_wake) {
-                    next_wake = m.expires;
-                }
-            }
-        }
-
-        std::unique_lock<std::mutex> lk(cv_mutex_);
-        cv_.wait_until(lk, next_wake, [this] { return stop_requested_.load() || wake_worker_; });
-        wake_worker_ = false;
-    }
-
-    remove_all_mappings(dev);
-    DEGITX_LOG_DEBUG(kLogUpnp, "UPnP worker stopped");
+    DEGITX_CO_TRY_ASSIGN(const Answer answer,
+                         co_await call("DeletePortMapping", mapping_arguments(mapping)));
+    co_return answer.fault == 0 ? Status{} : Status{refusal("DeletePortMapping", answer.fault)};
 }
 
 } // namespace librats
+
+// NOLINTEND(cppcoreguidelines-avoid-reference-coroutine-parameters)

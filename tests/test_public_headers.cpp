@@ -8,6 +8,7 @@
 #include "librats/subsystems/message_json.h"
 #include "librats/subsystems/peer_exchange.h"
 #include "librats/subsystems/ping_service.h"
+#include "librats/subsystems/port_mapping_service.h"
 #include "librats/subsystems/pubsub.h"
 #include "librats/subsystems/reconnection.h"
 #include "librats/subsystems/relay.h"

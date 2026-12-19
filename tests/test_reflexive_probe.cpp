@@ -5,16 +5,27 @@
 #include "librats/core/socket.h"
 #include "librats/nat/stun.h"
 #include "librats/node/node.h"
+#include "librats/node/node_context.h"
 #include "librats/node/reflexive_probe.h"
+#include "librats/node/runtime.h"
+#include "librats/node/tasks.h"
 #include "test_address.h"
+
+#include <degitx/async/event_loop.hpp>
+#include <degitx/async/timeout.hpp>
 
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <future>
+#include <memory>
+#include <optional>
 #include <thread>
 
 using namespace librats;
 using namespace std::chrono_literals;
+
+namespace async = degitx::async;
 
 namespace {
 
@@ -32,14 +43,46 @@ Bytes answer(const Bytes& request, const Address& seen) {
 
 /// A probe whose datagrams go to `server`, which may answer by calling back.
 struct Rig {
+    std::unique_ptr<async::EventLoop> loop = async::EventLoop::create().value();
     std::function<void(const Bytes& request)> server;
-    std::atomic<int> sent{0};
+    int sent = 0;
     ReflexiveProbe probe{[this](const Address& to, Bytes datagram) {
         EXPECT_EQ(to, kServer);
         ++sent;
         if (server) server(datagram);
         return true;
     }};
+
+    Result<Address> ask(std::chrono::milliseconds timeout) {
+        return async::sync_wait(*loop, async::with_timeout(probe.udp_endpoint(kServer), timeout));
+    }
+};
+
+/// Asks the node it is part of where its datagram socket is seen.
+class Asker final : public Subsystem {
+public:
+    explicit Asker(const Address& server) : server_(server) {}
+    void attach(NodeContext& ctx) override {
+        runtime_ = &ctx.runtime;
+        service_ = ctx.services.get<ReflexiveAddressService>();
+    }
+    Status start() override {
+        tasks_.emplace(runtime_->loop());
+        tasks_->spawn([](Asker& self) -> async::Task<void> {
+            self.seen.set_value(co_await async::with_timeout(
+                self.service_->udp_endpoint(self.server_), 10s));
+        }(*this));
+        return {};
+    }
+    void stop() override { tasks_.reset(); }
+
+    std::promise<Result<Address>> seen;
+
+private:
+    Address server_;
+    Runtime* runtime_ = nullptr;
+    ReflexiveAddressService* service_ = nullptr;
+    std::optional<Tasks> tasks_;
 };
 
 } // namespace
@@ -50,20 +93,19 @@ TEST(ReflexiveProbe, LearnsWhereTheServerSeesTheSocket) {
     rig.server = [&](const Bytes& request) {
         rig.probe.on_datagram(answer(request, seen), kServer);
     };
-    EXPECT_EQ(rig.probe.udp_endpoint(kServer, 2s), seen);
-    EXPECT_EQ(rig.sent.load(), 1);
+    EXPECT_EQ(rig.ask(2s), seen);
+    EXPECT_EQ(rig.sent, 1);
 }
 
 TEST(ReflexiveProbe, AsksAgainUntilAnswered) {
     Rig rig;
     const Address seen = make_address("203.0.113.7", 51234);
     rig.server = [&](const Bytes& request) {
-        if (rig.sent.load() < 3) return;  // the first two are lost
-        std::thread([&, reply = answer(request, seen)] { rig.probe.on_datagram(reply, kServer); })
-            .detach();
+        if (rig.sent < 3) return;  // the first two are lost
+        rig.loop->post([&, reply = answer(request, seen)] { rig.probe.on_datagram(reply, kServer); });
     };
-    EXPECT_EQ(rig.probe.udp_endpoint(kServer, 3s), seen);
-    EXPECT_EQ(rig.sent.load(), 3);
+    EXPECT_EQ(rig.ask(10s), seen);
+    EXPECT_EQ(rig.sent, 3);
 }
 
 TEST(ReflexiveProbe, TakesNoAnswerToAnotherRequestNorAnythingElse) {
@@ -75,17 +117,14 @@ TEST(ReflexiveProbe, TakesNoAnswerToAnotherRequestNorAnythingElse) {
         rig.probe.on_datagram(junk, kServer);
         rig.probe.on_datagram(ByteView(junk.data(), 3), kServer);
     };
-    const auto started = std::chrono::steady_clock::now();
-    EXPECT_FALSE(rig.probe.udp_endpoint(kServer, 600ms));
-    EXPECT_GE(std::chrono::steady_clock::now() - started, 600ms);
-    EXPECT_EQ(rig.sent.load(), 2);  // at 0 and at kRepeat
+    EXPECT_EQ(rig.ask(700ms), Errc::timed_out);
+    EXPECT_EQ(rig.sent, 2);  // at 0 and after kStunRepeat
 }
 
 TEST(ReflexiveProbe, WithoutASocketThereIsNoAnswer) {
+    const auto loop = async::EventLoop::create().value();
     ReflexiveProbe probe([](const Address&, Bytes) { return false; });
-    const auto started = std::chrono::steady_clock::now();
-    EXPECT_FALSE(probe.udp_endpoint(kServer, 5s));
-    EXPECT_LT(std::chrono::steady_clock::now() - started, 1s);
+    EXPECT_EQ(async::sync_wait(*loop, probe.udp_endpoint(kServer)), Errc::not_connected);
 }
 
 // A node asks a STUN server from its shared datagram socket: on loopback, with
@@ -112,11 +151,12 @@ TEST(ReflexiveProbe, ANodeAsksFromItsSharedSocket) {
         config.bind_address = bind;
         config.protocol = librats_test::test_protocol();
         Node node(config);
+        auto asker = std::make_unique<Asker>(at);
+        auto answered = asker->seen.get_future();
+        node.add_subsystem(std::move(asker));
         ASSERT_OK(node.start());
-        auto* reflexive = node.services().get<ReflexiveAddressService>();
-        ASSERT_NE(reflexive, nullptr);
-        const std::optional<Address> seen = reflexive->udp_endpoint(at, 3s);
-        ASSERT_TRUE(seen) << "bound to '" << bind << "'";
+        const Result<Address> seen = answered.get();
+        ASSERT_OK(seen) << "bound to '" << bind << "'";
         EXPECT_EQ(*seen, make_address("127.0.0.1", node.listen_port()));
         node.stop();
     }

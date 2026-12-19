@@ -8,11 +8,15 @@
 #include "librats/core/network.h"
 #include "librats/core/log.h"
 
+#include <degitx/async/timeout.hpp>
+#include <degitx/net/resolve.hpp>
 #include <degitx/sys/file.hpp>
 
 #include <algorithm>
 
 namespace librats {
+
+namespace async = degitx::async;
 
 namespace {
 // A couple of well-known public STUN servers, tried in order. Kept short so a
@@ -101,6 +105,7 @@ DhtDiscovery::~DhtDiscovery() { stop(); }
 
 void DhtDiscovery::attach(NodeContext& ctx) {
     network_ = &ctx.network;
+    runtime_ = &ctx.runtime;
     // Namespace discovery by the node's protocol unless an explicit key overrides
     // it: peers of the same app/version announce/search the same hash, and ones with
     // a different protocol (which couldn't complete a handshake anyway) never meet in
@@ -116,10 +121,14 @@ void DhtDiscovery::attach(NodeContext& ctx) {
     // A host network change means our public endpoint may have moved. Re-probe it
     // via STUN and re-announce so the DHT advertises our current reachable address
     // rather than the previous network's. We only flag + wake here (cheap, on the
-    // node's maintenance thread); the actual STUN runs on our own loop thread.
+    // node's maintenance thread).
     ctx.events.on<NetworkChanged>([this](const NetworkChanged&) {
         mapped_port_.store(0);  // renewed, and told again, if it still can be
         reflexive_port_.store(0);  // asked again
+        if (config_.discover_external_ip) {
+            asking_.store(true);
+            runtime_->loop().post([this] { ask_again_.set(); });
+        }
         recover_pending_.store(true);
         wake();
     });
@@ -129,10 +138,10 @@ void DhtDiscovery::attach(NodeContext& ctx) {
         const bool udp = (network_->transports() & PeerTransportUdp) != 0;
         if ((mapped.protocol == PortMapProtocol::UDP) != udp) return;
         const uint16_t before = announced_port();
-        mapped_port_.store(mapped.external_port);
-        if (const auto ip = IpAddress::parse(mapped.external_ip)) {
+        mapped_port_.store(mapped.external_port);  // 0: no longer
+        if (mapped.external_ip) {
             std::lock_guard<std::mutex> lock(own_mutex_);
-            own_mapped_ = *ip;
+            own_mapped_ = mapped.external_ip;
         }
         if (announced_port() == before) return;
         announce_pending_.store(true);
@@ -206,6 +215,11 @@ Status DhtDiscovery::start() {
     }
 
     refresh_own_ips();
+    asking_.store(config_.discover_external_ip);
+    if (config_.discover_external_ip) {
+        tasks_.emplace(runtime_->loop());
+        tasks_->spawn(watch_public_address());
+    }
     thread_ = std::thread(&DhtDiscovery::loop, this);
     DEGITX_LOG_INFO(kLogDhtDiscovery, "Started ({}{}{}), {} key(s)", (dht_ ? "IPv4" : ""),
                     (dht_ && dht6_ ? "+" : ""), (dht6_ ? "IPv6" : ""),
@@ -216,6 +230,7 @@ Status DhtDiscovery::start() {
 void DhtDiscovery::stop() {
     if (!running_.exchange(false)) return;
     wake();
+    tasks_.reset();
     if (thread_.joinable()) thread_.join();
     if (dht_)  { dht_->stop();  dht_.reset(); }
     if (dht6_) { dht6_->stop(); dht6_.reset(); }
@@ -331,25 +346,26 @@ std::string DhtDiscovery::external_address() const {
 // Discover our reflexive (public) address via STUN and feed it to the DHT so the
 // node id is BEP-42-correct from the start instead of waiting for "ip" voting —
 // from the shared datagram socket, whose mapping is then the port announced, or,
-// on a node without one, from a socket of our own, for the IP alone.
-// Runs on the loop thread; stop() joins that thread before resetting dht_, so the
-// dht_ access here can never touch a freed client.
-bool DhtDiscovery::probe_external_ip() {
-    std::vector<HostAddress> servers = config_.stun_servers.empty() ? default_stun_servers()
-                                                                      : config_.stun_servers;
+// on a node without one, from a socket of its own, for the IP alone.
+// stop() ends this task before it resets dht_, so the clients are there throughout.
+async::Task<bool> DhtDiscovery::ask_where_we_are() {
+    const std::vector<HostAddress> servers =
+        config_.stun_servers.empty() ? default_stun_servers() : config_.stun_servers;
     const bool shared = reflexive_ && (network_->transports() & PeerTransportUdp) != 0;
-    StunClient stun;
     std::optional<Address> first;
     for (const HostAddress& s : servers) {
-        if (!running_.load()) return false;  // stopping; don't keep probing
-        std::optional<Address> seen;
-        if (shared) {
-            const auto ip = resolve_host(s.host, {IpFamily::v4});
-            if (ip) seen = reflexive_->udp_endpoint(Address{*ip, s.port}, config_.stun_timeout);
-        } else {
-            const StunResult r = stun.binding_request(s.host, s.port, static_cast<int>(config_.stun_timeout.count()));
-            if (r.success && r.mapped_address) seen = Address{r.mapped_address->ip, 0};
+        const auto ips = co_await async::with_timeout(
+            degitx::net::resolve(runtime_->pool(), s.host, {.family = IpFamily::v4}),
+            config_.stun_timeout);
+        if (ips == Errc::cancelled) co_return false;
+        if (!ips) {
+            DEGITX_LOG_DEBUG(kLogDhtDiscovery, "STUN: {}", ips.error().message());
+            continue;
         }
+        const Address server{ips->front(), s.port};
+        const Result<Address> seen = co_await async::with_timeout(
+            shared ? reflexive_->udp_endpoint(server) : ask_stun(server), config_.stun_timeout);
+        if (seen == Errc::cancelled) co_return false;
         if (!seen) continue;
 
         if (first) {
@@ -359,44 +375,61 @@ bool DhtDiscovery::probe_external_ip() {
                 DEGITX_LOG_WARN(kLogDhtDiscovery, "The NAT maps our socket to another port for "
                                 "each destination ({}, {}): peers cannot dial it",
                                 first->port, seen->port);
-            return true;
+            co_return true;
         }
-        first = seen;
+        first = *seen;
         const std::string ip = seen->ip.to_string();
-        if (seen != last_seen_) {
+        // The port of a socket of its own is nobody's to dial, and another each time.
+        const Address where = shared ? *seen : Address{seen->ip, 0};
+        if (where != last_seen_) {
             DEGITX_LOG_INFO(kLogDhtDiscovery, "STUN reflexive address {} (via {}:{})",
                             (shared ? seen->to_string() : ip), s.host, s.port);
         }
-        last_seen_ = seen;
+        last_seen_ = where;
         {
             std::lock_guard<std::mutex> lock(own_mutex_);
             own_seen_ = seen->ip;
         }
         // Feed it to whichever clients are up; each ignores it if it's not a
         // public address of its own family (e.g. a v4 reflexive on the v6 client).
-        if (running_.load()) for_each_client([&](DhtClient& c) { c.set_external_ip(ip); });
+        for_each_client([&](DhtClient& c) { c.set_external_ip(ip); });
         if (shared) reflexive_port_.store(seen->port);
-        if (!shared || mapping_checked_) return true;
+        if (!shared || mapping_checked_) co_return true;
         mapping_checked_ = true;  // and on to the next server, once
     }
     if (!first) DEGITX_LOG_DEBUG(kLogDhtDiscovery, "STUN external-IP discovery failed; relying on DHT ip voting");
-    return first.has_value();
+    co_return first.has_value();
+}
+
+async::Task<void> DhtDiscovery::watch_public_address() {
+    const auto asked_again = [](async::Event& event) -> async::Task<Status> {
+        co_return co_await event.wait();
+    };
+    for (;;) {
+        ask_again_.reset();
+        const uint16_t before = announced_port();
+        const bool answered = co_await ask_where_we_are();
+        if (!ask_again_.is_set()) {
+            if (announced_port() != before) announce_pending_.store(true);
+            asking_.store(false);
+            wake();
+        }
+        const auto next = answered ? config_.stun_every : config_.stun_every * 10;
+        const Status again = co_await async::with_timeout(asked_again(ask_again_), next);
+        if (again == Errc::cancelled) co_return;
+    }
+}
+
+void DhtDiscovery::wait_for_public_address() {
+    std::unique_lock<std::mutex> lock(wait_mutex_);
+    wake_.wait(lock, [this] { return !running_.load() || !asking_.load(); });
 }
 
 void DhtDiscovery::loop() {
     using Clock = std::chrono::steady_clock;
-    // STUN again when due, on the round of searching it falls in: it keeps the
-    // shared socket's mapping alive, and finds it anew if it moved — then
-    // announced at once.
-    Clock::time_point stun_due = Clock::now();
-    auto ask_stun = [&] {
-        const uint16_t before = announced_port();
-        const bool answered = probe_external_ip();
-        stun_due = Clock::now() + (answered ? config_.stun_every : config_.stun_every * 10);
-        return announced_port() != before;
-    };
     bootstrap_clients();
-    if (config_.discover_external_ip) ask_stun();
+    // An announce stays in the DHT for half an hour: not one of a wrong port.
+    wait_for_public_address();
 
     // Every key announced anew: its last announce forgotten.
     auto announce_all = [this] {
@@ -411,16 +444,15 @@ void DhtDiscovery::loop() {
     constexpr std::chrono::milliseconds kHoldFirst{500};
     std::chrono::milliseconds hold_retry = kHoldFirst;
     while (running_.load()) {
-        // Network changed: re-learn our public IP and force an immediate re-announce.
+        // Network changed: where we are now is asked already; announce it once known.
         if (recover_pending_.exchange(false)) {
-            DEGITX_LOG_INFO(kLogDhtDiscovery, "Network changed — re-probing STUN and re-announcing");
+            DEGITX_LOG_INFO(kLogDhtDiscovery, "Network changed — re-announcing");
             refresh_own_ips();
-            if (config_.discover_external_ip) ask_stun();
+            wait_for_public_address();
             announce_all();
             hold_retry = kHoldFirst;
         }
-        const bool moved = config_.discover_external_ip && Clock::now() >= stun_due && ask_stun();
-        if (announce_pending_.exchange(false) || moved) {
+        if (announce_pending_.exchange(false)) {
             DEGITX_LOG_INFO(kLogDhtDiscovery, "Announcing port {}", announced_port());
             announce_all();
         }

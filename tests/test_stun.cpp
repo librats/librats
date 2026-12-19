@@ -6,11 +6,18 @@
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
 #include "librats/nat/stun.h"
-#include "librats/core/socket.h"
 #include "test_address.h"
-#include <thread>
+#include "test_status.h"
+
+#include <degitx/async/event_loop.hpp>
+#include <degitx/async/task.hpp>
+#include <degitx/async/task_scope.hpp>
+#include <degitx/async/timeout.hpp>
+#include <degitx/net/udp.hpp>
+
+#include <array>
 #include <chrono>
-#include <atomic>
+#include <span>
 
 using namespace librats;
 
@@ -18,16 +25,7 @@ using namespace librats;
 // Test Fixtures
 // ============================================================================
 
-class StunTest : public ::testing::Test {
-protected:
-    void SetUp() override {
-        ASSERT_TRUE(init_socket_library());
-    }
-    
-    void TearDown() override {
-        cleanup_socket_library();
-    }
-};
+class StunTest : public ::testing::Test {};
 
 // ============================================================================
 // StunMessage Tests
@@ -420,182 +418,63 @@ TEST_F(StunTest, LongTermCredentialKey) {
 }
 
 // ============================================================================
-// StunClient Tests
+// Asking a server
 // ============================================================================
 
-TEST_F(StunTest, ClientConstruction) {
-    StunClient client;
-    EXPECT_EQ(client.config().rto_ms, STUN_DEFAULT_RTO_MS);
-    EXPECT_EQ(client.config().max_retransmissions, STUN_MAX_RETRANSMISSIONS);
+namespace {
+
+// A STUN server on the loopback that says where each question came from; the first
+// `unanswered` of them get lost.
+degitx::async::Task<void> serve_stun(degitx::net::UdpSocket& socket, int& asked, int unanswered) {
+    std::array<std::byte, 1500> buffer{};
+    while (const auto question = co_await socket.receive_from(buffer)) {
+        const auto request =
+            StunMessage::deserialize(to_uint8(std::as_bytes(std::span(buffer)).first(question->size)));
+        if (!request || !request->is_request() || ++asked <= unanswered) continue;
+        StunMessage other(StunMessageType::BindingRequest);  // an answer to somebody else's
+        other.type = StunMessageType::BindingSuccessResponse;
+        other.add_xor_mapped_address(make_address("203.0.113.66", 1));
+        StunMessage answer;
+        answer.type = StunMessageType::BindingSuccessResponse;
+        answer.transaction_id = request->transaction_id;
+        answer.add_xor_mapped_address(question->from);
+        for (const auto& datagram : {other.serialize(), answer.serialize()})
+            EXPECT_OK(co_await socket.send_to(std::as_bytes(std::span(datagram)), question->from));
+    }
 }
 
-TEST_F(StunTest, ClientConfigurable) {
-    StunClientConfig config;
-    config.rto_ms = 100;
-    config.max_retransmissions = 3;
-    config.software = "test-client";
-    
-    StunClient client(config);
-    EXPECT_EQ(client.config().rto_ms, 100);
-    EXPECT_EQ(client.config().max_retransmissions, 3);
-    EXPECT_EQ(client.config().software, "test-client");
+}  // namespace
+
+TEST_F(StunTest, AskStunIsToldWhereItWasSeen) {
+    const auto loop = degitx::async::EventLoop::create().value();
+    auto server = degitx::net::UdpSocket::bind(*loop, make_address("127.0.0.1", 0)).value();
+    int asked = 0;
+    const auto seen = degitx::async::sync_wait(
+        *loop, [](degitx::net::UdpSocket& at, int& count) -> degitx::async::Task<Result<Address>> {
+            degitx::async::TaskScope serving(co_await degitx::async::current_loop());
+            serving.spawn(serve_stun(at, count, 1));
+            const auto answer = co_await degitx::async::with_timeout(
+                ask_stun(at.local_address().value()), std::chrono::seconds(10));
+            serving.request_stop();
+            co_await serving.join();
+            co_return answer;
+        }(server, asked));
+    ASSERT_OK(seen);
+    EXPECT_EQ(seen->ip, IpAddress::v4(127, 0, 0, 1));
+    EXPECT_NE(seen->port, 0);
+    EXPECT_EQ(asked, 2);  // the first was lost
 }
 
-// ============================================================================
-// Mock STUN Server for Integration Tests
-// ============================================================================
-
-class MockStunServer {
-public:
-    MockStunServer(int port = 0) : running_(false), port_(port) {}
-    
-    ~MockStunServer() {
-        stop();
-    }
-    
-    bool start() {
-        socket_ = create_udp_socket(port_);
-        if (!is_valid_socket(socket_)) {
-            return false;
-        }
-        
-        // Get actual port if port was 0
-        if (port_ == 0) {
-            port_ = get_bound_port(socket_);
-        }
-        
-        running_ = true;
-        server_thread_ = std::thread(&MockStunServer::run, this);
-        return true;
-    }
-    
-    void stop() {
-        running_ = false;
-        // Join before closing: run() polls the socket with a 100 ms timeout, so it exits
-        // on its own. Closing the fd underneath it would race with its recvfrom().
-        if (server_thread_.joinable()) {
-            server_thread_.join();
-        }
-        if (is_valid_socket(socket_)) {
-            close_socket(socket_);
-            socket_ = RATS_INVALID_SOCKET;
-        }
-    }
-    
-    uint16_t get_port() const { return static_cast<uint16_t>(port_); }
-    
-private:
-    void run() {
-        while (running_) {
-            Address sender;
-            auto data = receive_udp_data(socket_, 1500, sender, 100);
-            
-            if (data.empty()) continue;
-            
-            auto request = StunMessage::deserialize(data);
-            if (!request || !request->is_request()) continue;
-            
-            // Create response
-            StunMessage response;
-            response.type = StunMessageType::BindingSuccessResponse;
-            response.transaction_id = request->transaction_id;
-            
-            // Add XOR-MAPPED-ADDRESS with sender's address
-            response.add_xor_mapped_address(sender);
-            response.add_software("MockStunServer/1.0");
-            
-            auto response_data = response.serialize();
-            send_udp_data(socket_, response_data, sender.ip.to_string(), sender.port);
-        }
-    }
-    
-    std::atomic<bool> running_;
-    socket_t socket_ = RATS_INVALID_SOCKET;
-    int port_;
-    std::thread server_thread_;
-};
-
-TEST_F(StunTest, BindingRequestToMockServer) {
-    MockStunServer server;
-    ASSERT_TRUE(server.start());
-    
-    // Give server time to start
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    
-    StunClient client;
-    auto result = client.binding_request("127.0.0.1", server.get_port(), 2000);
-    
-    EXPECT_TRUE(result.success);
-    ASSERT_TRUE(result.mapped_address.has_value());
-    EXPECT_EQ(result.mapped_address->ip, IpAddress::v4(127, 0, 0, 1));
-    EXPECT_GT(result.mapped_address->port, 0);
-    EXPECT_GE(result.rtt_ms, 0);  // RTT can be 0 on localhost
-}
-
-TEST_F(StunTest, BindingRequestWithExistingSocket) {
-    MockStunServer server;
-    ASSERT_TRUE(server.start());
-    
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    
-    // Create our own socket
-    socket_t sock = create_udp_socket(0);
-    ASSERT_TRUE(is_valid_socket(sock));
-    
-    int local_port = get_bound_port(sock);
-    EXPECT_GT(local_port, 0);
-    
-    StunClient client;
-    auto result = client.binding_request_with_socket(sock, "127.0.0.1", server.get_port(), 2000);
-    
-    EXPECT_TRUE(result.success);
-    ASSERT_TRUE(result.mapped_address.has_value());
-    // The mapped port should match our local socket port
-    EXPECT_EQ(result.mapped_address->port, local_port);
-    
-    close_socket(sock);
-}
-
-TEST_F(StunTest, BindingRequestTimeout) {
-    // Send to a port that answers nothing — and own that silence rather than assume
-    // it. A hardcoded "surely nobody is there" port used to stand here, picked from
-    // inside the ephemeral range, which is precisely where the kernel places the
-    // mock server of a case running beside this one under `ctest -j`. Land on it and
-    // the request is answered, so the one thing this test asserts — that a request
-    // with no answer times out — quietly becomes untrue. Holding the port open here
-    // means no other socket can be given it, and this one never replies.
-    socket_t black_hole = create_udp_socket(0, "127.0.0.1", AddressFamily::IPv4);
-    ASSERT_TRUE(is_valid_socket(black_hole));
-    const int port = get_bound_port(black_hole);
-    ASSERT_GT(port, 0);
-
-    StunClientConfig config;
-    config.rto_ms = 50;
-    config.max_retransmissions = 1;
-    config.total_timeout_ms = 200;
-
-    StunClient client(config);
-    auto result = client.binding_request("127.0.0.1", static_cast<uint16_t>(port), 200);
-
-    EXPECT_FALSE(result.success);
-    EXPECT_TRUE(result.error.has_value());
-
-    close_socket(black_hole);
-}
-
-// ============================================================================
-// Public STUN Servers List
-// ============================================================================
-
-TEST_F(StunTest, PublicStunServersList) {
-    auto servers = get_public_stun_servers();
-    
-    EXPECT_GT(servers.size(), 0u);
-    
-    for (const auto& [host, port] : servers) {
-        EXPECT_FALSE(host.empty());
-        EXPECT_GT(port, 0);
-    }
+// With no answer it goes on until it is stopped, and then ends at once.
+TEST_F(StunTest, AskStunEndsWhenItsTimeIsUp) {
+    const auto loop = degitx::async::EventLoop::create().value();
+    const auto silent = degitx::net::UdpSocket::bind(*loop, make_address("127.0.0.1", 0)).value();
+    const auto started = std::chrono::steady_clock::now();
+    const auto seen = degitx::async::sync_wait(
+        *loop, degitx::async::with_timeout(ask_stun(silent.local_address().value()),
+                                           std::chrono::milliseconds(50)));
+    EXPECT_EQ(seen, Errc::timed_out);
+    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(1));
 }
 
 // ============================================================================

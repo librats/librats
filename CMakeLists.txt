@@ -454,6 +454,7 @@ set(LIBRARY_SOURCES
     src/librats/nat/stun.h
     src/librats/nat/stun.cpp
     src/librats/nat/port_mapping.h
+    src/librats/nat/port_mapper.h
     src/librats/nat/upnp.h
     src/librats/nat/upnp.cpp
     src/librats/nat/natpmp.h
@@ -590,7 +591,7 @@ target_link_libraries(rats PUBLIC Threads::Threads)
 # no more of libdegitx than it needs; the installed ratsConfig.cmake asks for the same
 # list. PUBLIC for the static library, whose consumers link libdegitx themselves;
 # PRIVATE for the shared one, which contains its copy.
-set(RATS_DEGITX_COMPONENTS async bencode core crypto json log net sys)
+set(RATS_DEGITX_COMPONENTS async bencode core crypto http json log net sys url)
 list(TRANSFORM RATS_DEGITX_COMPONENTS PREPEND "degitx::" OUTPUT_VARIABLE _rats_degitx_targets)
 if(RATS_SHARED_LIBRARY)
     target_link_libraries(rats PRIVATE ${_rats_degitx_targets})
@@ -799,6 +800,7 @@ if(RATS_BUILD_TESTS)
         tests/test_stun.cpp
 # Automatic port forwarding tests (UPnP/NAT-PMP)
         tests/test_portmap.cpp
+        tests/test_port_mapping_service.cpp
 # Network change detection tests
         tests/test_network_monitor.cpp
 # Buffer utilities for file transfer and bittorrent

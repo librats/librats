@@ -35,7 +35,8 @@
  * to — asked of STUN from that socket (ReflexiveAddressService), as most
  * carrier-grade NATs pick another — or the listen port. STUN is asked again
  * every so often: that keeps the mapping alive while no peer does, and finds
- * it anew if it moved.
+ * it anew if it moved. Asking is a task of the node's control loop; the loop
+ * thread here only holds its first announce back until that has its answer.
  *
  * Several keys: one DHT, each key's hash announced and searched in its turn —
  * what a node meets several sets of peers under (an application's peers that
@@ -57,8 +58,12 @@
 
 #include "librats/util/rats_export.h"
 #include "librats/node/peer_network.h"
+#include "librats/node/tasks.h"
 #include "librats/subsystems/dht_service.h"
 #include "librats/dht/dht.h"
+
+#include <degitx/async/sync.hpp>
+#include <degitx/async/task.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -76,6 +81,7 @@ namespace librats {
 
 class DialService;
 class ReflexiveAddressService;
+class Runtime;
 
 class RATS_API DhtDiscovery final : public Subsystem, public DhtService {
 public:
@@ -109,10 +115,9 @@ public:
         bool                      discover_external_ip = true;
         std::vector<HostAddress> stun_servers;          ///< empty → built-in public defaults
         std::chrono::milliseconds stun_timeout{3000};
-        /// STUN is asked again this often, on the search round it falls in —
-        /// after a round with no answer, ten times as long. Shorter than a NAT
-        /// keeps an idle mapping (30 s at the least), with search_interval.
-        std::chrono::milliseconds stun_every{20000};
+        /// STUN is asked again this often; with no answer, ten times as long.
+        /// Shorter than a NAT keeps an idle mapping (30 s at the least).
+        std::chrono::milliseconds stun_every{25000};
 
         /// A peer found and not connected is punched this often, found again
         /// or not, for this long after it was first found (or last found
@@ -233,9 +238,14 @@ public:
 
 private:
     void loop();
-    /// STUN → set_external_ip on each client, and the shared socket's port.
-    /// Whether a server answered. Runs on the loop thread.
-    bool probe_external_ip();
+    /// Asks STUN at start, every so often, and at once when the network changed.
+    /// A task of the node's control loop.
+    degitx::async::Task<void> watch_public_address();
+    /// Asks once: → set_external_ip on each client, and the shared socket's
+    /// port. Whether a server answered.
+    degitx::async::Task<bool> ask_where_we_are();
+    /// Holds the loop thread while STUN is asked where we are now.
+    void wait_for_public_address();
     void on_peers(const std::vector<Address>& peers, const InfoHash& info_hash);
     /// Whether `hash` is a key's that is searched now: who its lookups hand
     /// back is dialed.
@@ -264,7 +274,7 @@ private:
     /// This host's interfaces' addresses, read anew (start, a network changed).
     void refresh_own_ips();
 
-    /// Run `fn` on each live client (IPv4 then IPv6). Loop-thread side.
+    /// Run `fn` on each live client (IPv4 then IPv6), between start and stop.
     template <typename Fn>
     void for_each_client(Fn fn) {
         if (dht_)  fn(*dht_);
@@ -292,14 +302,13 @@ private:
 
     std::thread             thread_;
     std::atomic<bool>       running_{false};
-    std::atomic<bool>       recover_pending_{false};  ///< network changed: re-STUN + re-announce
+    std::atomic<bool>       recover_pending_{false};  ///< network changed: announce anew
     std::atomic<bool>       announce_pending_{false}; ///< the port to announce changed
     std::atomic<bool>       keys_pending_{false};     ///< a key new, to announce
     std::atomic<bool>       punch_pending_{false};    ///< a peer found anew, its punches to time
     std::atomic<uint16_t>   mapped_port_{0};          ///< the router's for ours; 0: none
     std::atomic<uint16_t>   reflexive_port_{0};       ///< where STUN saw the shared socket; 0: not
-    bool                    mapping_checked_ = false; ///< a second STUN server asked (loop thread)
-    std::optional<Address>  last_seen_;               ///< STUN's last answer (loop thread)
+    std::atomic<bool>       asking_{false};           ///< where we are now is not known yet
 
     mutable std::mutex      own_mutex_;
     std::vector<IpAddress>  own_local_;   ///< this host's, loopback too (under own_mutex_)
@@ -310,6 +319,13 @@ private:
 
     std::mutex dialed_mutex_;
     Redials    dialed_;  ///< under dialed_mutex_
+
+    // The control loop's.
+    Runtime*                runtime_ = nullptr;
+    degitx::async::Event    ask_again_;
+    bool                    mapping_checked_ = false; ///< a second STUN server asked
+    std::optional<Address>  last_seen_;               ///< STUN's last answer
+    std::optional<Tasks>    tasks_;                   ///< while running
 };
 
 } // namespace librats

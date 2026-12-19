@@ -22,7 +22,15 @@ src/librats/dht/krpc.h
 src/librats/dht/persistence.cpp
 src/librats/dht/persistence.h
 src/librats/mdns
+src/librats/nat/natpmp.cpp
+src/librats/nat/natpmp.h
+src/librats/nat/port_mapper.h
+src/librats/nat/port_mapping.h
+src/librats/nat/upnp.cpp
+src/librats/nat/upnp.h
 src/librats/node/node.h
+src/librats/node/reflexive_probe.cpp
+src/librats/node/reflexive_probe.h
 src/librats/node/runtime.cpp
 src/librats/node/runtime.h
 src/librats/node/tasks.cpp
@@ -35,6 +43,8 @@ src/librats/subsystems/message_json.cpp
 src/librats/subsystems/message_json.h
 src/librats/subsystems/ping_service.cpp
 src/librats/subsystems/ping_service.h
+src/librats/subsystems/port_mapping_service.cpp
+src/librats/subsystems/port_mapping_service.h
 src/librats/transport/reactor.cpp
 src/librats/transport/reactor.h
 src/librats/transport/reactor_pool.h
@@ -50,6 +60,7 @@ tests/test_address_codec.cpp
 tests/test_bytes.h
 tests/test_dht_krpc.cpp
 tests/test_dns_message.cpp
+tests/test_fake_router.h
 tests/test_file_tree.cpp
 tests/test_files.h
 tests/test_frame.cpp
@@ -60,6 +71,8 @@ tests/test_loopback.h
 tests/test_mdns.cpp
 tests/test_network.cpp
 tests/test_peer_table.cpp
+tests/test_port_mapping_service.cpp
+tests/test_portmap.cpp
 tests/test_public_headers.cpp
 tests/test_raw_peer.h
 tests/test_runtime.cpp

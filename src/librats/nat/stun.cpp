@@ -7,12 +7,13 @@
 
 #include "librats/nat/stun.h"
 #include "librats/crypto/digest.h"
-#include "librats/core/log.h"
 
+#include <degitx/async/timeout.hpp>
 #include <degitx/core/byte_io.hpp>
 #include <degitx/core/crc.hpp>
 #include <degitx/crypto/hmac.hpp>
 #include <degitx/crypto/sha1.hpp>
+#include <degitx/net/udp.hpp>
 #include <degitx/sys/random.hpp>
 
 #include <cstring>
@@ -21,20 +22,7 @@
 #include <chrono>
 #include <span>
 
-#ifdef _WIN32
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#else
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#endif
-
 namespace librats {
-
-// ============================================================================
-// Logging Macros
-// ============================================================================
-
 
 // ============================================================================
 // MD5 for long-term credentials (simplified)
@@ -489,141 +477,45 @@ std::optional<StunMessage> StunMessage::deserialize(ByteView data) {
 }
 
 // ============================================================================
-// StunClient Implementation
+// Asking a STUN server
 // ============================================================================
 
-StunClient::StunClient() = default;
+std::optional<StunAnswer> read_stun_answer(ByteView datagram) {
+    // Anyone's datagram: the cookie first, before anything is copied.
+    if (!StunMessage::is_stun_message(datagram)) return std::nullopt;
 
-StunClient::StunClient(const StunClientConfig& config) 
-    : config_(config) {}
-
-StunClient::~StunClient() = default;
-
-StunClient::StunClient(StunClient&&) noexcept = default;
-StunClient& StunClient::operator=(StunClient&&) noexcept = default;
-
-StunResult StunClient::binding_request(const std::string& server, 
-                                       uint16_t port,
-                                       int timeout_ms) {
-    DEGITX_LOG_INFO(kLogStun, "Sending STUN binding request to {}:{}", server, port);
-    
-    // Create UDP socket
-    socket_t sock = create_udp_socket(0);
-    if (!is_valid_socket(sock)) {
-        DEGITX_LOG_ERROR(kLogStun, "Failed to create UDP socket");
-        StunResult result;
-        result.error = StunError(StunErrorCode::ServerError, "Failed to create socket");
-        return result;
-    }
-    
-    auto result = binding_request_with_socket(sock, server, port, timeout_ms);
-    close_socket(sock);
-    return result;
+    const std::optional<StunMessage> message = StunMessage::deserialize(datagram);
+    if (!message || !message->is_success_response()) return std::nullopt;
+    std::optional<Address> seen = message->get_xor_mapped_address();
+    if (!seen) seen = message->get_mapped_address();
+    if (!seen || !is_dialable(*seen)) return std::nullopt;
+    return StunAnswer{message->transaction_id, *seen};
 }
 
-StunResult StunClient::binding_request_with_socket(socket_t socket,
-                                                   const std::string& server,
-                                                   uint16_t port,
-                                                   int timeout_ms) {
-    StunResult result;
-    
-    if (timeout_ms == 0) {
-        timeout_ms = config_.total_timeout_ms;
-    }
-    
-    // Create binding request
-    StunMessage request(StunMessageType::BindingRequest);
-    if (!config_.software.empty()) {
-        request.add_software(config_.software);
-    }
-    
-    auto start_time = std::chrono::steady_clock::now();
-    
-    auto response = send_request(socket, request, server, port, timeout_ms);
-    
-    auto end_time = std::chrono::steady_clock::now();
-    result.rtt_ms = static_cast<int>(
-        std::chrono::duration_cast<std::chrono::milliseconds>(end_time - start_time).count());
-    
-    if (!response) {
-        DEGITX_LOG_WARN(kLogStun, "STUN binding request timed out");
-        result.error = StunError(StunErrorCode::ServerError, "Request timed out");
-        return result;
-    }
-    
-    if (response->is_error_response()) {
-        result.error = response->get_error();
-        DEGITX_LOG_WARN(kLogStun, "STUN error response: {}", static_cast<int>(result.error->code));
-        return result;
-    }
-    
-    if (response->is_success_response()) {
-        // Try XOR-MAPPED-ADDRESS first (preferred)
-        result.mapped_address = response->get_xor_mapped_address();
-        
-        // Fall back to MAPPED-ADDRESS
-        if (!result.mapped_address) {
-            result.mapped_address = response->get_mapped_address();
-        }
-        
-        if (result.mapped_address) {
-            result.success = true;
-            DEGITX_LOG_INFO(kLogStun, "STUN binding success: {} (RTT: {}ms)",
-                            result.mapped_address->to_string(), result.rtt_ms);
-        } else {
-            result.error = StunError(StunErrorCode::ServerError, "No mapped address in response");
-        }
-    }
-    
-    return result;
-}
+degitx::async::Task<Result<Address>> ask_stun(Address server) {
+    namespace async = degitx::async;
+    namespace net = degitx::net;
 
-std::optional<StunMessage> StunClient::send_request(socket_t socket,
-                                                    const StunMessage& request,
-                                                    const std::string& server,
-                                                    uint16_t port,
-                                                    int timeout_ms) {
-    auto data = request.serialize();
-    
-    // RFC 5389 retransmission algorithm
-    int rto = config_.rto_ms;
-    int total_time = 0;
-    
-    for (int attempt = 0; attempt <= config_.max_retransmissions; attempt++) {
-        if (total_time >= timeout_ms) {
-            break;
+    async::EventLoop& loop = co_await async::current_loop();
+    DEGITX_CO_TRY_ASSIGN(
+        net::UdpSocket socket,
+        net::UdpSocket::bind(loop, Address{IpAddress::any(server.ip.family()), 0}));
+    const StunMessage request(StunMessageType::BindingRequest);
+    const std::vector<uint8_t> datagram = request.serialize();
+    for (;;) {
+        DEGITX_CO_TRY(co_await socket.send_to(std::as_bytes(std::span(datagram)), server));
+        const auto repeat = loop.clock().now() + kStunRepeat;
+        for (;;) {
+            std::array<std::byte, STUN_MAX_MESSAGE_SIZE> buffer;
+            const Result<net::Datagram> received =
+                co_await async::with_deadline(socket.receive_from(buffer), repeat);
+            if (received == Errc::timed_out) break;
+            if (!received) co_return received.error();
+            const auto answer = read_stun_answer(to_uint8(std::as_bytes(std::span(buffer))
+                                                              .first(received->size)));
+            if (answer && answer->transaction_id == request.transaction_id) co_return answer->seen;
         }
-        
-        // Send request
-        int sent = send_udp_data(socket, data, server, port);
-        if (sent <= 0) {
-            DEGITX_LOG_ERROR(kLogStun, "Failed to send STUN request");
-            return std::nullopt;
-        }
-        
-        DEGITX_LOG_DEBUG(kLogStun, "Sent STUN request (attempt {}, RTO: {}ms)", (attempt + 1), rto);
-        
-        // Wait for response with current RTO
-        int wait_time = (std::min)(rto, timeout_ms - total_time);
-        Address sender;
-        
-        auto response_data = receive_udp_data(socket, STUN_MAX_MESSAGE_SIZE, sender, wait_time);
-        
-        total_time += wait_time;
-        
-        if (!response_data.empty()) {
-            auto response = StunMessage::deserialize(response_data);
-            if (response && response->transaction_id == request.transaction_id) {
-                return response;
-            }
-            // Wrong transaction ID, continue waiting
-        }
-        
-        // Double RTO for next attempt (RFC 5389)
-        rto = (std::min)(rto * 2, 16000);  // Cap at 16 seconds
     }
-    
-    return std::nullopt;
 }
 
 // ============================================================================
@@ -645,19 +537,6 @@ Address stun_xor_address(const Address& addr,
     for (size_t i = 0; i < key.size(); ++i)
         key[i] = static_cast<uint8_t>(key[i] ^ address.data()[i]);
     return Address{IpAddress::v6(key), port};
-}
-
-std::vector<std::pair<std::string, uint16_t>> get_public_stun_servers() {
-    return {
-        {"stun.l.google.com", uint16_t{19302}},
-        {"stun1.l.google.com", uint16_t{19302}},
-        {"stun2.l.google.com", uint16_t{19302}},
-        {"stun3.l.google.com", uint16_t{19302}},
-        {"stun4.l.google.com", uint16_t{19302}},
-        {"stun.stunprotocol.org", uint16_t{3478}},
-        {"stun.voip.blackberry.com", uint16_t{3478}},
-        {"stun.sipgate.net", uint16_t{3478}}
-    };
 }
 
 } // namespace librats

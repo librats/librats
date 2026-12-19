@@ -97,7 +97,7 @@ public:
     explicit FakePortMapping(uint16_t port) : port_(port) {}
     void attach(NodeContext& ctx) override { events_ = &ctx.events; }
     Status start() override {
-        events_->emit(PortMapped{PortMapProtocol::UDP, "1.2.3.4", port_});
+        events_->emit(PortMapped{PortMapProtocol::UDP, IpAddress::v4(1, 2, 3, 4), port_});
         return {};
     }
     void stop() override {}
@@ -332,6 +332,26 @@ TEST(DhtDiscoveryTest, StartsCleanlyWhenStunUnreachable) {
     EXPECT_EQ(d->external_address(), "");
     node.stop();
     EXPECT_FALSE(d->is_running());
+}
+
+// Nor does asking hold up a stop, however long it would wait for an answer.
+TEST(DhtDiscoveryTest, StopsAtOnceWhileStunIsSilent) {
+    SilentPort silent;
+    for (const bool udp : {true, false}) {  // from the shared socket, and from one of its own
+        NodeConfig config = listening_config();
+        config.enable_udp = udp;
+        Node node(config);
+        auto cfg = disc_config({});
+        cfg.discover_external_ip = true;
+        cfg.stun_servers = {HostAddress{"127.0.0.1", silent.port()}};
+        cfg.stun_timeout = 60s;
+        node.add_subsystem(std::make_unique<DhtDiscovery>(cfg));
+        ASSERT_OK(node.start());
+        std::this_thread::sleep_for(50ms);
+        const auto started = std::chrono::steady_clock::now();
+        node.stop();
+        EXPECT_LT(std::chrono::steady_clock::now() - started, 2s);
+    }
 }
 
 // Two nodes bootstrap their DHTs off each other on loopback, announce the same

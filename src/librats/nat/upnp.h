@@ -1,163 +1,106 @@
 #pragma once
 
-/**
- * @file upnp.h
- * @brief UPnP Internet Gateway Device (IGD) port mapping client
- *
- * Implements the client side of automatic port forwarding via UPnP:
- *   1. Discover the IGD on the LAN with an SSDP M-SEARCH (UDP multicast to
- *      239.255.255.250:1900).
- *   2. Fetch and parse the device description XML to locate the
- *      WANIPConnection / WANPPPConnection service control URL.
- *   3. Issue SOAP actions (AddPortMapping / DeletePortMapping /
- *      GetExternalIPAddress) over HTTP to the control URL.
- *   4. Periodically refresh the mappings so the lease never expires.
- *
- * All network activity runs on a dedicated worker thread. Results are reported
- * through a @ref PortMapCallback. The implementation is self-contained (no
- * external XML/HTTP libraries) using librats' own socket primitives.
- */
+// UPnP (Internet Gateway Device): most home routers forward a port when asked by it. Found by a
+// multicast question (SSDP), described by an XML document it serves over HTTP, and asked by SOAP
+// calls to the address given there.
 
-#include "librats/nat/port_mapping.h"
-#include "librats/core/wakeup_pipe.h"
+#include "librats/nat/port_mapper.h"
+#include "librats/util/rats_export.h"
 
-#include <atomic>
-#include <condition_variable>
-#include <mutex>
-#include <string>
-#include <thread>
-#include <vector>
+#include <degitx/core/random.hpp>
+#include <degitx/url/url.hpp>
+
 #include <chrono>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace degitx::async {
+class TaskScope;
+} // namespace degitx::async
+
+namespace degitx::http {
+struct ClientRequest;
+} // namespace degitx::http
 
 namespace librats {
 
-/**
- * Pure parsing helpers used by the UPnP client. Exposed (rather than file-local)
- * so the SSDP/SOAP XML and URL handling — the most error-prone part of the
- * protocol — can be unit tested directly.
- */
-namespace upnp_detail {
+// What is read out of a device's answers, which are whatever a device on the local network cares
+// to send. Apart from UpnpMapper so that it can be tested without one.
+namespace upnp {
 
-/// Extract the trimmed text of the first <tag ...>...</tag> (case-insensitive),
-/// searching from @p from. Returns "" when the tag is absent.
-std::string extract_xml_tag(const std::string& xml, const std::string& tag, size_t from = 0);
+// Where devices listen for the question.
+inline constexpr Address kSearchAddress{.ip = IpAddress::v4(239, 255, 255, 250), .port = 1900};
 
-/// Parse "http://host[:port][/path]". Defaults port to 80 and path to "/".
-/// Returns false if the scheme is missing or the host is empty.
-bool parse_http_url(const std::string& url, std::string& host, uint16_t& port, std::string& path);
+// The text of the first <tag> in `xml`, trimmed; empty when there is none. Tags are compared
+// ignoring case, and without a namespace prefix.
+[[nodiscard]] RATS_API std::string_view xml_text(std::string_view xml, std::string_view tag);
 
-/// Resolve a device's controlURL (which may be absolute, root-relative or
-/// path-relative) into an absolute http URL. @p url_base is the device's optional
-/// <URLBase>; @p desc_host / @p desc_port are the host the description was fetched
-/// from, used when no URLBase is present.
-std::string resolve_control_url(std::string control_url, std::string url_base,
-                                const std::string& desc_host, uint16_t desc_port);
+// Where the description of the device that sent `answer` to a search is: its LOCATION, if that
+// is an http URL with the numeric address of a host that is not on the Internet. Others are not
+// asked: the answer can come from anyone on the network, and would have us fetch any URL.
+[[nodiscard]] RATS_API std::optional<degitx::url::Url> description_url(std::string_view answer);
 
-} // namespace upnp_detail
+// The service of a router that forwards ports.
+struct WanService {
+    std::string type; // "urn:schemas-upnp-org:service:WANIPConnection:1"
+    degitx::url::Url control;
+};
 
-/// SSDP multicast address / port used to discover UPnP devices.
-constexpr const char* SSDP_MULTICAST_ADDR = "239.255.255.250";
-constexpr uint16_t SSDP_PORT = 1900;
+// The first one in the `description` that came from `from`; Errc::not_found for the other devices
+// there are, and Errc::permission_denied for one controlled from the Internet.
+[[nodiscard]] RATS_API Result<WanService> find_wan_service(std::string_view description,
+                                                           const degitx::url::Url& from);
 
-/// Default UPnP lease duration in seconds (0 means request a permanent mapping).
-constexpr uint32_t UPNP_DEFAULT_LEASE = 3600;
+} // namespace upnp
 
-/**
- * UPnP IGD port mapping client. Thread-safe public API; all SSDP/HTTP/SOAP
- * traffic happens on the internal worker thread started by @ref start().
- */
-class UpnpClient {
+class RATS_API UpnpMapper final : public PortMapper {
 public:
-    UpnpClient();
-    ~UpnpClient();
+    // `search`: where to ask for routers; the multicast address asks every network this host is on.
+    explicit UpnpMapper(const Address& search = upnp::kSearchAddress);
 
-    UpnpClient(const UpnpClient&) = delete;
-    UpnpClient& operator=(const UpnpClient&) = delete;
-
-    /**
-     * Register a mapping to install. External port defaults to the internal port.
-     * Safe to call before or after @ref start().
-     */
-    void add_mapping(PortMapProtocol protocol, uint16_t internal_port, uint16_t external_port = 0,
-                     const std::string& description = "librats");
-
-    /// Request lease duration in seconds (0 = permanent). Effective on next refresh.
-    void set_lease_duration(uint32_t seconds) { lease_duration_ = seconds; }
-
-    /// Set the result callback (invoked from the worker thread).
-    void set_callback(PortMapCallback cb) { callback_ = std::move(cb); }
-
-    /// Start discovery + mapping on the worker thread. Returns false if running.
-    bool start();
-
-    /// Remove installed mappings (best-effort) and stop the worker thread.
-    void stop();
-
-    bool is_running() const { return running_.load(); }
-
-    /// Discovered external IP address reported by the IGD, or empty.
-    std::string external_ip() const;
+    [[nodiscard]] PortMapTransport transport() const noexcept override {
+        return PortMapTransport::UPnP;
+    }
+    [[nodiscard]] degitx::async::Task<Status> find_router(degitx::async::ThreadPool& pool) override;
+    [[nodiscard]] degitx::async::Task<Result<IpAddress>> external_ip() override;
+    [[nodiscard]] degitx::async::Task<Result<std::chrono::seconds>>
+    open(PortMapping& mapping, std::chrono::seconds lease) override;
+    [[nodiscard]] degitx::async::Task<Status> close(PortMapping mapping) override;
 
 private:
-    struct Mapping {
-        PortMapProtocol protocol;
-        uint16_t internal_port;
-        uint16_t external_port;
-        std::string description;
-        bool active = false;
-        std::chrono::steady_clock::time_point expires{};
+    struct Router {
+        upnp::WanService service;
+        IpAddress us; // this host, as the router knows it
+        // It answers any other lease with an error.
+        bool permanent_only = false;
     };
+    // Looks whether the device described at `location` is a router; the first one found ends
+    // `search`.
+    degitx::async::Task<void> look_at(degitx::url::Url location, IpAddress us,
+                                      degitx::async::TaskScope& search,
+                                      std::optional<Router>& found);
 
-    // Parsed IGD endpoint discovered via SSDP + device description.
-    struct Device {
-        std::string control_url;        // absolute http URL of the control endpoint
-        std::string service_type;       // urn:schemas-upnp-org:service:WANIPConnection:1 ...
-        std::string control_host;       // host of control_url
-        uint16_t    control_port = 0;   // port of control_url
-        std::string control_path;       // path of control_url
-        std::string local_ip;           // our LAN IP facing this device
-        bool valid() const { return !control_url.empty() && !service_type.empty(); }
+    struct Page {
+        int status = 0;
+        std::string body;
     };
+    degitx::async::Task<Result<Page>> fetch(degitx::http::ClientRequest request);
 
-    void worker_loop();
-    bool discover_device(Device& out);          // SSDP + description fetch/parse
-    bool fetch_description(const std::string& location, const std::string& local_ip, Device& out);
-    bool add_port_mapping(const Device& dev, Mapping& m);
-    bool delete_port_mapping(const Device& dev, const Mapping& m);
-    bool query_external_ip(const Device& dev);
-    void remove_all_mappings(const Device& dev);
-    void notify(const Mapping& m, bool success, const std::string& error);
+    struct Answer {
+        std::string body;
+        int fault = 0; // the UPnP error the router answered with, or -(HTTP status); 0: done
+    };
+    degitx::async::Task<Result<Answer>> call(std::string action, std::string arguments);
+    degitx::async::Task<Result<bool>> is_ours(PortMapping mapping);
 
-    // SOAP helper: POST an action to the device control URL. Returns true only on
-    // a successful (HTTP 200, no SOAP fault) response. When the IGD reports a UPnP
-    // error, *upnp_error receives its numeric code (e.g. 718 conflict, 725 permanent
-    // lease only) so the caller can react; it is set to 0 on success.
-    bool soap_action(const Device& dev, const std::string& action,
-                     const std::string& body_args, std::string& response_body,
-                     int* upnp_error = nullptr);
-
-    PortMapCallback callback_;
-    uint32_t lease_duration_ = UPNP_DEFAULT_LEASE;
-    // Set once an IGD rejects a timed lease with error 725; subsequent requests ask
-    // for a permanent (0) lease. Touched only from the worker thread.
-    bool permanent_lease_only_ = false;
-
-    mutable std::mutex mutex_;          // guards mappings_, external_ip_, device_
-    std::vector<Mapping> mappings_;
-    std::string external_ip_;
-    Device device_;
-    bool device_found_ = false;
-
-    std::atomic<bool> running_{false};
-    std::atomic<bool> stop_requested_{false};
-    std::condition_variable cv_;
-    std::mutex cv_mutex_;
-    // Set under cv_mutex_ to break the refresh sleep early when a mapping is added
-    // or stop() is requested. Guarding it with the same mutex the worker waits on
-    // is what makes the wakeup race-free (no lost notifications).
-    bool wake_worker_ = false;
-    WakeupPipe wakeup_;                 // interrupts blocking SSDP receives on stop()
-    std::thread worker_;
+    Address search_;
+    degitx::async::ThreadPool* pool_ = nullptr; // from find_router()
+    Router router_;                             // the same
+    degitx::Xoshiro256PlusPlus random_;
 };
 
 } // namespace librats

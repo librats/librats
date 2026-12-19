@@ -1,86 +1,107 @@
 #pragma once
 
-/**
- * @file port_mapping_service.h
- * @brief Automatic NAT port forwarding (UPnP IGD + NAT-PMP) as a Subsystem.
- *
- * Wraps the standalone UpnpClient (src/upnp.h) and NatPmpClient (src/natpmp.h)
- * backends into the Node lifecycle. On start() it asks the home router to forward
- * the node's listen port so peers behind NAT can accept inbound connections; on
- * stop() it removes the mappings. Both backends run in parallel on their own worker
- * threads — whichever the router supports wins.
- *
- * The port is forwarded under EVERY protocol the node is actually listening on
- * (PeerNetwork::transports()), not just TCP. Both transports share one listen port
- * by design, and UDP is the dialer's first choice — a TCP-only mapping leaves an
- * inbound peer able to reach us solely over the TCP fallback. It is also the UDP
- * mapping that a hole punch benefits from: a static, port-preserving mapping is
- * what turns the NAT in front of the shared datagram socket into the
- * endpoint-independent kind HolePunch is willing to fire at (see nat_status.h).
- *
- * Threading: the backends invoke our result callback from their own worker
- * threads, so all shared state is guarded by mutex_. stop() moves the clients out
- * under the lock and stops them OUTSIDE it — stop() joins those workers, which
- * take the lock from handle_result(), so holding it across stop() would deadlock.
- */
+// PortMappingService: asks the home router to forward the node's port to it, so that peers
+// outside can dial a node behind a NAT.
+//
+//   auto mapping = std::make_unique<PortMappingService>();
+//   mapping->on_result([](const PortMapResult& result) { ... });   // optional
+//   node.add_subsystem(std::move(mapping));
+//
+// The port is forwarded for each transport the node listens on, TCP and UDP: they share one port,
+// and UDP is what a dial tries first. A UDP mapping helps a hole punch too: with it the router
+// sends the node's datagrams out from one fixed port, whoever they go to (nat_status.h).
+//
+// UPnP and NAT-PMP are tried side by side, each on its own: look for a router that speaks it, ask
+// it for the ports, ask again before they run out. Whatever fails, there is no router or it has
+// just been restarted, is begun again after a pause: 15 seconds, then twice as long each time, up
+// to half an hour. A change of this host's network begins it again at once. stop() gives the ports
+// back, and waits no longer than a second for each.
+//
+// Everything runs on the node's control loop, so on_result's callback must not block.
 
-#include "librats/util/rats_export.h"
+#include "librats/nat/port_mapper.h"
+#include "librats/nat/port_mapping.h"
 #include "librats/node/peer_network.h"
-#include "librats/nat/port_mapping.h"   // PortMappingConfig, PortMapResult, PortMapCallback
+#include "librats/node/tasks.h"
+#include "librats/util/rats_export.h"
 
+#include <degitx/async/sync.hpp>
+
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <string>
 #include <utility>
+#include <vector>
 
 namespace librats {
 
 class EventBus;
-class UpnpClient;
-class NatPmpClient;
+class Runtime;
 
-/// Maps the node's TCP listen port through the home router via UPnP and/or
-/// NAT-PMP. Owns its backends' worker threads; reaches the node only for its
-/// listen port (it neither sends nor receives peer traffic).
 class RATS_API PortMappingService final : public Subsystem {
 public:
     explicit PortMappingService(PortMappingConfig config = {});
+    // With these in place of UPnP and NAT-PMP as `config` has them.
+    PortMappingService(PortMappingConfig config, std::vector<std::unique_ptr<PortMapper>> mappers);
     ~PortMappingService() override;
 
     void attach(NodeContext& ctx) override;
     Status start() override;
     void stop() override;
 
-    /// Observe mapping results (established / refreshed / failed). Optional;
-    /// invoked from a backend worker thread. Register before start().
-    void on_result(PortMapCallback cb) { user_callback_ = std::move(cb); }
+    // Called with the outcome of each attempt: a port opened, kept open, or not. Set it before
+    // the node starts.
+    void on_result(PortMapCallback callback) { on_result_ = std::move(callback); }
 
-    /// The public endpoint peers should reach us on over @p protocol, once a
-    /// backend reports a usable (genuinely public) external IP + port for it.
-    /// nullopt until then. The two protocols are mapped independently and a router
-    /// may accept one and refuse the other, so ask for the one you intend to dial.
-    std::optional<std::pair<std::string, uint16_t>> mapped_public_address(
-        PortMapProtocol protocol = PortMapProtocol::TCP) const;
+    // Where peers outside reach the node over `protocol`; nothing while no router forwards it, or
+    // only one that is itself behind a NAT. A router may forward one protocol and not the other.
+    // Any thread.
+    [[nodiscard]] std::optional<Address>
+    mapped_public_address(PortMapProtocol protocol = PortMapProtocol::TCP) const;
 
 private:
-    void handle_result(const PortMapResult& result);
-    /// The recorded external port for @p protocol. Call under mutex_.
-    uint16_t& external_port_slot(PortMapProtocol protocol);
+    // What one mapper has got for one protocol.
+    struct PublicPort {
+        std::optional<IpAddress> ip;
+        std::uint16_t port = 0; // 0: nothing
+    };
+    static constexpr std::size_t kProtocols = 2;
+
+    degitx::async::Task<void> run();
+    // One mapper's life until it is cancelled.
+    degitx::async::Task<void> keep_ports_open(PortMapper& mapper, std::size_t index);
+    // The part of it with one router: ends with what went wrong. `opened`: not before that router
+    // had opened a port.
+    degitx::async::Task<Status> use_router(PortMapper& mapper, std::size_t index,
+                                           std::vector<PortMapping>& mappings, bool& opened);
+
+    [[nodiscard]] std::vector<PortMapping> wanted() const;
+    void report(const PortMapResult& result);
+    void remember(std::size_t index, PortMapProtocol protocol, const PublicPort& found);
+    // Tells the other subsystems what there is now for `protocol`.
+    void announce(PortMapProtocol protocol);
+    // The first there is.
+    [[nodiscard]] PublicPort best(PortMapProtocol protocol) const;
 
     PortMappingConfig config_;
-    PeerNetwork*      network_ = nullptr;
-    EventBus*         events_ = nullptr;  ///< PortMapped goes here
-    PortMapCallback   user_callback_;
+    std::vector<std::unique_ptr<PortMapper>> mappers_;
+    PortMapCallback on_result_;
+    PeerNetwork* network_ = nullptr;
+    EventBus* events_ = nullptr;
+    Runtime* runtime_ = nullptr;
 
-    mutable std::mutex            mutex_;  ///< guards the clients and mapped_* below
-    std::unique_ptr<UpnpClient>   upnp_;
-    std::unique_ptr<NatPmpClient> natpmp_;
-    std::string                   mapped_external_ip_;
-    uint16_t                      mapped_external_tcp_port_ = 0;
-    uint16_t                      mapped_external_udp_port_ = 0;
-    bool                          double_nat_warned_ = false;
+    mutable std::mutex mutex_;
+    std::vector<std::array<PublicPort, kProtocols>> public_; // by mapper; guarded by mutex_
+
+    // The control loop's.
+    std::array<bool, kProtocols> announced_{};
+    bool double_nat_warned_ = false;
+    degitx::async::Event network_changed_;
+
+    std::optional<Tasks> tasks_; // while running
 };
 
 } // namespace librats
