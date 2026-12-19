@@ -3,7 +3,9 @@
 #include "test_paths.h"
 #include "udp_forwarder.h"
 
+#include "librats/core/event_bus.h"
 #include "librats/core/service_registry.h"
+#include "librats/node/host_events.h"
 #include "librats/node/node.h"
 #include "librats/node/node_context.h"
 #include "librats/subsystems/hole_punch_service.h"
@@ -410,13 +412,17 @@ TEST(Rendezvous, AServerKeepsSoManyPeersUnderAKey) {
 /// (TEST-NET-1): who it asks to reach it, once the dials have had their time.
 struct Unreached {
     Node server{node_config()};  // speaks the wire by hand
+    Heard heard{server};
     Node a{node_config()};
     Rendezvous* rendezvous = nullptr;
     const PeerId nowhere = some_id(7);
     const Bytes told = peers_naming(nowhere, {192, 0, 2, 1}, 9);
 
-    explicit Unreached(const std::function<void(Node&)>& attach) {
+    explicit Unreached(const std::function<void(Node&)>& attach,
+                       const std::vector<std::string>& keys = {"room"}) {
         Rendezvous::Config config = meeting("room", 0);
+        config.keys = keys;
+        config.refresh = 300ms;
         config.punch_after = 300ms;
         rendezvous = a.add_subsystem(std::make_unique<Rendezvous>(config));
         attach(a);
@@ -472,6 +478,21 @@ TEST(Rendezvous, WithoutARelayAPeerNotReachedIsPunched) {
     EXPECT_EQ(punch->asked(), std::vector<PeerId>{test.nowhere});
 }
 
+// A node that starts with neither a server nor a key does all the same once it
+// has them: registers again, speaks to its servers when a link goes dead, and
+// hands on whom its dials do not reach.
+TEST(Rendezvous, ANodeGivenItsFirstKeyAsItRunsMeetsLikeAnyOther) {
+    RelayRecorder* relay = nullptr;
+    Unreached test([&](Node& a) { relay = a.add_subsystem(std::make_unique<RelayRecorder>()); }, {});
+    ASSERT_TRUE(test.start());
+    test.hello();
+    test.rendezvous->set_keys({"room"});
+    EXPECT_TRUE(wait_for([&] { return test.heard.count(kOpRegister) >= 3; }, 3s))
+        << "registered once, and not again";
+    test.tell();
+    EXPECT_TRUE(wait_for([&] { return !relay->asked().empty(); }, 3s));
+}
+
 // Malformed or truncated messages are dropped, never acted on.
 TEST(Rendezvous, IgnoresMalformedMessages) {
     Node server(node_config());
@@ -514,6 +535,76 @@ TEST(Rendezvous, AServerLostIsDialedAgain) {
     EXPECT_TRUE(wait_for([&] { return again->registrations() == 1; }));
     a.stop();
     server->stop();
+}
+
+namespace {
+
+/// The host's network changing, as a node's monitor would tell it.
+class NetworkChange final : public Subsystem {
+public:
+    void attach(NodeContext& ctx) override { events_ = &ctx.events; }
+    Status start() override { return {}; }
+    void stop() override {}
+    void happen() { events_->emit(NetworkChanged{}); }
+
+private:
+    EventBus* events_ = nullptr;
+};
+
+/// A port of loopback where nobody answers, until somebody does.
+uint16_t free_port() {
+    Node node(node_config());
+    EXPECT_OK(node.start());
+    const uint16_t port = node.listen_port();
+    node.stop();
+    return port;
+}
+
+} // namespace
+
+// What kept a node from its servers may have been its own network: on another
+// one it does not wait out the pause, which had grown to a minute.
+TEST(Rendezvous, OnAnotherNetworkAServerIsDialedAtOnce) {
+    const uint16_t port = free_port();
+    std::atomic<int> failed{0};
+    Node a(node_config());
+    Rendezvous::Config config = meeting("room", port);
+    config.redial = 60s;
+    auto* rendezvous = a.add_subsystem(std::make_unique<Rendezvous>(config));
+    auto* network = a.add_subsystem(std::make_unique<NetworkChange>());
+    a.on_dial_failed([&](const Address&) { ++failed; });
+    ASSERT_OK(a.start());
+    ASSERT_TRUE(wait_for([&] { return failed > 0; }, 30s));
+
+    Node server(node_config(port));
+    server.add_subsystem(std::make_unique<Rendezvous>(serving()));
+    ASSERT_OK(server.start());
+    network->happen();
+    EXPECT_TRUE(wait_for([&] { return rendezvous->is_server(server.local_id()); }, 5s));
+    a.stop();
+    server.stop();
+}
+
+// A run of the node begins with nothing of the last: no server counts as
+// connected, and those of the config are dialed at once.
+TEST(Rendezvous, ANodeStartedAgainStartsAfresh) {
+    Node server(node_config());
+    server.add_subsystem(std::make_unique<Rendezvous>(serving()));
+    ASSERT_OK(server.start());
+    Node a(node_config());
+    Rendezvous::Config config = meeting("room", server.listen_port());
+    config.redial = 60s;
+    auto* rendezvous = a.add_subsystem(std::make_unique<Rendezvous>(config));
+    ASSERT_OK(a.start());
+    ASSERT_TRUE(wait_for([&] { return rendezvous->is_server(server.local_id()); }));
+
+    a.stop();
+    EXPECT_TRUE(rendezvous->servers().empty());
+    EXPECT_FALSE(rendezvous->is_server(server.local_id()));
+    ASSERT_OK(a.start());
+    EXPECT_TRUE(wait_for([&] { return rendezvous->is_server(server.local_id()) && connected(a, server); }, 5s));
+    a.stop();
+    server.stop();
 }
 
 // ── A peer that moves ───────────────────────────────────────────────────────
@@ -644,9 +735,12 @@ TEST(Rendezvous, ALinkGoneDeadHasTheServersSpokenToAtOnce) {
     Node server(node_config());
     Heard heard(server);
     Node a(node_config());
-    a.add_subsystem(std::make_unique<Rendezvous>(meeting("room", 0)));
+    Rendezvous::Config config = meeting("room", 0);
+    config.keys.clear();  // given below: no different from one of the config
+    auto* rendezvous = a.add_subsystem(std::make_unique<Rendezvous>(config));
     Node b(node_config());
     ASSERT_TRUE(server.start() && a.start() && b.start());
+    rendezvous->set_keys({"room"});
     a.connect("127.0.0.1", server.listen_port());
     ASSERT_TRUE(wait_for([&] { return server.peer_count() == 1; }));
     const Bytes hi = hello();

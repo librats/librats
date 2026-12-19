@@ -58,7 +58,8 @@
  * one that moved, they see it.
  *
  * Servers are dialed from `Config::servers` (host:port, resolved here) and kept:
- * one lost is dialed again, 5 s after and doubling up to a minute. One of those
+ * one lost is dialed again within 5 s, one not reached after 5 s and doubling up
+ * to a minute, and each at once when the host's network changed. One of those
  * is known for a server as it connects, before its Hello — an application that
  * keeps servers apart from its peers (a call's members) asks is_server() in its
  * own connected handler, whichever runs first. A node learns of a server any other way as well — a
@@ -77,8 +78,9 @@
  * choose()). Two nodes whose lists differ in fewer than `choose` servers each
  * share the first of the servers both know, so they meet. A server is one by
  * its IP — of two at one address, the first listed — so many ports of one
- * host weigh no more than one. The chosen are resolved and picked on the
- * worker as it starts, then dialed and kept as Config::servers are.
+ * host weigh no more than one. They are resolved and picked as the node starts
+ * — again and again while no name resolves, the host being offline — then
+ * dialed and kept as Config::servers are.
  *
  * ── Wire format (MessageType::Rendezvous), big-endian ───────────────────────
  *   [u8 ver=1][u8 op]
@@ -104,13 +106,15 @@
  * version ignores Watch and Unregister: nothing is watched there, and what is
  * registered stays so until the link ends, as it did.
  *
- * Threading: handlers run on reactor threads; one worker thread dials servers,
- * registers again and hands unreached peers on. All state is behind one mutex,
- * never held across a call into the network.
+ * Threading: handlers run on reactor threads; servers are chosen, dialed and
+ * spoken to again, and unreached peers handed on, by tasks of the node's control
+ * loop, with names looked up on its pool (node/runtime.h). All state is behind
+ * one mutex, never held across a call into the network.
  */
 
 #include "librats/core/address.h"
 #include "librats/node/peer_network.h"
+#include "librats/node/tasks.h"
 #include "librats/peer/peer_id.h"
 #include "librats/peer/peer_info.h"
 #include "librats/util/rats_export.h"
@@ -118,14 +122,12 @@
 #include <array>
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
 #include <string>
-#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -133,6 +135,7 @@
 namespace librats {
 
 class DialService;
+class Runtime;
 class ServiceRegistry;
 
 class RATS_API Rendezvous final : public Subsystem {
@@ -165,8 +168,8 @@ public:
         /// link left the other's NAT a mapping in the way — so a circuit comes
         /// sooner. A direct link that comes up later takes its place.
         std::chrono::milliseconds punch_after_move{1000};
-        /// A server lost or not reached is dialed again after this, doubling up
-        /// to `redial_max`.
+        /// A server not reached is dialed again after this, doubling up to
+        /// `redial_max`; one lost, within this.
         std::chrono::milliseconds redial{5000};
         std::chrono::milliseconds redial_max{60000};
 
@@ -233,8 +236,8 @@ public:
     /// The servers connected now: peers that said Hello, or connected at an
     /// address of Config::servers.
     std::vector<PeerId> servers() const;
-    /// The servers chosen of Config::candidates, once the worker has picked
-    /// them: every key's, best first.
+    /// The servers chosen of Config::candidates, once they are: every key's,
+    /// best first.
     std::vector<Address> chosen() const;
     /// Whether `peer` is one of them. Known as it connects, in any connected
     /// handler, for a server of Config::servers.
@@ -338,25 +341,29 @@ private:
     Bytes peers_message(uint8_t op, const std::vector<PeerId>& peers,
                         const std::unordered_map<PeerId, PeerInfo, PeerId::Hash>& known) const;
 
-    // — worker —
-    void loop();
+    // — control loop —
     /// Resolve Config::candidates and add the chosen to the servers dialed.
-    void choose_servers();
-    void dial_servers(std::chrono::steady_clock::time_point now);
+    degitx::async::Task<void> choose_servers();
+    /// Dial the servers, and those lost or not reached again, until cancelled.
+    degitx::async::Task<void> keep_servers();
+    degitx::async::Task<void> dial_servers();
+    /// Register again, and hand on whom the dials did not reach, until cancelled.
+    degitx::async::Task<void> keep_meeting();
     void hand_on_unreached(std::chrono::steady_clock::time_point now);
     void refresh(std::chrono::steady_clock::time_point now);
+    /// Each server's next dial due at once, and its pause the shortest again.
+    void dial_afresh();
 
     Config                config_;
     std::vector<Key>      keys_;  ///< config_.keys, hashed, or set_keys()'; under mutex_
     PeerNetwork*          network_  = nullptr;
     ServiceRegistry*      services_ = nullptr;
     DialService*          dial_     = nullptr;
+    Runtime*              runtime_  = nullptr;
     std::atomic<bool>     running_{false};
     std::atomic<uint64_t> handed_on_{0};
 
-    mutable std::mutex      mutex_;
-    std::condition_variable wake_;
-    std::thread             worker_;
+    mutable std::mutex mutex_;
     // Client.
     std::vector<ServerDial>                              server_dials_;
     std::vector<Address>                                 chosen_;
@@ -385,6 +392,8 @@ private:
     size_t                                                           watch_count_ = 0;
     uint64_t                                                         servers_came_ = 0;  ///< Hellos heard
     std::unordered_map<PeerId, uint64_t, PeerId::Hash>               servers_told_;  ///< servers_came_ as told
+
+    std::optional<Tasks> tasks_;  ///< while running
 };
 
 } // namespace librats

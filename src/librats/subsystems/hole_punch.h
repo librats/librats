@@ -82,9 +82,9 @@
  * the same exposure PeerExchange already accepts when it dials what a peer told it
  * about, and bounded here by the per-session address cap and the retry limits.
  *
- * Threading: message handlers run on reactor threads; one worker thread drives
- * session timeouts and retries. All session state is behind one mutex, and no
- * blocking work happens on a reactor thread.
+ * Threading: message handlers run on reactor threads; session timeouts and
+ * retries are a task of the node's control loop (node/runtime.h). All session
+ * state is behind one mutex, never held across a call into the network.
  */
 
 #include "librats/util/rats_export.h"
@@ -92,6 +92,7 @@
 #include "librats/core/types.h"
 #include "librats/node/nat_status.h"
 #include "librats/node/peer_network.h"
+#include "librats/node/tasks.h"
 #include "librats/peer/peer.h"
 #include "librats/peer/peer_id.h"
 #include "librats/subsystems/hole_punch_service.h"
@@ -99,16 +100,16 @@
 
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <cstdint>
 #include <mutex>
-#include <thread>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
 namespace librats {
 
 class DialService;
+class Runtime;
 class ServiceRegistry;
 
 /// Published as HolePunchService, so a module that discovers a peer it cannot dial
@@ -238,8 +239,8 @@ private:
     /// the mutex: dialing reaches the reactor, which may run callbacks inline.
     void   fire_punch(const PeerId& target, const std::vector<Address>& addresses);
 
-    // — worker —
-    void loop();
+    // — control loop —
+    degitx::async::Task<void> watch_sessions();   ///< until cancelled
     void service_sessions();
 
     // — helpers —
@@ -264,18 +265,16 @@ private:
     DialService*           dialer_   = nullptr;
     ExternalAddressService* external_ = nullptr;
     ServiceRegistry*       services_ = nullptr;
+    Runtime*               runtime_  = nullptr;
     /// Resolved in start(), not attach(): Relay may be attached after us, and every
-    /// attach() runs before any start(). Atomic because it is read from reactor
-    /// threads and the worker alike.
+    /// attach() runs before any start(). Atomic because any thread reads it.
     std::atomic<RelayService*> relay_{nullptr};
 
     std::atomic<bool>     running_{false};
     std::atomic<uint64_t> punches_started_{0};
     std::atomic<uint64_t> relayed_{0};
 
-    mutable std::mutex      mutex_;
-    std::condition_variable cv_;
-    std::thread             worker_;
+    mutable std::mutex mutex_;
     std::unordered_map<PeerId, Session, PeerId::Hash> sessions_;
     std::unordered_map<PeerId, std::chrono::steady_clock::time_point, PeerId::Hash> cooldown_;
 
@@ -285,6 +284,8 @@ private:
     };
     std::mutex                                              relay_mutex_;
     std::unordered_map<PeerId, RelayBudget, PeerId::Hash>    relay_budget_;
+
+    std::optional<Tasks> tasks_;   ///< while running
 };
 
 } // namespace librats

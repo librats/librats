@@ -1,16 +1,19 @@
 #include "librats/subsystems/rendezvous.h"
 
+#include "librats/core/event_bus.h"
 #include "librats/crypto/digest.h"
 #include "librats/node/dial_service.h"
+#include "librats/node/host_events.h"
 #include "librats/node/node_context.h"
 #include "librats/peer/peer.h"
 #include "librats/subsystems/hole_punch_service.h"
 #include "librats/subsystems/relay_service.h"
 #include "librats/core/log.h"
-#include "librats/core/network.h"
 #include "librats/wire/address_codec.h"
 
+#include <degitx/async/sleep.hpp>
 #include <degitx/core/byte_io.hpp>
+#include <degitx/net/resolve.hpp>
 
 #include <algorithm>
 #include <cstring>
@@ -20,6 +23,7 @@ namespace librats {
 
 namespace {
 
+namespace async = degitx::async;
 using Clock = std::chrono::steady_clock;
 
 constexpr uint8_t kVersion    = 1;
@@ -44,7 +48,7 @@ constexpr size_t kMaxMessageSize =
     (std::max)(3 + kMaxPeersPerMessage * (PeerId::kSize + 1 + kMaxEndpoints * kMaxAddressSize),
                4 + Rendezvous::kWatchesAtMost * (std::tuple_size_v<Rendezvous::Key> + 2));
 
-/// How often the worker looks at what is due, at most this far apart.
+/// How often the tasks look at what is due.
 constexpr auto kTick = std::chrono::milliseconds(250);
 
 /// A peer's link gone dead has the servers spoken to at most this often: again
@@ -65,10 +69,14 @@ std::vector<Address> endpoints_of(const PeerInfo& info) {
     return out;
 }
 
-std::optional<Address> resolve(const HostAddress& at) {
-    const auto ip = resolve_host(at.host, {IpFamily::v4, IpFamily::v6});
-    if (!ip) return std::nullopt;
-    return Address{*ip, at.port};
+async::Task<std::optional<Address>> resolve(async::ThreadPool& pool, HostAddress at) {
+    auto ips = co_await degitx::net::resolve(pool, at.host, {.family = IpFamily::v4});
+    if (!ips) ips = co_await degitx::net::resolve(pool, at.host, {.family = IpFamily::v6});
+    if (!ips) {
+        DEGITX_LOG_DEBUG(kLogRendezvous, "{}", ips.error().message());
+        co_return std::nullopt;
+    }
+    co_return Address{ips->front(), at.port};
 }
 
 } // namespace
@@ -116,12 +124,13 @@ Rendezvous::Rendezvous(Config config) : config_(std::move(config)) {
         server_dials_.push_back(ServerDial{at, std::nullopt, {}, config_.redial});
 }
 
-Rendezvous::~Rendezvous() { stop(); }
+Rendezvous::~Rendezvous() = default;
 
 void Rendezvous::attach(NodeContext& ctx) {
     network_  = &ctx.network;
     services_ = &ctx.services;
     dial_     = ctx.services.get<DialService>();
+    runtime_  = &ctx.runtime;
     network_->on(MessageType::Rendezvous,
                  [this](const Peer& peer, ByteView payload) { handle(peer, payload); });
     network_->on_peer_connected([this](const Peer& peer) { on_connected(peer.id()); });
@@ -130,33 +139,34 @@ void Rendezvous::attach(NodeContext& ctx) {
     network_->on_peer_disconnected(
         [this](const PeerId& peer, CloseReason) { on_disconnected(peer); });
     network_->on_peer_moved([this](const Peer& peer) { on_moved(peer.id()); });
-    // Whether a link to a peer answers is in its path samples. A node with no
-    // keys yet may be given some (set_keys()), and one with no servers met none.
-    if (!keys_.empty() || !server_dials_.empty())
+    // What kept a server from being reached may have been the network left.
+    ctx.events.on<NetworkChanged>([this](const NetworkChanged&) { dial_afresh(); });
+    // Whether a link to a peer answers is in its path samples, which only a node
+    // that meets others needs: one that has no keys yet may be given some.
+    if (!config_.serve || !keys_.empty() || !server_dials_.empty())
         network_->on_peer_path([this](const Peer& peer, const PathStats& path) { on_path(peer.id(), path); });
 }
 
 Status Rendezvous::start() {
-    if (running_.exchange(true)) return {};
     {
         std::lock_guard<std::mutex> lock(mutex_);
         refresh_at_ = Clock::now() + config_.refresh;
     }
-    bool keys = false;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        keys = !keys_.empty();
-    }
-    if (!server_dials_.empty() || keys) worker_ = std::thread([this] { loop(); });
+    dial_afresh();
+    running_.store(true);
+    tasks_.emplace(runtime_->loop());
+    tasks_->spawn(choose_servers());
+    tasks_->spawn(keep_servers());
+    tasks_->spawn(keep_meeting());
     return {};
 }
 
 void Rendezvous::stop() {
-    if (!running_.exchange(false)) return;
-    wake_.notify_all();
-    if (worker_.joinable()) worker_.join();
+    running_.store(false);
+    tasks_.reset();
     std::lock_guard<std::mutex> lock(mutex_);
     servers_.clear();
+    at_servers_.clear();
     unreached_.clear();
     registered_.clear();
     keys_of_.clear();
@@ -863,70 +873,84 @@ void Rendezvous::on_servers_told(const PeerId& server, ByteView body) {
     for (const auto& handler : servers_handlers_) handler(server, servers);
 }
 
-// ── Worker ──────────────────────────────────────────────────────────────────
+// ── Over time (the control loop) ────────────────────────────────────────────
 
-void Rendezvous::loop() {
-    choose_servers();
-    std::unique_lock<std::mutex> lock(mutex_);
-    while (running_.load()) {
-        lock.unlock();
+async::Task<void> Rendezvous::keep_meeting() {
+    while (co_await async::sleep_for(kTick)) {
         const auto now = Clock::now();
-        dial_servers(now);
         hand_on_unreached(now);
         refresh(now);
-        lock.lock();
-        wake_.wait_for(lock, kTick, [this] { return !running_.load(); });
     }
 }
 
-void Rendezvous::choose_servers() {
+async::Task<void> Rendezvous::keep_servers() {
+    do {
+        co_await dial_servers();
+    } while (co_await async::sleep_for(kTick));
+}
+
+void Rendezvous::dial_afresh() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (ServerDial& server : server_dials_) {
+        server.next    = {};
+        server.backoff = config_.redial;
+    }
+}
+
+async::Task<void> Rendezvous::choose_servers() {
     std::vector<Key> keys;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         keys = keys_;
     }
-    if (config_.candidates.empty() || config_.choose == 0 || keys.empty()) return;
-    // Config::servers resolved first, so that one chosen too is dialed once.
-    for (size_t i = 0; i < server_dials_.size(); ++i) {
-        const std::optional<Address> resolved = resolve(server_dials_[i].at);
-        std::lock_guard<std::mutex> lock(mutex_);
-        server_dials_[i].resolved = resolved;
-    }
+    if (config_.candidates.empty() || config_.choose == 0 || keys.empty()) co_return;
+    // Config::servers resolved as well, so that one chosen too is dialed once.
+    std::vector<Address> given;
     std::vector<Address> candidates;
-    for (const HostAddress& at : config_.candidates) {
-        if (!running_.load()) return;
-        // Resolving blocks: not under the lock a reactor thread takes.
-        if (const std::optional<Address> resolved = resolve(at)) candidates.push_back(*resolved);
-    }
+    do {
+        given.clear();
+        for (const HostAddress& at : config_.servers)
+            if (const auto resolved = co_await resolve(runtime_->pool(), at)) given.push_back(*resolved);
+        for (const HostAddress& at : config_.candidates)
+            if (const auto resolved = co_await resolve(runtime_->pool(), at)) candidates.push_back(*resolved);
+        // Not one: offline, most likely.
+    } while (candidates.empty() && co_await async::sleep_for(config_.redial));
+    if (!running_.load()) co_return;  // cancelled: some may be missing
+
     std::vector<Address> chosen;
     for (const Key& key : keys)
         for (const Address& at : choose(key, candidates, config_.choose))
             if (std::find(chosen.begin(), chosen.end(), at) == chosen.end()) chosen.push_back(at);
-
-    std::lock_guard<std::mutex> lock(mutex_);
-    chosen_ = chosen;
-    for (const Address& at : chosen) {
-        // One of Config::servers already, as it was last resolved.
-        if (std::any_of(server_dials_.begin(), server_dials_.end(),
-                        [&](const ServerDial& s) { return s.resolved == at; }))
-            continue;
-        server_dials_.push_back(
-            ServerDial{HostAddress{at.ip.to_string(), at.port}, at, {}, config_.redial});
-    }
     DEGITX_LOG_INFO(kLogRendezvous, "Chose {} of {} server(s) known", chosen.size(),
                     candidates.size());
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    // In place of those an earlier run chose.
+    server_dials_.resize(config_.servers.size());
+    for (const Address& at : chosen)
+        if (std::find(given.begin(), given.end(), at) == given.end())
+            server_dials_.push_back(
+                ServerDial{HostAddress{at.ip.to_string(), at.port}, at, {}, config_.redial});
+    chosen_ = std::move(chosen);
 }
 
-void Rendezvous::dial_servers(Clock::time_point now) {
-    // Grown only by choose_servers(), on this thread.
-    if (server_dials_.empty()) return;
+async::Task<void> Rendezvous::dial_servers() {
+    const auto now = Clock::now();
+    std::vector<size_t> due;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (size_t i = 0; i < server_dials_.size(); ++i)
+            if (server_dials_[i].next <= now) due.push_back(i);
+    }
+    if (due.empty()) co_return;
     std::vector<Address> connected;
     for (const PeerInfo& info : network_->peers())
         connected.insert(connected.end(), info.addresses.begin(), info.addresses.end());
-    for (size_t i = 0; i < server_dials_.size(); ++i) {
+    for (const size_t i : due) {
         HostAddress at;
         {
             std::lock_guard<std::mutex> lock(mutex_);
+            if (i >= server_dials_.size()) co_return;  // chosen anew meanwhile
             ServerDial& server = server_dials_[i];
             if (server.resolved && std::find(connected.begin(), connected.end(),
                                              *server.resolved) != connected.end()) {
@@ -934,20 +958,19 @@ void Rendezvous::dial_servers(Clock::time_point now) {
                 server.next = now + server.backoff;
                 continue;
             }
-            if (now < server.next) continue;
             server.next = now + server.backoff;
             server.backoff = (std::min)(server.backoff * 2, config_.redial_max);
             at = server.at;
         }
-        // Resolving blocks: not under the lock a reactor thread takes.
-        const std::optional<Address> resolved = resolve(at);
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            server_dials_[i].resolved = resolved;
-        }
+        const std::optional<Address> resolved = co_await resolve(runtime_->pool(), at);
+        if (!running_.load()) co_return;
         if (!resolved) {
             DEGITX_LOG_WARN(kLogRendezvous, "Cannot resolve server {}", at.to_string());
             continue;
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (i < server_dials_.size() && server_dials_[i].at == at) server_dials_[i].resolved = resolved;
         }
         DEGITX_LOG_DEBUG(kLogRendezvous, "Dialing server {} at {}", at.to_string(),
                          resolved->to_string());

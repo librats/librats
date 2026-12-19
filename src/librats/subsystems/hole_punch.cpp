@@ -5,6 +5,7 @@
 #include "librats/wire/address_codec.h"
 #include "librats/core/log.h"
 
+#include <degitx/async/sleep.hpp>
 #include <degitx/core/byte_io.hpp>
 
 #include <algorithm>
@@ -87,7 +88,7 @@ Bytes envelope(uint8_t op, const PeerId& id, const Bytes& inner) {
 
 HolePunch::HolePunch() : HolePunch(Config()) {}
 HolePunch::HolePunch(Config config) : config_(std::move(config)) {}
-HolePunch::~HolePunch() { stop(); }
+HolePunch::~HolePunch() = default;
 
 void HolePunch::attach(NodeContext& ctx) {
     network_  = &ctx.network;
@@ -97,6 +98,7 @@ void HolePunch::attach(NodeContext& ctx) {
     dialer_   = ctx.services.get<DialService>();
     external_ = ctx.services.get<ExternalAddressService>();
     services_ = &ctx.services;
+    runtime_  = &ctx.runtime;
 
     // Offer punching to sibling modules. Registered even without a dialer: punch()
     // answers false on its own then, which is exactly what a caller expects from a
@@ -109,7 +111,7 @@ void HolePunch::attach(NodeContext& ctx) {
     // A peer arriving retires its session at once, rather than at the next tick.
     // Watching for the peer — not for our dial reporting success — is the reliable
     // signal: a punch lands in both directions and the one that survives is often
-    // the INBOUND link, which no dial of ours would ever report. The worker still
+    // the INBOUND link, which no dial of ours would ever report. The task still
     // reconciles sessions against the peer set, so this is the fast path, not the
     // only one.
     network_->on_peer_connected([this](const Peer& peer) {
@@ -131,16 +133,16 @@ Status HolePunch::start() {
     if (config_.relay_on_failure && services_)
         relay_.store(services_->get<RelayService>());
 
-    if (running_.exchange(true)) return {};
-    worker_ = std::thread([this] { loop(); });
+    running_.store(true);
+    tasks_.emplace(runtime_->loop());
+    tasks_->spawn(watch_sessions());
     return {};
 }
 
 void HolePunch::stop() {
     relay_.store(nullptr);
-    if (!running_.exchange(false)) return;
-    cv_.notify_all();
-    if (worker_.joinable()) worker_.join();
+    running_.store(false);
+    tasks_.reset();
 
     std::lock_guard<std::mutex> lock(mutex_);
     sessions_.clear();
@@ -443,21 +445,18 @@ bool HolePunch::relay_budget_ok(const PeerId& from) {
     return true;
 }
 
-// ── Worker ──────────────────────────────────────────────────────────────────
+// ── Sessions over time ──────────────────────────────────────────────────────
 
-void HolePunch::loop() {
-    std::unique_lock<std::mutex> lock(mutex_);
-    while (running_.load()) {
-        cv_.wait_for(lock, config_.tick, [this] { return !running_.load(); });
-        if (!running_.load()) return;
-        lock.unlock();
-        service_sessions();
-        lock.lock();
-    }
+degitx::async::Task<void> HolePunch::watch_sessions() {
+    while (co_await degitx::async::sleep_for(config_.tick)) service_sessions();
 }
 
 void HolePunch::service_sessions() {
     const auto now = std::chrono::steady_clock::now();
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (sessions_.empty() && cooldown_.empty()) return;
+    }
 
     // Connected peers first, without the lock: a session whose target is now a peer
     // succeeded, however it got there (our burst, or theirs arriving as inbound).

@@ -7,12 +7,14 @@
 #include "librats/subsystems/hole_punch_service.h"
 #include "librats/core/log.h"
 
+#include <degitx/async/sleep.hpp>
 #include <degitx/core/byte_io.hpp>
 #include <degitx/net/token_bucket.hpp>
 #include <degitx/sys/random.hpp>
 
 #include <algorithm>
 #include <atomic>
+#include <mutex>
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
@@ -195,7 +197,7 @@ struct Relay::State : public std::enable_shared_from_this<Relay::State> {
     /// two legs, so either side's accounting is the same accounting.
     struct Meter {
         /// Atomic because a forwarded circuit's bytes are counted by the mux, on
-        /// its reactor, while the worker reads them against the cap.
+        /// its reactor, and read by any thread (carried_bytes()).
         std::atomic<uint64_t> bytes{0};
         /// The connection id pair the mux forwards, or 0 for a byte stream.
         std::atomic<uint64_t> cid{0};
@@ -422,8 +424,8 @@ public:
     void circuit_released(uint32_t circuit) override {
         // May arrive on any thread — see CircuitCarrier::circuit_released — so it
         // does the least it possibly can: forget the circuit. Anything that has to
-        // follow (retrying an attempt through another relay) is left to the worker,
-        // which finds the attempt with nothing in flight on its next tick.
+        // follow (retrying an attempt through another relay) is left to tick(),
+        // which finds the attempt with nothing in flight.
         std::lock_guard<std::mutex> lock(state_->mutex);
         auto link = state_->links.find(carrier_);
         if (link == state_->links.end()) return;
@@ -1505,7 +1507,7 @@ Relay::Relay(Config config) : config_(std::move(config)), state_(std::make_share
     state_->config = config_;
 }
 
-Relay::~Relay() { stop(); }
+Relay::~Relay() = default;
 
 void Relay::attach(NodeContext& ctx) {
     state_->network  = &ctx.network;
@@ -1533,6 +1535,7 @@ void Relay::attach(NodeContext& ctx) {
     });
 
     services_ = &ctx.services;
+    runtime_  = &ctx.runtime;
 }
 
 Status Relay::start() {
@@ -1546,17 +1549,13 @@ Status Relay::start() {
         state_->punch.store(services_->get<HolePunchService>());
 
     state_->running.store(true);
-    if (running_.exchange(true)) return {};
-    worker_ = std::thread([this] { loop(); });
+    tasks_.emplace(runtime_->loop());
+    tasks_->spawn(keep_time());
     return {};
 }
 
 void Relay::stop() {
-    state_->running.store(false);
-    if (running_.exchange(false)) {
-        worker_cv_.notify_all();
-        if (worker_.joinable()) worker_.join();
-    }
+    tasks_.reset();
     state_->shutdown();
 }
 
@@ -1571,15 +1570,8 @@ Status Relay::connect_via_relay(const PeerId& target) {
     return state_->begin_attempt(target);
 }
 
-void Relay::loop() {
-    std::unique_lock<std::mutex> lock(worker_mutex_);
-    while (running_.load()) {
-        worker_cv_.wait_for(lock, config_.tick, [this] { return !running_.load(); });
-        if (!running_.load()) return;
-        lock.unlock();
-        state_->tick();
-        lock.lock();
-    }
+degitx::async::Task<void> Relay::keep_time() {
+    while (co_await degitx::async::sleep_for(config_.tick)) state_->tick();
 }
 
 size_t Relay::circuits() const {

@@ -88,8 +88,8 @@
  *     themselves.
  *
  * ── Threading ───────────────────────────────────────────────────────────────
- * Message handlers run on reactor threads; one worker thread drives attempt
- * timeouts and the relay's own expiry. The tables are behind one mutex, which is
+ * Message handlers run on reactor threads; attempt timeouts and the relay's own
+ * expiry are a task of the node's control loop (node/runtime.h). The tables are behind one mutex, which is
  * never held across a call into a circuit or the reactor — a circuit is touched
  * only by the reactor thread that owns its connection, which is by construction
  * the thread that owns its carrier's (see node/circuit_service.h).
@@ -98,19 +98,19 @@
 #include "librats/util/rats_export.h"
 #include "librats/core/service_registry.h"
 #include "librats/node/peer_network.h"
+#include "librats/node/tasks.h"
 #include "librats/peer/peer_id.h"
 #include "librats/subsystems/relay_service.h"
 
-#include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <memory>
-#include <mutex>
-#include <thread>
+#include <optional>
 
 namespace librats {
+
+class Runtime;
 
 class RATS_API Relay final : public Subsystem, public RelayService {
 public:
@@ -259,13 +259,10 @@ private:
     /// Kept from attach() so start() can resolve HolePunchService — which may be
     /// attached after us, and is only guaranteed to have registered by then.
     ServiceRegistry*       services_ = nullptr;
+    Runtime*               runtime_  = nullptr;
+    std::optional<Tasks>   tasks_;   ///< while running
 
-    std::thread             worker_;
-    std::atomic<bool>       running_{false};
-    std::mutex              worker_mutex_;
-    std::condition_variable worker_cv_;
-
-    void loop();
+    degitx::async::Task<void> keep_time();   ///< State::tick() until cancelled
 };
 
 } // namespace librats
