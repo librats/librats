@@ -37,6 +37,7 @@ src/librats/node/tasks.cpp
 src/librats/node/tasks.h
 src/librats/peer
 src/librats/security
+src/librats/storage
 src/librats/subsystems/file_transfer.cpp
 src/librats/subsystems/file_transfer.h
 src/librats/subsystems/mdns_discovery.cpp
@@ -81,3 +82,4 @@ tests/test_public_headers.cpp
 tests/test_raw_peer.h
 tests/test_runtime.cpp
 tests/test_status.h
+tests/test_storage.cpp

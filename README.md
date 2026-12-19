@@ -87,9 +87,9 @@ Projects and companies building on librats:
 
 ### **Distributed Storage** (optional, requires `RATS_STORAGE`)
 - **Key-value storage**: typed string / int64 / double / binary / JSON values
-- **Automatic P2P synchronization** across connected peers via GossipSub
+- **Automatic P2P synchronization**: a write goes to every connected peer and on from there to theirs; nodes that connect exchange what they have
 - **Last-Write-Wins (LWW)** conflict resolution based on timestamps
-- **Disk persistence** with an efficient binary format
+- **Disk persistence** in one binary file, replaced as a whole so that a crash leaves the old or the new one
 - **Change notifications** for local and remote updates
 
 ### **Multi-Language Support**
@@ -482,6 +482,10 @@ syncs without the peer being dropped as a slow consumer. `StorageConfig` tunes
 the two sizes that matter — `max_value_size` (1 MiB) and `sync_batch_bytes`
 (256 KiB); both must stay under a quarter of `NodeConfig::send_queue_limit`, and
 both are clamped to that assumption for the default 8 MiB queue.
+
+While the node runs, a change is written to disk soon after it was made. A file that
+is there but cannot be read (damaged, or written by a later version) is never
+overwritten: `node.start()` fails and says what is wrong with it.
 
 ## 📖 API Documentation
 

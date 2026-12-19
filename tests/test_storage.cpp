@@ -1,17 +1,30 @@
-#include <gtest/gtest.h>
-#include "test_status.h"
-#include "librats/storage/storage.h"
+// StorageManager: alone, with a file, and among peers.
+
 #include "librats/node/node.h"
-#include "test_files.h"
-#include "test_paths.h"
-#include "test_bytes.h"
+#include "librats/node/node_context.h"
+#include "librats/storage/storage.h"
+
+#include <gtest/gtest.h>
+
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
+
+#include "test_bytes.h"
+#include "test_files.h"
+#include "test_paths.h"
+#include "test_raw_peer.h"
+#include "test_status.h"
 
 #ifdef RATS_STORAGE
 
@@ -24,7 +37,9 @@ template <typename Pred>
 bool wait_for(Pred pred, std::chrono::milliseconds timeout = 15s) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     while (std::chrono::steady_clock::now() < deadline) {
-        if (pred()) return true;
+        if (pred()) {
+            return true;
+        }
         std::this_thread::sleep_for(5ms);
     }
     return pred();
@@ -63,7 +78,7 @@ protected:
 TEST_F(StorageTest, EntrySerializationRoundtrip) {
     StorageEntry entry;
     entry.key = "test_key";
-    entry.type = StorageValueType::STRING;
+    entry.type = StorageValueType::String;
     entry.data = {'h', 'e', 'l', 'l', 'o'};
     entry.timestamp_ms = 1234567890123ULL;
     entry.origin_peer_id = "peer123";
@@ -91,7 +106,7 @@ TEST_F(StorageTest, EntrySerializationRoundtrip) {
 TEST_F(StorageTest, EntryChecksumVerification) {
     StorageEntry entry;
     entry.key = "checksum_test";
-    entry.type = StorageValueType::INT64;
+    entry.type = StorageValueType::Int64;
     entry.data = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x2A}; // 42 in big endian
     entry.timestamp_ms = 1000000;
     entry.origin_peer_id = "peer_abc";
@@ -109,7 +124,7 @@ TEST_F(StorageTest, EntryChecksumVerification) {
 TEST_F(StorageTest, EntryChecksumIsTheFormatsCrc32) {
     StorageEntry entry;
     entry.key = "checksum_test";
-    entry.type = StorageValueType::INT64;
+    entry.type = StorageValueType::Int64;
     entry.data = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x2A};
     entry.timestamp_ms = 1000000;
     entry.origin_peer_id = "peer_abc";
@@ -148,7 +163,7 @@ TEST_F(StorageTest, EntryLWWComparison) {
 TEST_F(StorageTest, DeletedEntrySerializationRoundtrip) {
     StorageEntry entry;
     entry.key = "deleted_key";
-    entry.type = StorageValueType::STRING;
+    entry.type = StorageValueType::String;
     entry.data = {};
     entry.timestamp_ms = 9999999999ULL;
     entry.origin_peer_id = "deleter";
@@ -171,19 +186,19 @@ TEST_F(StorageTest, DeletedEntrySerializationRoundtrip) {
 //=============================================================================
 
 TEST_F(StorageTest, ValueTypeConversions) {
-    EXPECT_EQ(storage_value_type_to_string(StorageValueType::BINARY), "binary");
-    EXPECT_EQ(storage_value_type_to_string(StorageValueType::STRING), "string");
-    EXPECT_EQ(storage_value_type_to_string(StorageValueType::INT64), "int64");
-    EXPECT_EQ(storage_value_type_to_string(StorageValueType::DOUBLE), "double");
-    EXPECT_EQ(storage_value_type_to_string(StorageValueType::JSON), "json");
+    EXPECT_EQ(storage_value_type_to_string(StorageValueType::Binary), "binary");
+    EXPECT_EQ(storage_value_type_to_string(StorageValueType::String), "string");
+    EXPECT_EQ(storage_value_type_to_string(StorageValueType::Int64), "int64");
+    EXPECT_EQ(storage_value_type_to_string(StorageValueType::Double), "double");
+    EXPECT_EQ(storage_value_type_to_string(StorageValueType::Json), "json");
 
-    EXPECT_EQ(string_to_storage_value_type("binary"), StorageValueType::BINARY);
-    EXPECT_EQ(string_to_storage_value_type("string"), StorageValueType::STRING);
-    EXPECT_EQ(string_to_storage_value_type("int64"), StorageValueType::INT64);
-    EXPECT_EQ(string_to_storage_value_type("double"), StorageValueType::DOUBLE);
-    EXPECT_EQ(string_to_storage_value_type("json"), StorageValueType::JSON);
+    EXPECT_EQ(string_to_storage_value_type("binary"), StorageValueType::Binary);
+    EXPECT_EQ(string_to_storage_value_type("string"), StorageValueType::String);
+    EXPECT_EQ(string_to_storage_value_type("int64"), StorageValueType::Int64);
+    EXPECT_EQ(string_to_storage_value_type("double"), StorageValueType::Double);
+    EXPECT_EQ(string_to_storage_value_type("json"), StorageValueType::Json);
 
-    EXPECT_EQ(string_to_storage_value_type("unknown"), StorageValueType::BINARY);
+    EXPECT_EQ(string_to_storage_value_type("unknown"), StorageValueType::Binary);
 }
 
 //=============================================================================
@@ -198,7 +213,7 @@ protected:
         config_.data_directory = test_dir_;
         config_.database_name = "test_storage";
         config_.persist_to_disk = true;
-        config_.enable_sync = false;  // standalone for unit tests
+        config_.enable_sync = false; // standalone for unit tests
     }
 
     void TearDown() override {
@@ -275,12 +290,10 @@ TEST_F(StorageManagerTest, PutAndGetBinary) {
 TEST_F(StorageManagerTest, PutAndGetJson) {
     storage_ = std::make_unique<StorageManager>(config_);
 
-    degitx::json::Value json_data = {
-        {"name", "test"},
-        {"count", 42},
-        {"nested", {{"a", 1}, {"b", 2}}},
-        {"array", {1, 2, 3, 4, 5}}
-    };
+    degitx::json::Value json_data = {{"name", "test"},
+                                     {"count", 42},
+                                     {"nested", {{"a", 1}, {"b", 2}}},
+                                     {"array", {1, 2, 3, 4, 5}}};
 
     ASSERT_OK(storage_->put_json("json_key", json_data));
 
@@ -377,8 +390,6 @@ TEST_F(StorageManagerTest, UpdateExistingKey) {
 
     ASSERT_OK(storage_->put("key", std::string("original")));
     EXPECT_EQ(*storage_->get_string("key"), "original");
-
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
 
     ASSERT_OK(storage_->put("key", std::string("updated")));
     EXPECT_EQ(*storage_->get_string("key"), "updated");
@@ -546,13 +557,13 @@ TEST_F(StorageManagerTest, ChangeCallback) {
 
     ASSERT_OK(storage_->put("key", std::string("value")));
     EXPECT_EQ(callback_count, 1);
-    EXPECT_EQ(last_event.operation, StorageOperation::OP_PUT);
+    EXPECT_EQ(last_event.operation, StorageOperation::Put);
     EXPECT_EQ(last_event.key, "key");
-    EXPECT_EQ(last_event.type, StorageValueType::STRING);
+    EXPECT_EQ(last_event.type, StorageValueType::String);
 
     ASSERT_OK(storage_->remove("key"));
     EXPECT_EQ(callback_count, 2);
-    EXPECT_EQ(last_event.operation, StorageOperation::OP_DELETE);
+    EXPECT_EQ(last_event.operation, StorageOperation::Delete);
     EXPECT_EQ(last_event.key, "key");
 }
 
@@ -574,7 +585,7 @@ NodeConfig storage_node_config(bool listen, size_t send_queue_limit = 0) {
 
 StorageConfig mem_storage_config() {
     StorageConfig c;
-    c.persist_to_disk = false;   // memory-only: no disk side effects in this test
+    c.persist_to_disk = false; // memory-only: no disk side effects in this test
     c.enable_sync = true;
     return c;
 }
@@ -651,7 +662,6 @@ TEST_F(StorageReplicationTest, SnapshotSyncOnConnect) {
     server.stop();
 }
 
-
 //=============================================================================
 // Backpressure: a snapshot is a paced stream, not one message
 //=============================================================================
@@ -693,7 +703,7 @@ TEST_F(StorageReplicationTest, OversizedDatabaseSyncsWithoutDroppingThePeer) {
     // 12 MiB: past the 8 MiB high-water mark at which a connection drops its
     // peer, and past the 2 MiB mark at which send() starts answering "no room".
     constexpr size_t kEntries = 192;
-    constexpr size_t kValue   = 64 * 1024;
+    constexpr size_t kValue = 64 * 1024;
     fill(*srv, kEntries, kValue);
 
     ASSERT_OK(client.start());
@@ -735,8 +745,8 @@ TEST_F(StorageReplicationTest, SnapshotPacesAgainstATinySendQueue) {
     Node client(storage_node_config(false, 128 * 1024));
 
     StorageConfig cfg = mem_storage_config();
-    cfg.sync_batch_bytes = 16 * 1024;   // must stay under the 32 KiB low-water mark
-    cfg.max_value_size   = 16 * 1024;
+    cfg.sync_batch_bytes = 16 * 1024; // must stay under the 32 KiB low-water mark
+    cfg.max_value_size = 16 * 1024;
 
     auto server_store = std::make_unique<StorageManager>(cfg);
     auto client_store = std::make_unique<StorageManager>(cfg);
@@ -749,7 +759,7 @@ TEST_F(StorageReplicationTest, SnapshotPacesAgainstATinySendQueue) {
     ASSERT_OK(server.start());
 
     constexpr size_t kEntries = 400;
-    fill(*srv, kEntries, 4 * 1024);   // 1.6 MiB — 12x the whole send queue
+    fill(*srv, kEntries, 4 * 1024); // 1.6 MiB — 12x the whole send queue
 
     ASSERT_OK(client.start());
     client.connect("127.0.0.1", server.listen_port());
@@ -773,7 +783,7 @@ TEST_F(StorageReplicationTest, SnapshotsCrossingInBothDirectionsConverge) {
 
     StorageConfig cfg = mem_storage_config();
     cfg.sync_batch_bytes = 16 * 1024;
-    cfg.max_value_size   = 16 * 1024;
+    cfg.max_value_size = 16 * 1024;
 
     auto server_store = std::make_unique<StorageManager>(cfg);
     auto client_store = std::make_unique<StorageManager>(cfg);
@@ -796,8 +806,8 @@ TEST_F(StorageReplicationTest, SnapshotsCrossingInBothDirectionsConverge) {
     ASSERT_TRUE(wait_for([&] { return client.peer_count() == 1; })) << "did not connect";
 
     ASSERT_TRUE(wait_for([&] { return cli->size() == 2 * kEach && srv->size() == 2 * kEach; }, 60s))
-        << "client has " << cli->size() << ", server has " << srv->size()
-        << ", expected " << 2 * kEach << " on both";
+        << "client has " << cli->size() << ", server has " << srv->size() << ", expected "
+        << 2 * kEach << " on both";
     EXPECT_EQ(cli->keys_with_prefix("server-").size(), kEach);
     EXPECT_EQ(srv->keys_with_prefix("client-").size(), kEach);
     EXPECT_EQ(client.peer_count(), 1u);
@@ -815,9 +825,9 @@ TEST_F(StorageReplicationTest, WriteBurstOverflowingTheLinkStillConverges) {
     Node client(storage_node_config(false, 128 * 1024));
 
     StorageConfig cfg = mem_storage_config();
-    cfg.sync_batch_bytes     = 16 * 1024;
-    cfg.max_value_size       = 16 * 1024;
-    cfg.sync_min_interval_ms = 100;   // re-sync promptly rather than every 5 s
+    cfg.sync_batch_bytes = 16 * 1024;
+    cfg.max_value_size = 16 * 1024;
+    cfg.sync_min_interval_ms = 100; // re-sync promptly rather than every 5 s
 
     auto server_store = std::make_unique<StorageManager>(cfg);
     auto client_store = std::make_unique<StorageManager>(cfg);
@@ -871,8 +881,8 @@ TEST_F(StorageReplicationTest, RemoteEntryOverOurLimitIsRejected) {
     client.connect("127.0.0.1", server.listen_port());
     ASSERT_TRUE(wait_for([&] { return client.peer_count() == 1; })) << "did not connect";
 
+    ASSERT_OK(srv->put("huge", std::string(256 * 1024, 'x')));
     ASSERT_OK(srv->put("small", std::string(1024, 'x')));
-    ASSERT_OK(srv->put("huge",  std::string(256 * 1024, 'x')));
 
     // The value within the client's limit lands; the one past it never does.
     ASSERT_TRUE(wait_for([&] { return cli->has("small"); })) << "small value did not replicate";
@@ -902,16 +912,17 @@ TEST_F(StorageManagerTest, ValueOverMaxSizeIsRejected) {
 // trusted — the old 16 MiB default was twice the mark that drops a peer.
 TEST_F(StorageManagerTest, ConfigSizeLimitsAreClamped) {
     StorageConfig cfg = config_;
-    cfg.max_value_size   = 64 * 1024 * 1024;
+    cfg.max_value_size = 64 * 1024 * 1024;
     cfg.sync_batch_bytes = 64 * 1024 * 1024;
     storage_ = std::make_unique<StorageManager>(cfg);
     EXPECT_EQ(storage_->get_config().max_value_size, StorageConfig::kMaxValueSize);
     EXPECT_EQ(storage_->get_config().sync_batch_bytes, StorageConfig::kMaxSyncBatchBytes);
 
     // A batch too small to be worth its own framing is raised to the floor.
-    cfg.max_value_size   = 1024;
+    cfg.max_value_size = 1024;
     cfg.sync_batch_bytes = 1;
-    storage_->set_config(cfg);
+    storage_.reset();
+    storage_ = std::make_unique<StorageManager>(cfg);
     EXPECT_EQ(storage_->get_config().max_value_size, 1024u);
     EXPECT_EQ(storage_->get_config().sync_batch_bytes, StorageConfig::kMinSyncBatchBytes);
 
@@ -931,7 +942,7 @@ TEST_F(StorageManagerTest, ConfigSizeLimitsAreClamped) {
 TEST_F(StorageTest, DeserializeRejectsFieldReachingPastTheEntry) {
     StorageEntry entry;
     entry.key = "k";
-    entry.type = StorageValueType::STRING;
+    entry.type = StorageValueType::String;
     entry.data = {'v'};
     entry.timestamp_ms = 1;
     entry.origin_peer_id = "p";
@@ -939,7 +950,10 @@ TEST_F(StorageTest, DeserializeRejectsFieldReachingPastTheEntry) {
 
     std::vector<uint8_t> buf = entry.serialize();
     // Inflate the key length to cover the whole entry and then some.
-    buf[4] = 0xFF; buf[5] = 0xFF; buf[6] = 0xFF; buf[7] = 0xFF;
+    buf[4] = 0xFF;
+    buf[5] = 0xFF;
+    buf[6] = 0xFF;
+    buf[7] = 0xFF;
 
     StorageEntry out;
     size_t bytes_read = 0;
@@ -955,10 +969,18 @@ TEST_F(StorageTest, DeserializeRejectsFieldReachingPastTheEntry) {
 // the second starts where it should. This is what walking a snapshot chunk does.
 TEST_F(StorageTest, DeserializeStopsAtTheEntryBoundary) {
     StorageEntry a, b;
-    a.key = "alpha"; a.type = StorageValueType::STRING; a.data = {'1'};
-    a.timestamp_ms = 10; a.origin_peer_id = "pa"; a.calculate_checksum();
-    b.key = "beta";  b.type = StorageValueType::BINARY; b.data = {9, 8, 7};
-    b.timestamp_ms = 20; b.origin_peer_id = "pb"; b.calculate_checksum();
+    a.key = "alpha";
+    a.type = StorageValueType::String;
+    a.data = {'1'};
+    a.timestamp_ms = 10;
+    a.origin_peer_id = "pa";
+    a.calculate_checksum();
+    b.key = "beta";
+    b.type = StorageValueType::Binary;
+    b.data = {9, 8, 7};
+    b.timestamp_ms = 20;
+    b.origin_peer_id = "pb";
+    b.calculate_checksum();
 
     std::vector<uint8_t> buf;
     a.serialize_into(buf);
@@ -986,11 +1008,14 @@ TEST_F(StorageTest, DeserializeStopsAtTheEntryBoundary) {
 // without the caller copying the payload into a vector first.
 TEST_F(StorageTest, DeserializeFromRawBufferAtOffset) {
     StorageEntry entry;
-    entry.key = "raw"; entry.type = StorageValueType::INT64;
+    entry.key = "raw";
+    entry.type = StorageValueType::Int64;
     entry.data = {0, 0, 0, 0, 0, 0, 0, 42};
-    entry.timestamp_ms = 7; entry.origin_peer_id = "p"; entry.calculate_checksum();
+    entry.timestamp_ms = 7;
+    entry.origin_peer_id = "p";
+    entry.calculate_checksum();
 
-    std::vector<uint8_t> buf{0xAA, 0xBB};   // an opcode + flags byte ahead of it
+    std::vector<uint8_t> buf{0xAA, 0xBB}; // an opcode + flags byte ahead of it
     entry.serialize_into(buf);
 
     StorageEntry out;
@@ -1009,8 +1034,9 @@ TEST_F(StorageTest, DeserializeFromRawBufferAtOffset) {
 TEST_F(StorageManagerTest, KeysWithPrefixScansOnlyTheRange) {
     storage_ = std::make_unique<StorageManager>(config_);
 
-    for (const char* k : {"a", "user", "user:1", "user:2", "user;", "usez", "zzz"})
+    for (const char* k : {"a", "user", "user:1", "user:2", "user;", "usez", "zzz"}) {
         ASSERT_OK(storage_->put(k, std::string("v")));
+    }
 
     auto found = storage_->keys_with_prefix("user:");
     std::sort(found.begin(), found.end());
@@ -1028,7 +1054,7 @@ TEST_F(StorageManagerTest, KeysWithPrefixScansOnlyTheRange) {
 TEST_F(StorageTest, AnEntryIsTheBytesItWas) {
     StorageEntry entry;
     entry.key = "k";
-    entry.type = StorageValueType::DOUBLE;
+    entry.type = StorageValueType::Double;
     entry.data = {1, 2, 3};
     entry.timestamp_ms = 0x0102030405060708;
     entry.origin_peer_id = "peer";
@@ -1050,10 +1076,12 @@ TEST_F(StorageManagerTest, AStoreFileIsTheBytesItWas) {
         entry.calculate_checksum();
         return entry.serialize();
     };
-    std::vector<uint8_t> file = librats::test::hex("52415453 00000001 00000002");  // "RATS", 1, 2
-    for (const auto& bytes : {entry_bytes("double", StorageValueType::DOUBLE, librats::test::hex("bff8000000000000")),
-                              entry_bytes("int", StorageValueType::INT64, librats::test::hex("fffffffffffffffe"))})
+    std::vector<uint8_t> file = librats::test::hex("52415453 00000001 00000002"); // "RATS", 1, 2
+    for (const auto& bytes :
+         {entry_bytes("double", StorageValueType::Double, librats::test::hex("bff8000000000000")),
+          entry_bytes("int", StorageValueType::Int64, librats::test::hex("fffffffffffffffe"))}) {
         file.insert(file.end(), bytes.begin(), bytes.end());
+    }
     const std::string path = test_dir_ + "/test_storage.dat";
     ASSERT_OK(test::write_file(path, file));
 
@@ -1063,6 +1091,531 @@ TEST_F(StorageManagerTest, AStoreFileIsTheBytesItWas) {
     test::remove(path);
     ASSERT_OK(storage_->save());
     EXPECT_EQ(librats::test::read_file(path), file);
+}
+
+//=============================================================================
+// What a store promises, whatever happens to its node, its file and its peers
+//=============================================================================
+
+namespace {
+
+using test::ascii;
+using test::hex;
+using test::operator+;
+using test::RawPeer;
+
+// What a subsystem's PeerNetwork is to this one, but for what a test changes: whether a peer has
+// room, and which handlers it hears from.
+class MeddledNetwork final : public PeerNetwork {
+public:
+    PeerNetwork* real = nullptr;
+    std::atomic<bool> room{true};
+    std::atomic<bool> swallows{false}; // all that is sent, at its leisure
+    std::atomic<int> asked_for_room{0};
+    std::atomic<int> sent{0};
+    PeerEventHandler writable;
+    PeerEventHandler rerouted;
+
+    const PeerId& local_id() const override { return real->local_id(); }
+    std::uint16_t listen_port() const override { return real->listen_port(); }
+    const std::string& protocol() const override { return real->protocol(); }
+    void connect(const Address& address) override { real->connect(address); }
+    bool send(const PeerId& to, MessageType type, ByteView payload, SendOptions options) override {
+        ++sent;
+        if (swallows) {
+            std::this_thread::sleep_for(1ms);
+            return true;
+        }
+        return real->send(to, type, payload, options) && room;
+    }
+    bool broadcast(MessageType type, ByteView payload, SendOptions options) override {
+        return real->broadcast(type, payload, options);
+    }
+    std::vector<PeerId> connected_peers() const override { return real->connected_peers(); }
+    std::vector<PeerInfo> peers() const override { return real->peers(); }
+    void on(MessageType type, MessageHandler handler) override {
+        real->on(type, std::move(handler));
+    }
+    void on_peer_connected(PeerEventHandler handler) override {
+        real->on_peer_connected(std::move(handler));
+    }
+    void on_peer_disconnected(PeerDisconnectHandler handler) override {
+        real->on_peer_disconnected(std::move(handler));
+    }
+    void on_dial_failed(DialFailedHandler handler) override {
+        real->on_dial_failed(std::move(handler));
+    }
+    void on_peer_writable(PeerEventHandler handler) override { writable = std::move(handler); }
+    void on_peer_rerouted(PeerEventHandler handler) override { rerouted = std::move(handler); }
+    bool peer_writable(const PeerId& /*id*/) const override {
+        ++const_cast<MeddledNetwork*>(this)->asked_for_room;
+        return room;
+    }
+};
+
+// A store on a network that the test meddles with.
+class MeddledStore final : public Subsystem {
+public:
+    MeddledStore(StorageConfig config, MeddledNetwork& network)
+        : store(std::move(config)), network_(&network) {}
+    void attach(NodeContext& ctx) override {
+        network_->real = &ctx.network;
+        NodeContext meddled{*network_, ctx.events, ctx.services, ctx.runtime};
+        store.attach(meddled);
+    }
+    Status start() override { return store.start(); }
+    void stop() override { store.stop(); }
+
+    StorageManager store;
+
+private:
+    MeddledNetwork* network_;
+};
+
+struct StoreNode {
+    explicit StoreNode(StorageConfig config = mem_storage_config())
+        : node(RawPeer::config()),
+          store(*node.add_subsystem(std::make_unique<StorageManager>(std::move(config)))) {}
+
+    void connect(StoreNode& to) { node.connect("127.0.0.1", to.node.listen_port()); }
+
+    Node node;
+    StorageManager& store;
+};
+
+// An entry as a peer sends it.
+Bytes entry_message(const std::string& key, std::uint64_t timestamp_ms, const std::string& value) {
+    const StorageEntry entry(key, StorageValueType::String, ascii(value), timestamp_ms, "peer");
+    return hex("01") + entry.serialize();
+}
+Bytes chunk_message(bool last, const std::vector<StorageEntry>& entries) {
+    Bytes message = last ? hex("03 01 000000") : hex("03 00 000000");
+    message.push_back(static_cast<std::uint8_t>(entries.size()));
+    for (const StorageEntry& entry : entries) {
+        entry.serialize_into(message);
+    }
+    return message;
+}
+StorageEntry text_entry(const std::string& key, std::uint64_t timestamp_ms) {
+    return {key, StorageValueType::String, ascii("value"), timestamp_ms, "peer"};
+}
+// The keys in a chunk or an entry message.
+std::vector<std::string> keys_in(const Bytes& message) {
+    std::vector<std::string> keys;
+    std::size_t at = message.empty() ? 0 : (message[0] == 1 ? 1 : 6);
+    StorageEntry entry;
+    for (std::size_t size = 0; StorageEntry::deserialize(message, at, entry, size); at += size) {
+        keys.push_back(entry.key);
+    }
+    return keys;
+}
+using Keys = std::vector<std::string>;
+
+} // namespace
+
+// ---- Writes ----
+
+TEST_F(StorageManagerTest, EachWriteOfOneMillisecondCounts) {
+    storage_ = std::make_unique<StorageManager>(config_);
+    for (std::int64_t i = 0; i < 2000; ++i) {
+        ASSERT_OK(storage_->put("key", i));
+    }
+    EXPECT_EQ(storage_->get_int("key"), 1999);
+    ASSERT_OK(storage_->remove("key"));
+    EXPECT_FALSE(storage_->has("key"));
+    ASSERT_OK(storage_->put("key", std::int64_t{1}));
+    EXPECT_EQ(storage_->get_int("key"), 1);
+}
+
+// The other's clock is ahead: what is written here afterwards is later all the same, for both.
+TEST_F(StorageReplicationTest, AValueFromAFasterClockCanBeReplacedAndRemoved) {
+    StoreNode node;
+    ASSERT_OK(node.node.start());
+    RawPeer peer(MessageType::Storage);
+    ASSERT_NO_FATAL_FAILURE(peer.connect(node.node));
+    constexpr std::uint64_t kFarAhead = 4'000'000'000'000; // 2096
+    peer.send(node.node, entry_message("key", kFarAhead, "theirs"));
+    ASSERT_TRUE(wait_for([&] { return node.store.has("key"); }));
+
+    ASSERT_OK(node.store.put("key", std::string("ours")));
+    EXPECT_EQ(node.store.get_string("key"), "ours");
+    const Bytes written = peer.next_op(0, 1);
+    StorageEntry entry;
+    std::size_t size = 0;
+    ASSERT_TRUE(StorageEntry::deserialize(written, 1, entry, size));
+    EXPECT_TRUE(entry.verify_checksum());
+    EXPECT_EQ(entry.timestamp_ms, kFarAhead + 1);
+
+    ASSERT_OK(node.store.remove("key"));
+    const Bytes removed = peer.next_op(0, 1);
+    ASSERT_TRUE(StorageEntry::deserialize(removed, 1, entry, size));
+    EXPECT_TRUE(entry.verify_checksum());
+    EXPECT_TRUE(entry.deleted);
+    EXPECT_EQ(entry.timestamp_ms, kFarAhead + 2);
+
+    // Nothing is later than this.
+    peer.send(node.node, entry_message("end", ~std::uint64_t{0}, "theirs"));
+    ASSERT_TRUE(wait_for([&] { return node.store.has("end"); }));
+    EXPECT_EQ(node.store.put("end", std::string("ours")), Errc::already_exists);
+}
+
+// ---- The file ----
+
+TEST_F(StorageManagerTest, AFileThatCannotBeReadIsLeftAsItIs) {
+    const std::string path = test_dir_ + "/test_storage.dat";
+    StorageEntry entry = text_entry("key", 7);
+    for (const Bytes& bytes : {
+             hex("52415453 00000002 00000000"),                     // of a later version
+             ascii("a file of somebody else's"),                    //
+             ascii("RATS"),                                         //
+             hex("52415453 00000001 00000002") + entry.serialize(), // one of two entries
+         }) {
+        ASSERT_OK(test::write_file(path, bytes));
+        {
+            Node node(storage_node_config(false));
+            auto& store = *node.add_subsystem(std::make_unique<StorageManager>(config_));
+            const Status started = node.start();
+            ASSERT_FALSE(started);
+            EXPECT_NE(started.error().message().find("test_storage.dat"), std::string::npos)
+                << started.error().message();
+            ASSERT_OK(store.put("new", std::string("value")));
+            EXPECT_EQ(store.save(), started.error().code());
+        }
+        EXPECT_EQ(test::read_file(path), bytes);
+    }
+
+    // With the file out of the way it goes on.
+    storage_ = std::make_unique<StorageManager>(config_);
+    ASSERT_OK(storage_->put("new", std::string("value")));
+    EXPECT_EQ(storage_->load(), Errc::data_corrupted);
+    test::remove(path);
+    ASSERT_OK(storage_->load());
+    ASSERT_OK(storage_->save());
+    EXPECT_TRUE(StorageManager(config_).has("new"));
+}
+
+// An entry whose bytes went bad costs only itself.
+TEST_F(StorageManagerTest, AnEntryWithAWrongChecksumIsLeftOut) {
+    Bytes bad = text_entry("bad", 7).serialize();
+    bad[bad.size() - 5] ^= 1; // its value's last byte
+    ASSERT_OK(
+        test::write_file(test_dir_ + "/test_storage.dat", hex("52415453 00000001 00000002") + bad +
+                                                              text_entry("good", 7).serialize()));
+    storage_ = std::make_unique<StorageManager>(config_);
+    EXPECT_EQ(storage_->keys(), Keys{"good"});
+}
+
+TEST_F(StorageManagerTest, AStoreLargerThanOnePieceIsSavedWhole) {
+    storage_ = std::make_unique<StorageManager>(config_);
+    for (int i = 0; i < 300; ++i) {
+        ASSERT_OK(storage_->put(std::to_string(i), std::string(5000, 'x')));
+    }
+    ASSERT_OK(storage_->remove("7"));
+    ASSERT_OK(storage_->save());
+    const StorageManager again(config_);
+    EXPECT_EQ(again.keys(), storage_->keys());
+    EXPECT_EQ(again.get_statistics().deleted_entries, 1u);
+    EXPECT_EQ(again.get_statistics().disk_usage_bytes,
+              test::read_file(test_dir_ + "/test_storage.dat").size());
+    EXPECT_EQ(storage_->get_statistics().disk_usage_bytes, again.get_statistics().disk_usage_bytes);
+}
+
+// A running node saves what changes without being asked, and does so again after a restart.
+TEST_F(StorageManagerTest, ANodeSavesItsStoreInEveryRun) {
+    Node node(storage_node_config(false));
+    auto& store = *node.add_subsystem(std::make_unique<StorageManager>(config_));
+    const auto saved = [&](const std::string& key) {
+        return wait_for([&] { return StorageManager(config_).has(key); });
+    };
+    ASSERT_OK(store.put("before", std::string("value")));
+    ASSERT_OK(node.start());
+    EXPECT_TRUE(saved("before"));
+    ASSERT_OK(store.put("first", std::string("value")));
+    EXPECT_TRUE(saved("first"));
+    ASSERT_OK(store.put("last", std::string("value")));
+    node.stop();
+    EXPECT_TRUE(StorageManager(config_).has("last")) << "stop() did not save";
+
+    ASSERT_OK(store.put("between", std::string("value")));
+    ASSERT_OK(node.start());
+    EXPECT_TRUE(saved("between"));
+    ASSERT_OK(store.put("second", std::string("value")));
+    EXPECT_TRUE(saved("second"));
+    node.stop();
+}
+
+// A save that failed is tried again.
+TEST_F(StorageManagerTest, ASaveThatFailedIsTriedAgain) {
+    Node node(storage_node_config(false));
+    auto& store = *node.add_subsystem(std::make_unique<StorageManager>(config_));
+    ASSERT_OK(node.start());
+    const std::string path = test_dir_ + "/test_storage.dat";
+    ASSERT_OK(degitx::sys::create_directories(path + "/in the way"));
+    ASSERT_OK(store.put("key", std::string("value")));
+    EXPECT_FALSE(store.save());
+    test::remove(path);
+    EXPECT_TRUE(wait_for([&] { return StorageManager(config_).has("key"); }));
+    node.stop();
+}
+
+// Without a node it is the application's to save, and the destructor's.
+TEST_F(StorageManagerTest, AStoreWithoutANodeIsSavedAsItGoes) {
+    storage_ = std::make_unique<StorageManager>(config_);
+    ASSERT_OK(storage_->put("key", std::string("value")));
+    storage_.reset();
+    EXPECT_TRUE(StorageManager(config_).has("key"));
+}
+
+// ---- Peers ----
+
+TEST_F(StorageReplicationTest, ARestartedNodeSyncsAgain) {
+    StoreNode a;
+    StoreNode b;
+    ASSERT_OK(b.node.start());
+    for (const std::string key : {"first", "second", "third"}) {
+        ASSERT_OK(a.node.start());
+        a.connect(b);
+        ASSERT_OK(a.store.put(key, std::string("value")));
+        EXPECT_TRUE(wait_for([&] { return b.store.has(key); })) << key;
+        a.node.stop();
+        EXPECT_EQ(a.store.request_sync(), Errc::not_connected);
+        ASSERT_TRUE(wait_for([&] { return b.node.peer_count() == 0; }));
+        ASSERT_OK(b.store.put("after " + key, std::string("value")));
+    }
+    EXPECT_TRUE(a.store.has("after second"));
+}
+
+// a - b - c: what b gets from c's snapshot is news for a as much as a write would be.
+TEST_F(StorageReplicationTest, WhatASnapshotBringsGoesOnToTheOthers) {
+    StoreNode a;
+    StoreNode b;
+    StoreNode c;
+    ASSERT_OK(a.node.start());
+    ASSERT_OK(b.node.start());
+    a.connect(b);
+    ASSERT_TRUE(wait_for([&] { return a.store.is_synced() && b.store.is_synced(); }));
+
+    ASSERT_OK(c.store.put("removed", std::string("value")));
+    ASSERT_OK(c.store.remove("removed"));
+    ASSERT_OK(c.store.put("key", std::string("value")));
+    ASSERT_OK(c.node.start());
+    c.connect(b);
+    EXPECT_TRUE(wait_for([&] { return a.store.has("key"); }));
+    EXPECT_EQ(a.store.get_statistics().deleted_entries, 1u);
+    EXPECT_FALSE(a.node.peer(c.node.local_id()));
+}
+
+// A peer that is still sending its own snapshot gets only what turns out not to be in it.
+TEST_F(StorageReplicationTest, APeerIsNotSentWhatItsOwnSnapshotHas) {
+    StoreNode node;
+    ASSERT_OK(node.node.start());
+    RawPeer late(MessageType::Storage);
+    RawPeer other(MessageType::Storage);
+    RawPeer mute(MessageType::Storage); // never asks for anything
+    for (RawPeer* peer : {&late, &other, &mute}) {
+        ASSERT_NO_FATAL_FAILURE(peer->connect(node.node));
+        ASSERT_EQ(peer->next(), hex("02"));
+    }
+    for (RawPeer* peer : {&late, &other}) {
+        peer->send(node.node, hex("02"));
+        ASSERT_EQ(peer->next(), hex("03 01 00000000")); // nothing, and that is all
+    }
+
+    other.send(node.node,
+               chunk_message(true, {text_entry("both", 5), text_entry("lacking", 5),
+                                    text_entry("older there", 5), text_entry("newer there", 5)}));
+    ASSERT_TRUE(wait_for([&] { return node.store.size() == 4; }));
+    late.send(node.node, chunk_message(false, {text_entry("both", 5), text_entry("own", 5)}));
+    EXPECT_EQ(keys_in(other.next()), Keys{"own"}) << "its snapshot is complete: at once";
+    late.send(node.node,
+              chunk_message(true, {text_entry("newer there", 6), text_entry("older there", 4)}));
+    EXPECT_EQ(keys_in(other.next()), Keys{"newer there"});
+    EXPECT_EQ(keys_in(late.next()), (Keys{"lacking", "older there"}));
+
+    // One that never asked has perhaps no store, or is yet to ask for all there is.
+    mute.send(node.node, chunk_message(true, {text_entry("from mute", 5)}));
+    ASSERT_TRUE(wait_for([&] { return node.store.has("from mute"); }));
+    ASSERT_OK(node.store.put("write", std::string("value")));
+    EXPECT_EQ(keys_in(mute.next()), Keys{"write"});
+}
+
+// The bytes, in both directions.
+TEST_F(StorageReplicationTest, TheMessagesAreTheBytesTheyWere) {
+    StoreNode node;
+    ASSERT_OK(node.node.start());
+    RawPeer peer(MessageType::Storage);
+    ASSERT_NO_FATAL_FAILURE(peer.connect(node.node));
+    ASSERT_EQ(peer.next(), hex("02"));
+    const Bytes entry = text_entry("key", 5).serialize();
+    peer.send(node.node, hex("01") + entry);
+    peer.send(node.node, hex("02"));
+    EXPECT_EQ(peer.next(), hex("03 01 00000001") + entry);
+
+    // Nonsense changes nothing.
+    Bytes spoilt = entry;
+    spoilt[spoilt.size() - 5] ^= 1; // its value
+    spoilt[8] = 'K';                // so that it is not the one above
+    for (const Bytes& bad : {hex("01"), hex("01 00000005"), hex("03"), hex("03 00 ffffffff"),
+                             hex("03 00 00000001 000000ff 00"), hex("09 01"), hex("01") + spoilt,
+                             hex("03 00 00000001") + spoilt}) {
+        peer.send(node.node, bad);
+    }
+    peer.send(node.node, entry_message("after", 5, "value"));
+    ASSERT_TRUE(wait_for([&] { return node.store.has("after"); }));
+    EXPECT_EQ(node.store.size(), 2u);
+    EXPECT_FALSE(node.store.is_synced());
+}
+
+TEST_F(StorageReplicationTest, APeerThatLeavesBeforeItsSnapshotIsAFailedSync) {
+    StoreNode node;
+    std::mutex mutex;
+    std::vector<std::string> ends; // guarded by mutex
+    node.store.set_sync_complete_callback([&](bool success, const std::string& error) {
+        const std::lock_guard lock(mutex);
+        ends.push_back(success ? "complete" : error.empty() ? "no reason" : "failed");
+    });
+    const auto ended = [&](std::size_t count) {
+        return wait_for([&] {
+            const std::lock_guard lock(mutex);
+            return ends.size() == count;
+        });
+    };
+    ASSERT_OK(node.node.start());
+    {
+        RawPeer peer(MessageType::Storage);
+        ASSERT_NO_FATAL_FAILURE(peer.connect(node.node));
+        ASSERT_EQ(peer.next(), hex("02"));
+        EXPECT_EQ(node.store.get_sync_status(), StorageSyncStatus::InProgress);
+    }
+    ASSERT_TRUE(ended(1));
+    EXPECT_EQ(node.store.get_sync_status(), StorageSyncStatus::Failed);
+    EXPECT_EQ(node.store.request_sync(), Errc::not_connected);
+    {
+        RawPeer peer(MessageType::Storage);
+        ASSERT_NO_FATAL_FAILURE(peer.connect(node.node));
+        EXPECT_TRUE(wait_for(
+            [&] { return node.store.get_sync_status() == StorageSyncStatus::InProgress; }));
+        peer.send(node.node, chunk_message(true, {}));
+        ASSERT_TRUE(ended(2));
+    }
+    ASSERT_TRUE(wait_for([&] { return node.node.peer_count() == 0; }));
+    EXPECT_EQ(node.store.get_sync_status(), StorageSyncStatus::Completed);
+    node.node.stop();
+    EXPECT_EQ(ends, (std::vector<std::string>{"failed", "complete"}));
+}
+
+// A peer without room is waited for, not asked again and again; and what it missed it gets.
+TEST_F(StorageReplicationTest, APeerWithoutRoomIsWaitedFor) {
+    MeddledNetwork network;
+    Node node(RawPeer::config());
+    StorageConfig config = mem_storage_config();
+    config.sync_batch_bytes = StorageConfig::kMinSyncBatchBytes;
+    config.sync_min_interval_ms = 0;
+    auto& store = node.add_subsystem(std::make_unique<MeddledStore>(config, network))->store;
+    std::mutex mutex;
+    std::optional<Peer> known; // guarded by mutex
+    node.on_peer_connected([&](const Peer& peer) {
+        const std::lock_guard lock(mutex);
+        known = peer;
+    });
+    ASSERT_OK(node.start());
+    RawPeer peer(MessageType::Storage);
+    ASSERT_NO_FATAL_FAILURE(peer.connect(node));
+    ASSERT_EQ(peer.next(), hex("02"));
+    ASSERT_TRUE(wait_for([&] {
+        const std::lock_guard lock(mutex);
+        return known.has_value();
+    }));
+
+    network.room = false;
+    const int sent = network.sent;
+    ASSERT_OK(store.put("a", std::string("value"))); // sent, with "no room" for an answer
+    ASSERT_OK(store.put("b", std::string("value"))); // so this one is not
+    EXPECT_EQ(network.sent, sent + 1);
+    EXPECT_EQ(store.get_statistics().resyncs_scheduled, 1u);
+    ASSERT_TRUE(wait_for([&] { return network.asked_for_room > 0; }));
+    std::this_thread::sleep_for(200ms);
+    EXPECT_EQ(network.asked_for_room, 1);
+    EXPECT_EQ(network.sent, sent + 1);
+
+    network.room = true;
+    network.writable(*known);
+    EXPECT_EQ(keys_in(peer.next()), Keys{"a"});
+    EXPECT_EQ(keys_in(peer.next()), (Keys{"a", "b"}));
+    node.stop();
+}
+
+// Another link took over: what was on its way is lost, so both start again.
+TEST_F(StorageReplicationTest, ANewLinkToAPeerStartsTheSyncAgain) {
+    MeddledNetwork network;
+    Node node(RawPeer::config());
+    StorageConfig config = mem_storage_config();
+    config.sync_batch_bytes = StorageConfig::kMinSyncBatchBytes;
+    config.sync_min_interval_ms = 0;
+    auto& store = node.add_subsystem(std::make_unique<MeddledStore>(config, network))->store;
+    std::mutex mutex;
+    std::optional<Peer> known; // guarded by mutex
+    node.on_peer_connected([&](const Peer& peer) {
+        const std::lock_guard lock(mutex);
+        known = peer;
+    });
+    ASSERT_OK(store.put("a", std::string(20000, 'x')));
+    ASSERT_OK(store.put("b", std::string(20000, 'x')));
+    ASSERT_OK(node.start());
+    RawPeer peer(MessageType::Storage);
+    ASSERT_NO_FATAL_FAILURE(peer.connect(node));
+    ASSERT_EQ(peer.next(), hex("02"));
+    peer.send(node, hex("02"));
+    EXPECT_EQ(keys_in(peer.next()), Keys{"a"});
+    EXPECT_EQ(keys_in(peer.next()), Keys{"b"});
+
+    network.rerouted(*known);
+    std::vector<Bytes> got = {peer.next(), peer.next(), peer.next()};
+    EXPECT_EQ(std::erase(got, hex("02")), 1u) << "it did not ask again";
+    EXPECT_EQ(keys_in(got.at(0)), Keys{"a"});
+    EXPECT_EQ(keys_in(got.at(1)), Keys{"b"});
+    node.stop();
+}
+
+// However often it asks.
+TEST_F(StorageReplicationTest, APeerIsServedOnceInAnInterval) {
+    StorageConfig config = mem_storage_config();
+    config.sync_min_interval_ms = 700;
+    StoreNode node(config);
+    ASSERT_OK(node.node.start());
+    RawPeer peer(MessageType::Storage);
+    ASSERT_NO_FATAL_FAILURE(peer.connect(node.node));
+    ASSERT_EQ(peer.next(), hex("02"));
+    const auto began = std::chrono::steady_clock::now();
+    for (int i = 0; i < 20; ++i) {
+        peer.send(node.node, hex("02"));
+    }
+    EXPECT_EQ(peer.next(), hex("03 01 00000000"));
+    peer.send(node.node, hex("02"));
+    EXPECT_EQ(peer.next(), hex("03 01 00000000"));
+    EXPECT_GE(std::chrono::steady_clock::now() - began, 650ms);
+    ASSERT_TRUE(wait_for([&] { return node.store.get_statistics().sync_requests_received == 21; }));
+    EXPECT_EQ(peer.next(100ms), Bytes{});
+}
+
+// A node that stops does not finish a snapshot first, not even one that its peer has room for.
+TEST_F(StorageReplicationTest, StopsInTheMiddleOfASnapshot) {
+    MeddledNetwork network;
+    Node node(RawPeer::config());
+    StorageConfig config = mem_storage_config();
+    config.sync_batch_bytes = StorageConfig::kMinSyncBatchBytes;
+    auto& store = node.add_subsystem(std::make_unique<MeddledStore>(config, network))->store;
+    constexpr std::size_t kEntries = 2000; // a chunk each
+    fill(store, kEntries, StorageConfig::kMinSyncBatchBytes);
+    ASSERT_OK(node.start());
+    RawPeer peer(MessageType::Storage);
+    ASSERT_NO_FATAL_FAILURE(peer.connect(node));
+    ASSERT_EQ(peer.next(), hex("02"));
+    network.swallows = true;
+    peer.send(node, hex("02"));
+    ASSERT_TRUE(wait_for([&] { return store.get_statistics().sync_chunks_sent > 10; }));
+    node.stop();
+    EXPECT_LT(store.get_statistics().sync_chunks_sent, kEntries / 2);
 }
 
 #endif // RATS_STORAGE
