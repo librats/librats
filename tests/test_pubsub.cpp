@@ -101,6 +101,30 @@ TEST(PubSubTest, DeliversAcrossPeers) {
     server.node.stop();
 }
 
+// The subscriptions are the application's and outlive a run of the node; the peers
+// known from that run do not.
+TEST(PubSubTest, ARestartKeepsTopicsButNotPeers) {
+    PubSubNode server(listening_config());
+    PubSubNode client(dialing_config());
+    server.ps->subscribe("weather", [](const PeerId&, const std::string&, ByteView) {});
+    client.ps->subscribe("weather", [](const PeerId&, const std::string&, ByteView) {});
+
+    ASSERT_OK(client.node.start());
+    for (int run = 0; run < 2; ++run) {
+        ASSERT_OK(server.node.start());
+        EXPECT_TRUE(server.ps->peers_for_topic("weather").empty()) << "run " << run;
+        EXPECT_TRUE(server.ps->is_subscribed("weather"));
+        client.node.connect("127.0.0.1", server.node.listen_port());
+        ASSERT_TRUE(wait_for([&] { return server.ps->peers_for_topic("weather").size() == 1; }))
+            << "run " << run;
+        server.node.stop();
+        EXPECT_TRUE(server.ps->peers_for_topic("weather").empty()) << "run " << run;
+        EXPECT_TRUE(server.ps->mesh_peers("weather").empty()) << "run " << run;
+        ASSERT_TRUE(wait_for([&] { return client.node.peer_count() == 0; }));
+    }
+    client.node.stop();
+}
+
 // Only peers subscribed to a topic receive its messages.
 TEST(PubSubTest, RespectsSubscriptions) {
     PubSubNode hub(listening_config());

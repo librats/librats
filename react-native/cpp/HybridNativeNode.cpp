@@ -441,7 +441,7 @@ void HybridNativeNode::listenChannel(
     const std::function<void(const std::string&, const std::string&,
                              const std::shared_ptr<ArrayBuffer>&)>& sink) {
   requireStopped("Listening to a new channel");
-  // The router keeps one handler per channel; a second would replace the first.
+  // One sink per channel: RatsNode.ts fans its messages out to the listeners.
   if (!channels_.insert(channel).second) {
     throw std::logic_error("channel \"" + channel + "\" already has a sink");
   }

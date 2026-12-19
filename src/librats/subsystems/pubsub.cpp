@@ -139,6 +139,15 @@ void PubSub::stop() {
     if (!running_.exchange(false)) return;
     hb_cv_.notify_all();
     if (heartbeat_thread_.joinable()) heartbeat_thread_.join();
+
+    // The peers go with the run, and no disconnect will be heard here for any of
+    // them; the subscriptions are the application's and stay.
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (auto& [name, topic] : topics_) {
+        topic.subscribers.clear();
+        topic.mesh.clear();
+        topic.fanout.clear();
+    }
 }
 
 // ── Local subscription API ────────────────────────────────────────────────────

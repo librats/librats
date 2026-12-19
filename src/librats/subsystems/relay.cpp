@@ -1490,6 +1490,7 @@ void Relay::State::shutdown() {
     links.clear();
     attempts.clear();
     cooldown.clear();
+    serving.clear();
     carried_by.clear();
     avoided.clear();
     outbound_circuits = 0;

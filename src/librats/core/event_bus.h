@@ -27,44 +27,46 @@
  * reactor runs), the same "configure before start" rule the rest of the node uses.
  */
 
+#include "librats/core/handlers.h"
+
 #include <functional>
 #include <mutex>
 #include <typeindex>
 #include <typeinfo>
 #include <unordered_map>
 #include <utility>
-#include <vector>
 
 namespace librats {
 
 class EventBus {
 public:
     /// Register a handler for events of type E. Additive: multiple handlers may
-    /// coexist and all fire (in registration order) for each emitted event.
+    /// coexist and all fire (in registration order) for each emitted event. One
+    /// that a subsystem registers in attach() fires only while the subsystem runs.
     template <class E>
     void on(std::function<void(const E&)> handler) {
         std::lock_guard<std::mutex> lock(mutex_);
-        handlers_[std::type_index(typeid(E))].push_back(
+        handlers_[std::type_index(typeid(E))].add(
             [h = std::move(handler)](const void* e) { h(*static_cast<const E*>(e)); });
     }
 
     /// Publish an event to every handler registered for its type.
     template <class E>
     void emit(const E& event) {
-        std::vector<ErasedHandler> snapshot;
+        Handlers snapshot;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             auto it = handlers_.find(std::type_index(typeid(E)));
             if (it == handlers_.end()) return;
             snapshot = it->second;  // copy under lock, then invoke unlocked
         }
-        for (auto& h : snapshot) h(&event);
+        snapshot.call(&event);
     }
 
 private:
-    using ErasedHandler = std::function<void(const void*)>;
+    using Handlers = HandlerList<const void*>;  // the event, its type erased
     std::mutex mutex_;
-    std::unordered_map<std::type_index, std::vector<ErasedHandler>> handlers_;
+    std::unordered_map<std::type_index, Handlers> handlers_;
 };
 
 } // namespace librats

@@ -1,35 +1,30 @@
 #pragma once
 
-/**
- * @file ping_service.h
- * @brief Liveness + round-trip-time probing, built purely on PeerNetwork.
- *
- * The first real subsystem on the redesigned plugin model — and the template for
- * porting the larger ones. It depends on NOTHING but the PeerNetwork contract:
- * no Node, no reactor internals, no `friend`. Its own thread periodically pings
- * every connected peer; a peer echoes the probe back, letting the sender measure
- * RTT. Easily mocked by handing it a fake PeerNetwork in tests.
- *
- * Wire format (MessageType::Ping payload): [tag:u8][token:8 bytes].
- *   tag 0 = ping, tag 1 = pong. The 8 token bytes are echoed back verbatim, so
- *   the original sender decodes them in its own format (endianness irrelevant).
- */
+// PingService: who is alive, and how far away.
+//
+// Every `interval` it sends each connected peer a probe, which the peer's PingService sends back:
+// the time that took is the round trip. The smallest complete subsystem, and the one to copy from:
+// it knows the node only through its NodeContext, and waits on the node's event loop rather than
+// in a thread of its own.
+//
+// Wire format (MessageType::Ping payload): [tag:u8][token:8 bytes], tag 0 = ping, 1 = pong. A pong
+// carries the token of its ping back as it came, so only the sender ever reads it.
 
-#include "librats/util/rats_export.h"
 #include "librats/node/peer_network.h"
+#include "librats/node/tasks.h"
 #include "librats/peer/peer.h"
 #include "librats/peer/peer_id.h"
+#include "librats/util/rats_export.h"
 
-#include <atomic>
 #include <chrono>
-#include <condition_variable>
-#include <cstdint>
+#include <cstddef>
 #include <mutex>
 #include <optional>
-#include <thread>
 #include <unordered_map>
 
 namespace librats {
+
+class Runtime;
 
 class RATS_API PingService final : public Subsystem {
 public:
@@ -40,27 +35,24 @@ public:
     Status start() override;
     void stop() override;
 
-    /// Most recent measured round-trip time to a peer, if one has been seen.
-    std::optional<std::chrono::milliseconds> last_rtt(const PeerId& id) const;
+    // The last round trip measured to a connected peer, if one has been yet. Any thread.
+    [[nodiscard]] std::optional<std::chrono::milliseconds> last_rtt(const PeerId& id) const;
 
-    /// Number of peers we have received at least one pong from.
-    size_t alive_peer_count() const;
+    // How many of the connected peers have answered a ping. Any thread.
+    [[nodiscard]] std::size_t alive_peer_count() const;
 
 private:
-    void run();                                       ///< own thread: ping loop
+    degitx::async::Task<void> ping_peers(); // runs until cancelled
     void handle(const Peer& peer, ByteView payload);
-    void ping_all();
 
-    PeerNetwork*              network_ = nullptr;
     std::chrono::milliseconds interval_;
-
-    std::thread             thread_;
-    std::atomic<bool>       running_{false};
-    std::mutex              wait_mutex_;
-    std::condition_variable wake_;
+    PeerNetwork* network_ = nullptr;
+    Runtime* runtime_ = nullptr;
 
     mutable std::mutex mutex_;
-    std::unordered_map<PeerId, std::chrono::milliseconds, PeerId::Hash> rtt_;
+    std::unordered_map<PeerId, std::chrono::milliseconds, PeerId::Hash> rtt_; // guarded by mutex_
+
+    std::optional<Tasks> tasks_; // while running
 };
 
 } // namespace librats

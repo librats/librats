@@ -69,7 +69,11 @@ TEST(SubsystemTest, PingServiceMeasuresRtt) {
     EXPECT_GE(server_ping_raw->alive_peer_count(), 1u);
     EXPECT_GE(client_ping_raw->alive_peer_count(), 1u);
 
+    // A peer that has gone is not alive.
     client.stop();
+    EXPECT_EQ(client_ping_raw->alive_peer_count(), 0u);
+    EXPECT_TRUE(wait_for([&] { return server_ping_raw->alive_peer_count() == 0; }));
+    EXPECT_FALSE(server_ping_raw->last_rtt(client.local_id()).has_value());
     server.stop();
 }
 

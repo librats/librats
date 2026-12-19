@@ -246,6 +246,11 @@ void StorageManager::shutdown() {
     DEGITX_LOG_INFO(kLogStorage, "StorageManager shutting down...");
 
     stop_sync_thread();
+    {
+        // The peers go with the node's run, and no disconnect will be heard for them.
+        std::lock_guard<std::mutex> lock(sync_mutex_);
+        peers_.clear();
+    }
 
     // Wake up persistence thread
     {
@@ -1103,7 +1108,11 @@ void StorageManager::schedule_snapshot(const PeerId& peer, bool requested_by_pee
     {
         std::lock_guard<std::mutex> lock(sync_mutex_);
         PeerSync& st = peers_[peer];
-        if (st.streaming || st.owed) return;   // one snapshot at a time, per peer
+        // One snapshot at a time, per peer: one on its way answers the peer's request.
+        // It does not settle a link that fills up meanwhile. Unless the peer is owed
+        // the next snapshot as well, every further write is queued behind this one,
+        // until the node drops the peer as a slow consumer.
+        if (st.owed || (st.streaming && requested_by_peer)) return;
         st.owed = true;
         ++sync_epoch_;
     }
@@ -1166,10 +1175,11 @@ void StorageManager::sync_thread_loop() {
             switch (stream_snapshot_chunk(peer)) {
                 case ChunkResult::Continue: progressed = true; break;
                 case ChunkResult::Blocked:  wake_at = (std::min)(wake_at, now + kBlockedPoll); break;
-                case ChunkResult::Finished: break;
+                // Looked at once more: the peer may be owed the next one already.
+                case ChunkResult::Finished: progressed = true; break;
             }
         }
-        if (progressed) continue;   // more to send and room to send it: no wait
+        if (progressed) continue;   // more to do, and room for it: no wait
 
         std::unique_lock<std::mutex> lock(sync_mutex_);
         if (!sync_running_.load()) return;

@@ -332,13 +332,22 @@ Status Node::start() {
     if (running_.exchange(true)) return Error{Errc::invalid_state, "the node is already running"};
     init_socket_library();
 
+    // Takes down what did come up, the first `started` subsystems among it, in the
+    // order stop() does.
+    const auto fail = [this](Error error, size_t started) -> Status {
+        stop_subsystems(started);
+        running_.store(false);
+        dialer_->stop();
+        close_network();
+        DEGITX_LOG_ERROR(kLogNode, "Node failed to start: {}", error.message());
+        return error;
+    };
+
     dialer_->start();  // a node may be restarted; clear any state from the last run
 
-    if (Status listening = open_listeners(); !listening) {
-        running_.store(false);
-        DEGITX_LOG_ERROR(kLogNode, "Node failed to start: {}", listening.error().message());
-        return listening;
-    }
+    if (Status running = runtime_.start(); !running) return fail(std::move(running).error(), 0);
+    if (Status listening = open_listeners(); !listening)
+        return fail(std::move(listening).error(), 0);
     if (reactors_->has_udp()) {
         reactors_->pick(TransportKind::Udp).on_foreign_datagram(
             [this](ByteView datagram, const Address& from) { reflexive_.on_datagram(datagram, from); });
@@ -353,8 +362,12 @@ Status Node::start() {
     // event/service tables are fully built with no concurrent writes. Once per
     // subsystem for the node's life: what it registers is never cleared, so
     // attaching again on a restart would deliver every event to it twice.
-    NodeContext ctx{*this, events_, services_};
-    for (; attached_ < subsystems_.size(); ++attached_) subsystems_[attached_]->attach(ctx);
+    NodeContext ctx{*this, events_, services_, runtime_};
+    for (; attached_ < subsystems_.size(); ++attached_) {
+        const HandlerGate::Owner owner(subsystems_[attached_]->gate);
+        subsystems_[attached_]->subsystem->attach(ctx);
+    }
+    for (const auto& attached : subsystems_) attached->gate.open();
 
     // Path sampling costs a timer and a look at every peer each interval, so it
     // runs only when asked for: by the config, or by someone listening (a
@@ -367,17 +380,10 @@ Status Node::start() {
 
     // A subsystem the application asked for that cannot run fails the start: a
     // node without the discovery or transfer it was configured with is not the
-    // node that was asked for. What did come up goes down again, in the order
-    // stop() takes it, and the failing subsystem itself has left nothing running.
+    // node that was asked for. The failing subsystem itself has left nothing running.
     for (size_t i = 0; i < subsystems_.size(); ++i) {
-        Status started = subsystems_[i]->start();
-        if (started) continue;
-        for (size_t j = i; j-- > 0;) subsystems_[j]->stop();
-        running_.store(false);
-        dialer_->stop();
-        close_network();
-        DEGITX_LOG_ERROR(kLogNode, "Node failed to start: {}", started.error().message());
-        return started;
+        if (Status started = subsystems_[i]->subsystem->start(); !started)
+            return fail(std::move(started).error(), i);
     }
 
     start_network_monitor();
@@ -395,16 +401,26 @@ void Node::stop() {
     if (!running_.exchange(false)) return;
     dialer_->stop();                        // no more fallback attempts get started
     stop_network_monitor();                 // no more NetworkChanged after this
-    // Stop subsystems in reverse attach order, so a subsystem that depends on an
-    // earlier one (e.g. Bittorrent borrowing DhtDiscovery's DhtClient) tears down
-    // before the dependency it borrowed is itself stopped and destroyed.
-    for (auto it = subsystems_.rbegin(); it != subsystems_.rend(); ++it) (*it)->stop();
+    stop_subsystems(subsystems_.size());
     close_network();
     DEGITX_LOG_INFO(kLogNode, "Node {} stopped", identity_.id.short_hex());
 }
 
+void Node::stop_subsystems(size_t started) {
+    // In reverse attach order, so a subsystem that depends on an earlier one (e.g.
+    // Bittorrent borrowing DhtDiscovery's DhtClient) tears down before the
+    // dependency it borrowed is itself stopped and destroyed.
+    for (size_t i = subsystems_.size(); i-- > 0;) {
+        // Waits for its handlers still running on the reactors, so that stop() has
+        // the subsystem to itself.
+        subsystems_[i]->gate.close();
+        if (i < started) subsystems_[i]->subsystem->stop();
+    }
+}
+
 void Node::close_network() {
     reactors_->stop();                      // join reactors; close connections
+    runtime_.stop();
     {
         std::lock_guard lock(standby_mutex_);
         standbys_.clear();
@@ -608,7 +624,7 @@ void Node::report_dial_failed(const std::string& host, uint16_t port) {
     const auto ip = IpAddress::parse(host);
     if (!ip) return;
     const Address addr{*ip, port};
-    for (auto& cb : dial_failed_) cb(addr);
+    dial_failed_.call(addr);
 }
 
 std::optional<Peer> Node::peer(const PeerId& id) {
@@ -860,13 +876,11 @@ void Node::on_established(Connection& conn) {
         DEGITX_LOG_INFO(kLogNode, "Peer {} connected ({} over {})", conn.remote_id().short_hex(),
                         (conn.role() == ConnRole::Inbound ? "inbound" : "outbound"),
                         to_string(conn.transport()));
-        Peer handle = make_peer(conn.remote_id(), route);
-        for (auto& cb : peer_connected_) cb(handle);
+        peer_connected_.call(make_peer(conn.remote_id(), route));
     } else if (outcome.result == PeerTable::AddResult::Replaced) {
         DEGITX_LOG_INFO(kLogNode, "Peer {} moved to another link (over {})",
                         conn.remote_id().short_hex(), to_string(conn.transport()));
-        Peer handle = make_peer(conn.remote_id(), route);
-        for (auto& cb : peer_rerouted_) cb(handle);
+        peer_rerouted_.call(make_peer(conn.remote_id(), route));
     }
 }
 
@@ -994,8 +1008,7 @@ bool Node::take_over(const PeerId& id, PeerRoute from, bool close_from) {
         if (!conn) return;  // closed meanwhile: its on_closed settles the table
         take_up(*conn);
         send_identify(*conn);
-        Peer handle = make_peer(id, route);
-        for (auto& cb : peer_rerouted_) cb(handle);
+        peer_rerouted_.call(make_peer(id, route));
     });
     return true;
 }
@@ -1066,7 +1079,7 @@ void Node::on_closed(Connection& conn, CloseReason reason) {
         ceilings_.erase(id);
     }
     DEGITX_LOG_INFO(kLogNode, "Peer {} disconnected ({})", id.short_hex(), to_string(reason));
-    for (auto& cb : peer_disconnected_) cb(id, reason);
+    peer_disconnected_.call(id, reason);
 }
 
 void Node::on_writable_changed(Connection& conn, bool writable) {
@@ -1080,8 +1093,7 @@ void Node::on_writable_changed(Connection& conn, bool writable) {
     // already answered by send() returning false at the moment it happens, so an
     // event for it would tell the caller what it has just been told.
     if (!writable) return;
-    Peer handle = make_peer(conn.remote_id(), route);
-    for (auto& cb : peer_writable_) cb(handle);
+    peer_writable_.call(make_peer(conn.remote_id(), route));
 }
 
 void Node::on_path_sample(Connection& conn, const PathStats& stats) {
@@ -1090,16 +1102,14 @@ void Node::on_path_sample(Connection& conn, const PathStats& stats) {
     // A connection that lost the duplicate race is still sampled until it is
     // gone; only the peer's live route speaks for the peer.
     if (!peers_.set_path(conn.remote_id(), route, stats) || peer_path_.empty()) return;
-    Peer handle = make_peer(conn.remote_id(), route);
-    for (auto& cb : peer_path_) cb(handle, stats);
+    peer_path_.call(make_peer(conn.remote_id(), route), stats);
 }
 
 void Node::on_live_outcome(Connection& conn, const LiveOutcome& outcome) {
     if (conn.remote_id().is_zero()) return;
     // Whichever of a peer's links the message went on: it was sent to the peer.
-    Peer handle = make_peer(conn.remote_id(), PeerRoute{conn.reactor_index(), conn.id()});
-    for (auto& [type, cb] : live_outcome_)
-        if (type == outcome.type) cb(handle, outcome.tag, outcome.delivered);
+    live_outcome_.call(make_peer(conn.remote_id(), PeerRoute{conn.reactor_index(), conn.id()}),
+                       outcome);
 }
 
 void Node::on_moved(Connection& conn) {
@@ -1115,8 +1125,7 @@ void Node::on_moved(Connection& conn) {
     // Only the peer's live link speaks for it: a duplicate on its way out moving
     // tells nobody anything.
     if (peers_.route(conn.remote_id()) != route) return;
-    Peer handle = make_peer(conn.remote_id(), route);
-    for (auto& cb : peer_moved_) cb(handle);
+    peer_moved_.call(make_peer(conn.remote_id(), route));
 }
 
 void Node::on_dial_aborted(uint8_t reactor_index, ConnId id,

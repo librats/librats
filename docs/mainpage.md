@@ -64,6 +64,7 @@ int main() {
 - librats::Peer / librats::PeerId / librats::PeerInfo — peer identity and handles
 - librats::Subsystem / librats::PeerNetwork — the contract every subsystem builds on
 - librats::EventBus / librats::ServiceRegistry — node-scoped coordination buses
+- librats::Runtime / librats::Tasks — the node's event loop and thread pool, and the coroutines a subsystem runs on them
 - librats::MessageType — inner-message kinds on the wire
 
 ## Messaging surfaces

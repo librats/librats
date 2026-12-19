@@ -43,6 +43,7 @@
 #include "librats/transport/connection.h"      // ConnectionDelegate
 #include "librats/transport/reactor_pool.h"
 #include "librats/core/address.h"
+#include "librats/core/handlers.h"
 #include "librats/core/result.h"
 #include "librats/peer/peer_table.h"
 #include "librats/peer/peer_id.h"
@@ -102,7 +103,8 @@ public:
     T* add_subsystem(std::unique_ptr<T> subsystem) {
         static_assert(std::is_base_of<Subsystem, T>::value, "T must derive from Subsystem");
         T* raw = subsystem.get();
-        subsystems_.push_back(std::move(subsystem));  // upcast to unique_ptr<Subsystem>
+        subsystems_.push_back(std::make_unique<Attached>());
+        subsystems_.back()->subsystem = std::move(subsystem);  // upcast to unique_ptr<Subsystem>
         return raw;
     }
 
@@ -259,33 +261,35 @@ public:
     // — events (register before start(); invoked on a reactor thread). Multiple
     //   listeners are supported, so subsystems and the app can both subscribe. —
     /// Subscribe to peer-connected events. The handler runs on a reactor thread.
-    void on_peer_connected(PeerNetwork::PeerEventHandler cb) override { peer_connected_.push_back(std::move(cb)); }
+    void on_peer_connected(PeerNetwork::PeerEventHandler cb) override { peer_connected_.add(std::move(cb)); }
     /// Subscribe to peer-disconnected events. The handler runs on a reactor thread.
-    void on_peer_disconnected(PeerNetwork::PeerDisconnectHandler cb) override { peer_disconnected_.push_back(std::move(cb)); }
+    void on_peer_disconnected(PeerNetwork::PeerDisconnectHandler cb) override { peer_disconnected_.add(std::move(cb)); }
     /// Subscribe to failed-outbound-dial events. The handler runs on a reactor thread.
-    void on_dial_failed(PeerNetwork::DialFailedHandler cb) override { dial_failed_.push_back(std::move(cb)); }
+    void on_dial_failed(PeerNetwork::DialFailedHandler cb) override { dial_failed_.add(std::move(cb)); }
     /// Subscribe to "this peer can be written to again" — fired when a peer whose
     /// send queue had filled past its mark has drained back under it. The other
     /// half of send() returning false; an application that never checks that
     /// return never needs this. The handler runs on a reactor thread.
-    void on_peer_writable(PeerNetwork::PeerEventHandler cb) override { peer_writable_.push_back(std::move(cb)); }
+    void on_peer_writable(PeerNetwork::PeerEventHandler cb) override { peer_writable_.add(std::move(cb)); }
     /// Subscribe to "this peer's traffic moved to another connection" (see
     /// PeerNetwork::on_peer_rerouted). The handler runs on a reactor thread.
-    void on_peer_rerouted(PeerNetwork::PeerEventHandler cb) override { peer_rerouted_.push_back(std::move(cb)); }
+    void on_peer_rerouted(PeerNetwork::PeerEventHandler cb) override { peer_rerouted_.add(std::move(cb)); }
     /// Subscribe to "the path to this peer changed: one end moved" (see
     /// PeerNetwork::on_peer_moved). The handler runs on a reactor thread.
-    void on_peer_moved(PeerNetwork::PeerEventHandler cb) override { peer_moved_.push_back(std::move(cb)); }
+    void on_peer_moved(PeerNetwork::PeerEventHandler cb) override { peer_moved_.add(std::move(cb)); }
     /// Subscribe to periodic path samples of every connected peer (see PathStats):
     /// the estimate to size a live sender to, the queue in front of its next
     /// message, round trip and loss. Registering turns sampling on, every
     /// NodeConfig::path_sample_ms (100 ms if that is 0). The handler runs on a
     /// reactor thread, once per peer per interval, so keep it cheap.
-    void on_peer_path(PeerNetwork::PeerPathHandler cb) override { peer_path_.push_back(std::move(cb)); }
+    void on_peer_path(PeerNetwork::PeerPathHandler cb) override { peer_path_.add(std::move(cb)); }
     /// Subscribe to what becomes of the live messages of `type` sent with a tag
     /// (SendOptions::tag): delivered, or given up on. The handler runs on a
     /// reactor thread, once per tagged message per peer it went to.
     void on_live_outcome(MessageType type, PeerNetwork::LiveOutcomeHandler cb) override {
-        live_outcome_.emplace_back(type, std::move(cb));
+        live_outcome_.add([type, cb = std::move(cb)](const Peer& peer, const LiveOutcome& outcome) {
+            if (outcome.type == type) cb(peer, outcome.tag, outcome.delivered);
+        });
     }
     /// The latest path sample for a peer — safe from any thread. nullopt when the
     /// peer is not connected, no sample has been taken yet, or sampling is off
@@ -301,7 +305,7 @@ public:
     //     if (auto* j = node.json()) j->on("chat", …);
     template <class T>
     T* subsystem() noexcept {
-        for (auto& s : subsystems_) if (auto* p = dynamic_cast<T*>(s.get())) return p;
+        for (auto& a : subsystems_) if (auto* p = dynamic_cast<T*>(a->subsystem.get())) return p;
         return nullptr;
     }
     /// The JSON messaging module if one was attached (add_subsystem<MessageJson>),
@@ -333,6 +337,9 @@ private:
     void on_dial_aborted(uint8_t reactor_index, ConnId id,
                          const std::string& host, uint16_t port) override;
 
+    /// Stop the first `started` subsystems, in reverse, and let no handler of any of
+    /// them run from here on.
+    void stop_subsystems(size_t started);
     /// Open the listeners the config asks for, keeping both transports on one
     /// port. Sets listen_socket_/udp_socket_/listen_port_/transports_.
     Status open_listeners();
@@ -397,14 +404,19 @@ private:
     MessageRouter                     router_;
     EventBus                          events_;      ///< host/cross-module notifications
     ServiceRegistry                   services_;    ///< capability lookup between modules
+    Runtime                           runtime_;     ///< event loop and pool shared by the subsystems
     std::unique_ptr<ReactorPool>      reactors_;
     std::unique_ptr<Dialer>           dialer_;      ///< transport choice + fallback race
 
-    std::vector<std::unique_ptr<Subsystem>> subsystems_;
+    struct Attached {
+        std::unique_ptr<Subsystem> subsystem;
+        HandlerGate                gate;  ///< for what attach() registered: open while it runs
+    };
+    std::vector<std::unique_ptr<Attached>> subsystems_;
     /// How many of subsystems_ have been attached. What attach() registers
     /// (handlers, event subscriptions, services) lives as long as the node, so a
     /// restart must not attach again — only one added since the last start.
-    size_t                                  attached_ = 0;
+    size_t                                 attached_ = 0;
 
     // Host network-change watch. The monitor signals on its own thread; the
     // maintenance thread does the (possibly blocking) EventBus emit off it, so
@@ -424,14 +436,14 @@ private:
     std::atomic<bool>   running_{false};
     std::atomic<size_t> max_peers_{0};  ///< established-peer cap; 0 = unlimited
 
-    std::vector<PeerNetwork::PeerEventHandler>      peer_connected_;
-    std::vector<PeerNetwork::PeerDisconnectHandler> peer_disconnected_;
-    std::vector<PeerNetwork::DialFailedHandler>     dial_failed_;
-    std::vector<PeerNetwork::PeerEventHandler>      peer_writable_;
-    std::vector<PeerNetwork::PeerEventHandler>      peer_rerouted_;
-    std::vector<PeerNetwork::PeerEventHandler>      peer_moved_;
-    std::vector<PeerNetwork::PeerPathHandler>       peer_path_;
-    std::vector<std::pair<MessageType, PeerNetwork::LiveOutcomeHandler>> live_outcome_;
+    HandlerList<const Peer&>                     peer_connected_;
+    HandlerList<const PeerId&, CloseReason>      peer_disconnected_;
+    HandlerList<const Address&>                  dial_failed_;
+    HandlerList<const Peer&>                     peer_writable_;
+    HandlerList<const Peer&>                     peer_rerouted_;
+    HandlerList<const Peer&>                     peer_moved_;
+    HandlerList<const Peer&, const PathStats&>   peer_path_;
+    HandlerList<const Peer&, const LiveOutcome&> live_outcome_;
 
     // Standbys by peer: what a duplicate connection the peer table turned down
     // is, while it is held (hold_standby).

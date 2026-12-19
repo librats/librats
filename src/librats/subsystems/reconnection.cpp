@@ -136,6 +136,12 @@ void ReconnectionService::stop() {
     wake_.notify_all();
     if (thread_.joinable()) thread_.join();
     if (book_) save_book();
+
+    // What becomes of the peers and the dials of this run is not heard here any
+    // more: the next one starts with none connected and none in flight.
+    std::lock_guard<std::mutex> lock(mutex_);
+    known_.clear();
+    for (auto& [address, target] : targets_) target.dialing = false;
 }
 
 // A successful connection. Two jobs: record the address in the book, and — the

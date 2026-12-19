@@ -79,8 +79,9 @@ public:
     virtual bool                broadcast(MessageType type, ByteView payload, SendOptions options = {}) = 0;
     virtual std::vector<PeerId>  connected_peers() const = 0;
     virtual std::vector<PeerInfo> peers() const = 0;  ///< snapshot incl. dialable addresses
+    /// Messages of `type`. Additive, as every handler here.
     virtual void                on(MessageType type, MessageHandler handler) = 0;
-    /// on(), with each message's deadline. One handler per type, of either kind.
+    /// on(), with each message's deadline.
     /// Default: every deadline the epoch, all a mock that merely moves messages
     /// can say.
     virtual void on_with_deadline(MessageType type, DeadlineMessageHandler handler) {
@@ -165,15 +166,21 @@ public:
     virtual void on_live_outcome(MessageType /*type*/, LiveOutcomeHandler /*handler*/) {}
 };
 
-struct NodeContext;  // node/node_context.h — bundles network + events + services
+struct NodeContext;  // node/node_context.h — bundles what follows
 
 /// A pluggable network subsystem. Owns its own threads/sockets if it needs them;
 /// reaches the rest of the node only through the NodeContext it is attached to
 /// (the peer mesh via ctx.network, host events via ctx.events, sibling modules via
-/// ctx.services). A subsystem is mocked in tests by faking those interfaces.
+/// ctx.services, the node's event loop and threads via ctx.runtime). A subsystem is
+/// mocked in tests by faking those interfaces.
 ///
 /// attach() is called once, at the first start() after the subsystem was added;
 /// start() and stop() then pair up for every run of a node that is restarted.
+///
+/// The handlers registered in attach() run only while the node does:
+///   - one may be called before start(), since the network is up by then;
+///   - when stop() is called, none is running any more and none will, so nothing
+///     is heard of the peers the node then disconnects: stop() forgets them.
 ///
 /// start() reports a subsystem that cannot run (its socket cannot be bound, its
 /// directory cannot be created, …) as an error, which fails Node::start(): the

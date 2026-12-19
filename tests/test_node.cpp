@@ -588,6 +588,78 @@ TEST(NodeTest, RestartAttachesEachSubsystemOnce) {
     EXPECT_EQ(late->connected.load(), 2);
 }
 
+// stop() has the subsystem to itself: its handlers have ended by then, one that was
+// in the middle of something included, and none runs afterwards — not even for the
+// peers the node disconnects on its way down. The next run hears everything again.
+TEST(NodeTest, NoHandlerRunsOnceASubsystemIsStopped) {
+    struct Listening final : Subsystem {
+        std::atomic<bool> entered{false}, inside{false}, stopped{false};
+        std::atomic<int>  during_stop{0}, after_stop{0}, messages{0}, disconnects{0};
+        void attach(NodeContext& ctx) override {
+            ctx.network.on(MessageType::Typed, [this](const Peer&, ByteView) {
+                inside = true;
+                ++messages;
+                if (stopped) ++after_stop;
+                if (!entered.exchange(true)) std::this_thread::sleep_for(200ms);
+                inside = false;
+            });
+            ctx.network.on_peer_disconnected([this](const PeerId&, CloseReason) { ++disconnects; });
+        }
+        Status start() override {
+            stopped = false;
+            return {};
+        }
+        void stop() override {
+            if (inside) ++during_stop;
+            stopped = true;
+        }
+    };
+
+    Node server(server_config());
+    Node client(client_config());
+    auto* listening = server.add_subsystem(std::make_unique<Listening>());
+    std::atomic<int> app_disconnects{0};
+    server.on_peer_disconnected([&](const PeerId&, CloseReason) { ++app_disconnects; });
+    ASSERT_OK(client.start());
+    for (int run = 1; run <= 2; ++run) {
+        listening->entered = false;
+        ASSERT_OK(server.start());
+        client.connect("127.0.0.1", server.listen_port());
+        ASSERT_TRUE(wait_for([&] { return client.peer_count() == 1 && server.peer_count() == 1; }));
+        for (int i = 0; i < 100; ++i)
+            client.send(server.local_id(), MessageType::Typed, ByteView(std::string("hi")));
+        ASSERT_TRUE(wait_for([&] { return listening->entered.load(); }));
+        server.stop();
+
+        EXPECT_EQ(listening->during_stop.load(), 0);
+        EXPECT_EQ(listening->after_stop.load(), 0);
+        EXPECT_EQ(listening->disconnects.load(), 0);
+        EXPECT_EQ(app_disconnects.load(), run) << "the application's own run as long as the node does";
+        ASSERT_TRUE(wait_for([&] { return client.peer_count() == 0; }));
+    }
+    client.stop();
+}
+
+// Every handler of a channel or a message type runs: a second one used to take the
+// first one's place, against what the API says.
+TEST(NodeTest, SeveralHandlersOfOneKindAllRun) {
+    Node server(server_config());
+    Node client(client_config());
+    std::atomic<int> chat{0}, typed{0};
+    for (int i = 0; i < 2; ++i) {
+        server.on("chat", [&](const Peer&, ByteView) { ++chat; });
+        server.on(MessageType::Typed, [&](const Peer&, ByteView) { ++typed; });
+    }
+    server.on_with_deadline(MessageType::Typed, [&](const Peer&, ByteView, Deadline) { ++typed; });
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
+    client.connect("127.0.0.1", server.listen_port());
+    ASSERT_TRUE(wait_for([&] { return client.peer_count() == 1; }));
+    client.send(server.local_id(), "chat", ByteView(std::string("hi")));
+    client.send(server.local_id(), MessageType::Typed, ByteView(std::string("hi")));
+    EXPECT_TRUE(wait_for([&] { return chat.load() == 2 && typed.load() == 3; }));
+}
+
 // A bind that no other port would fix fails start() with the OS's reason and the
 // address it was for, instead of a bare false.
 TEST(NodeTest, StartReportsTheBindError) {
@@ -617,9 +689,11 @@ TEST(NodeTest, StartTwiceIsAnInvalidState) {
 // the cause is gone the same node starts.
 TEST(NodeTest, ASubsystemThatCannotStartFailsTheStart) {
     struct Recording final : Subsystem {
-        std::atomic<int> starts{0}, stops{0};
+        std::atomic<int> starts{0}, stops{0}, events{0};
         bool fail = false;
-        void attach(NodeContext&) override {}
+        void attach(NodeContext& ctx) override {
+            ctx.events.on<int>([this](const int&) { ++events; });
+        }
         Status start() override {
             if (fail) return Error{Errc::address_in_use, "test: port taken"};
             ++starts;
@@ -644,12 +718,19 @@ TEST(NodeTest, ASubsystemThatCannotStartFailsTheStart) {
     EXPECT_EQ(after->starts.load(), 0);
     EXPECT_EQ(after->stops.load(), 0);
     EXPECT_EQ(node.transports(), 0) << "the listeners are closed";
+    node.events().emit(1);
+    EXPECT_EQ(before->events + failing->events + after->events, 0)
+        << "nor does any of them hear anything, the ones never started included";
 
     failing->fail = false;
     ASSERT_OK(node.start());
     EXPECT_EQ(before->starts.load(), 2);
     EXPECT_EQ(failing->starts.load(), 1);
     EXPECT_EQ(after->starts.load(), 1);
+    node.events().emit(1);
+    EXPECT_EQ(before->events.load(), 1);
+    EXPECT_EQ(failing->events.load(), 1);
+    EXPECT_EQ(after->events.load(), 1);
     node.stop();
     EXPECT_EQ(before->stops.load(), 2);
     EXPECT_EQ(after->stops.load(), 1);

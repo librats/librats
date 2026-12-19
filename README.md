@@ -781,6 +781,7 @@ this API on the same node.
 ├──────────────────────────────────────────────────────────────────┤
 │ Node core                                                         │
 │   peer directory · message router · dialer · EventBus · services  │
+│   Runtime: one control event loop and a small thread pool         │
 ├──────────────────────────────────────────────────────────────────┤
 │ Security  — Noise_XX (Curve25519 + ChaCha20-Poly1305) / plaintext │
 │             over a self-certifying PeerId                          │

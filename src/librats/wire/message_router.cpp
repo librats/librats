@@ -23,39 +23,26 @@ void MessageRouter::on_channel(std::string_view name, Handler handler) {
                         existing->second, id);
     }
     channel_names_[id] = std::string(name);
-    by_channel_[id] = std::move(handler);
+    by_channel_[id].add(std::move(handler));
 }
 
 void MessageRouter::on_type(MessageType type, Handler handler) {
-    by_type_with_deadline_[static_cast<uint8_t>(type)] = nullptr;
-    by_type_[static_cast<uint8_t>(type)] = std::move(handler);
+    on_type(type, [handler = std::move(handler)](const Peer& peer, ByteView payload, Deadline) {
+        handler(peer, payload);
+    });
 }
 
 void MessageRouter::on_type(MessageType type, DeadlineHandler handler) {
-    by_type_[static_cast<uint8_t>(type)] = nullptr;
-    by_type_with_deadline_[static_cast<uint8_t>(type)] = std::move(handler);
+    by_type_[static_cast<uint8_t>(type)].add(std::move(handler));
 }
 
 bool MessageRouter::dispatch(const Peer& peer, const Frame& frame) const {
     if (frame.header.type == MessageType::App) {
-        auto it = by_channel_.find(frame.header.channel);
-        if (it == by_channel_.end()) {
-            return false;
-        }
-        it->second(peer, frame.payload);
-        return true;
+        const auto it = by_channel_.find(frame.header.channel);
+        return it != by_channel_.end() && it->second.call(peer, frame.payload);
     }
     const auto type = static_cast<uint8_t>(frame.header.type);
-    if (const auto& handler = by_type_with_deadline_[type]) {
-        handler(peer, frame.payload, frame.deadline);
-        return true;
-    }
-    const auto& handler = by_type_[type];
-    if (!handler) {
-        return false;
-    }
-    handler(peer, frame.payload);
-    return true;
+    return by_type_[type].call(peer, frame.payload, frame.deadline);
 }
 
 } // namespace librats

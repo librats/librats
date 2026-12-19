@@ -266,6 +266,8 @@ set(LIBRARY_SOURCES
     src/librats/core/timer_queue.h
     src/librats/core/notifier.h
     src/librats/core/event_bus.h
+    src/librats/core/handlers.h
+    src/librats/core/handlers.cpp
     src/librats/core/service_registry.h
     src/librats/core/log.h
     src/librats/core/log_output.h
@@ -358,6 +360,10 @@ set(LIBRARY_SOURCES
     src/librats/node/config.h
     src/librats/node/host_events.h
     src/librats/node/node_context.h
+    src/librats/node/runtime.h
+    src/librats/node/runtime.cpp
+    src/librats/node/tasks.h
+    src/librats/node/tasks.cpp
     src/librats/node/peer_network.h
     src/librats/node/node.h
     src/librats/node/node.cpp
@@ -590,7 +596,7 @@ target_link_libraries(rats PUBLIC Threads::Threads)
 # no more of libdegitx than it needs; the installed ratsConfig.cmake asks for the same
 # list. PUBLIC for the static library, whose consumers link libdegitx themselves;
 # PRIVATE for the shared one, which contains its copy.
-set(RATS_DEGITX_COMPONENTS bencode core crypto json log net sys)
+set(RATS_DEGITX_COMPONENTS async bencode core crypto json log net sys)
 list(TRANSFORM RATS_DEGITX_COMPONENTS PREPEND "degitx::" OUTPUT_VARIABLE _rats_degitx_targets)
 if(RATS_SHARED_LIBRARY)
     target_link_libraries(rats PRIVATE ${_rats_degitx_targets})
@@ -824,6 +830,8 @@ if(RATS_BUILD_TESTS)
         tests/test_identify.cpp
         tests/test_persistence.cpp
         tests/test_event_bus.cpp
+        tests/test_handlers.cpp
+        tests/test_runtime.cpp
         tests/test_subsystem.cpp
         tests/test_pubsub.cpp
         tests/test_peer_exchange.cpp
