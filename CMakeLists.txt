@@ -116,6 +116,7 @@ option(RATS_BUILD_EXAMPLES "Build the examples/ programs" OFF)
 option(RATS_BUILD_TESTS "Build unit tests" ON)
 option(RATS_ENABLE_ASAN "Enable AddressSanitizer" OFF)
 option(RATS_ENABLE_TSAN "Enable ThreadSanitizer" OFF)
+option(RATS_ENABLE_UBSAN "Enable UndefinedBehaviorSanitizer (alone, or with ASAN or TSAN)" OFF)
 option(RATS_BINDINGS "Enable bindings" ON)
 option(RATS_CROSSCOMPILING "Force cross-compilation flags" OFF)
 option(RATS_SHARED_LIBRARY "Build as shared library" OFF)
@@ -126,6 +127,10 @@ option(RATS_STORAGE "Enable distributed storage module" OFF)
 # Off by default, so a newer compiler's new warning never breaks a consumer's build; CI turns
 # it on. The embedded libdegitx follows it.
 option(RATS_WARNINGS_AS_ERRORS "Treat compiler warnings in librats' own targets as errors" OFF)
+
+if(RATS_ENABLE_UBSAN AND MSVC AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    message(FATAL_ERROR "RATS_ENABLE_UBSAN: MSVC has no UndefinedBehaviorSanitizer, use GCC or Clang")
+endif()
 
 # RATS_SEARCH_FEATURES used to switch on BitTorrent and the DHT spider together.
 # It is gone; say so instead of quietly building without what it used to bring.
@@ -227,12 +232,15 @@ if(NOT TARGET degitx::core)
     endif()
 
     # libdegitx applies sanitizers per target and never reads the global flags that
-    # RATS_ENABLE_ASAN / RATS_ENABLE_TSAN set further down, so pass the choice on.
+    # the RATS_ENABLE_*SAN options set further down, so pass the choice on.
     # MSVC refuses to link instrumented and uninstrumented objects together.
     if(RATS_ENABLE_ASAN)
         set(DEGITX_SANITIZE address)
     elseif(RATS_ENABLE_TSAN)
         set(DEGITX_SANITIZE thread)
+    endif()
+    if(RATS_ENABLE_UBSAN)
+        list(APPEND DEGITX_SANITIZE undefined)
     endif()
 
     set(DEGITX_WARNINGS_AS_ERRORS ${RATS_WARNINGS_AS_ERRORS})
@@ -740,6 +748,18 @@ if(RATS_ENABLE_TSAN)
     else()
         message(WARNING "ThreadSanitizer is only supported by GCC/Clang compilers")
     endif()
+endif()
+
+# UndefinedBehaviorSanitizer configuration. By default it only prints what it found and goes
+# on, and the tests would pass: -fno-sanitize-recover makes a finding end the program.
+if(RATS_ENABLE_UBSAN)
+    set(UBSAN_FLAGS "-fsanitize=undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer -g")
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${UBSAN_FLAGS}")
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${UBSAN_FLAGS}")
+    set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} ${UBSAN_FLAGS}")
+    set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} ${UBSAN_FLAGS}")
+
+    message(STATUS "UndefinedBehaviorSanitizer enabled")
 endif()
 
 if(RATS_BUILD_TESTS)

@@ -119,6 +119,7 @@ enabled with `rats_enable_*()` before `rats_start()`, and fallible calls return
 | `RATS_DHT_SPIDER` | Enable DHT spider mode (info-hash crawler) — default OFF |
 | `RATS_SHARED_LIBRARY` / `RATS_STATIC_LIBRARY` | Library linkage — default static |
 | `RATS_ENABLE_ASAN` / `RATS_ENABLE_TSAN` | Sanitizer builds (mutually exclusive) — default OFF |
+| `RATS_ENABLE_UBSAN` | UndefinedBehaviorSanitizer build (GCC/Clang), alone or with one of the two above — default OFF |
 
 ## License
 

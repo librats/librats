@@ -929,6 +929,7 @@ cmake .. -DCMAKE_BUILD_TYPE=Release
 | `RATS_BUILD_EXAMPLES` | `OFF` | Build the `examples/` programs |
 | `RATS_ENABLE_ASAN` | `OFF` | Enable AddressSanitizer for memory debugging |
 | `RATS_ENABLE_TSAN` | `OFF` | Enable ThreadSanitizer for data-race debugging |
+| `RATS_ENABLE_UBSAN` | `OFF` | Enable UndefinedBehaviorSanitizer (GCC/Clang), alone or with ASan or TSan |
 | `RATS_WARNINGS_AS_ERRORS` | `OFF` | Treat compiler warnings as errors in librats and the embedded libdegitx (CI turns it on) |
 | `RATS_BINDINGS` | `ON` | Build the C API bindings for FFI support |
 | `RATS_CROSSCOMPILING` | `OFF` | Force cross-compilation flags |

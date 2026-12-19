@@ -78,6 +78,7 @@ ctest --output-on-failure
 | `RATS_BUILD_EXAMPLES` | `OFF` | Build the `examples/` programs |
 | `RATS_ENABLE_ASAN` | `OFF` | Enable AddressSanitizer |
 | `RATS_ENABLE_TSAN` | `OFF` | Enable ThreadSanitizer (mutually exclusive with ASAN) |
+| `RATS_ENABLE_UBSAN` | `OFF` | Enable UndefinedBehaviorSanitizer (GCC/Clang), alone or with ASAN or TSAN |
 | `RATS_WARNINGS_AS_ERRORS` | `OFF` | Treat compiler warnings as errors (CI turns it on) |
 | `RATS_BINDINGS` | `ON` | Enable C API bindings |
 | `RATS_INSTALL` | `ON` | Generate install/export targets (`find_package(rats)`) |
@@ -96,6 +97,18 @@ For debugging memory issues:
 cmake .. -DCMAKE_BUILD_TYPE=Debug -DRATS_ENABLE_ASAN=ON
 cmake --build .
 ```
+
+### Build with UndefinedBehaviorSanitizer
+
+The first finding ends the program, so a test that meets one fails:
+
+```bash
+cmake .. -DCMAKE_BUILD_TYPE=RelWithDebInfo -DRATS_ENABLE_UBSAN=ON
+cmake --build .
+```
+
+It needs GCC or Clang with its runtime library: MSVC has none, and MinGW usually comes without it.
+Build it optimised, as an unoptimised build is slow enough on a phone for tests of timing to fail.
 
 ## Code Style Guidelines
 
