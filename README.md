@@ -933,7 +933,7 @@ cmake .. -DCMAKE_BUILD_TYPE=Release
 | `RATS_WARNINGS_AS_ERRORS` | `OFF` | Treat compiler warnings as errors in librats and the embedded libdegitx (CI turns it on) |
 | `RATS_BINDINGS` | `ON` | Build the C API bindings for FFI support |
 | `RATS_CROSSCOMPILING` | `OFF` | Force cross-compilation flags |
-| `RATS_SHARED_LIBRARY` | `OFF` | Build as shared library (.dll/.so/.dylib) |
+| `RATS_SHARED_LIBRARY` | `OFF` | Build as shared library (.dll/.so/.dylib), for use through the C API; turns tests, client and examples off |
 | `RATS_STATIC_LIBRARY` | `ON` | Build as static library (.a/.lib) |
 | `RATS_BITTORRENT` | `OFF` | Enable the BitTorrent client: the `Bittorrent` subsystem and `rats_bt_*` in the C API |
 | `RATS_DHT_SPIDER` | `OFF` | Enable DHT spider mode, an info-hash crawler (`DhtClient::set_spider_mode` and the rest of the `spider_*` calls) |

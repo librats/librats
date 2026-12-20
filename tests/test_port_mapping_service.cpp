@@ -444,7 +444,8 @@ TEST_F(PortMappingServiceTest, EitherWayIsEnough) {
     router_.set(fall_silent);
     other_router_.set([&](Router& router) {
         router.found = Status{};
-        router.tcp_refused = router.udp_refused = std::nullopt;
+        router.tcp_refused.reset();
+        router.udp_refused.reset();
     });
     advance(30min);
     EXPECT_EQ(service_->mapped_public_address(kUdp), (Address{kOutside, 50000}));

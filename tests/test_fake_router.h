@@ -202,18 +202,20 @@ private:
             co_return co_await exchange.respond({.status = 404}, "");
         }
         const std::string action = header.substr(prefix.size(), header.size() - prefix.size() - 1);
-        const auto [fault, answer] = act(action, body);
+        // Not a structured binding: GCC takes one that lives in a coroutine for uninitialized.
+        const auto reply = act(action, body);
         if (action == slow_action) {
             DEGITX_CO_TRY(co_await degitx::async::sleep_for(slow_time));
         }
-        if (fault != 0) {
+        if (reply.first != 0) {
             co_return co_await exchange.respond(
                 {.status = 500}, std::format("<s:Fault><detail><UPnPError><errorCode>{}</errorCode>"
                                              "</UPnPError></detail></s:Fault>",
-                                             fault));
+                                             reply.first));
         }
         co_return co_await exchange.respond(
-            {}, std::format("<s:Body><u:{0}Response>{1}</u:{0}Response></s:Body>", action, answer));
+            {}, std::format("<s:Body><u:{0}Response>{1}</u:{0}Response></s:Body>", action,
+                            reply.second));
     }
 
     [[nodiscard]] std::string description() const {

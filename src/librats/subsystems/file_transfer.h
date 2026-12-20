@@ -233,7 +233,7 @@ private:
     [[nodiscard]] Transfers::iterator first_with(const PeerId& peer);
     void add(const std::shared_ptr<Transfer>& transfer);
     void wake(Transfer& transfer);
-    bool turn(Transfer& transfer, bool pause);
+    bool turn(Transfer& transfer, bool pause, bool by_peer);
     void finish(Transfer& transfer, State outcome, std::string why);
 
     void submit(std::shared_ptr<Transfer> transfer);
@@ -243,6 +243,7 @@ private:
     // On the pool, for one transfer one at a time. Those that answer bool say whether there is more
     // to do at once.
     bool step(Transfer& transfer);
+    void tell_pause(Transfer& transfer);
     bool send_some(Outgoing& t);
     [[nodiscard]] bool may_send(const Outgoing& transfer) const;
     Result<std::size_t> send_chunk(Outgoing& t, Bytes& buffer);

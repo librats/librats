@@ -11,7 +11,12 @@ namespace {
 #ifdef _WIN32
 inline bool would_block() { return WSAGetLastError() == WSAEWOULDBLOCK; }
 #else
-inline bool would_block() { return errno == EAGAIN || errno == EWOULDBLOCK; }
+inline bool would_block() {
+#if EAGAIN != EWOULDBLOCK // where they are the same, GCC warns of comparing with both
+    if (errno == EWOULDBLOCK) return true;
+#endif
+    return errno == EAGAIN;
+}
 #endif
 
 } // namespace

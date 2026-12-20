@@ -1518,7 +1518,8 @@ TEST(FilexferTest, OnCompleteIsTheLastWord) {
 // The pause overtakes the answer to the offer, which is given on another thread.
 TEST(FilexferTest, AcceptedAndPausedAtOnce) {
     const std::string src = librats_test::scratch_name("ft_ap_src"), dst = librats_test::scratch_name("ft_ap_dst");
-    const auto content = make_pattern(300 * 1024);
+    // More than the window: all of a smaller file may be on its way before the pause arrives.
+    const auto content = make_pattern(6 * 1024 * 1024);
     ASSERT_OK(test::write_file(src, content));
     Pair p = make_pair();
     std::atomic<bool> done{false}, ok{false}, paused{false};
@@ -1534,6 +1535,35 @@ TEST(FilexferTest, AcceptedAndPausedAtOnce) {
     ASSERT_TRUE(wait_for([&] { return paused.load(); }));
     // Paused there too, and not before long: a resume from that side is then accepted.
     EXPECT_TRUE(wait_for([&] { return p.send->resume(p.server->local_id(), *id).has_value(); }));
+    EXPECT_TRUE(wait_for([&] { return done.load(); }));
+    EXPECT_TRUE(ok.load());
+    EXPECT_EQ(read_all(dst), content);
+    test::remove(src);
+    test::remove(dst);
+}
+
+// The same with the answer sure to be on its way already: the pool gave it to the network thread,
+// which is here, in the offer's handler. The pause must not go out before it, or it is lost.
+TEST(FilexferTest, APauseDoesNotOvertakeTheAnswer) {
+    const std::string src = librats_test::scratch_name("ft_po_src"), dst = librats_test::scratch_name("ft_po_dst");
+    const auto content = make_pattern(12 * 1024 * 1024); // more than the window: it cannot end before the pause
+    ASSERT_OK(test::write_file(src, content));
+    Pair p = make_pair();
+    std::atomic<bool> done{false}, ok{false}, paused{false};
+    p.recv->on_offer([&](const FileTransfer::Offer& o) {
+        EXPECT_OK(p.recv->accept(o.from, o.id, dst));
+        std::this_thread::sleep_for(100ms);
+        EXPECT_OK(p.recv->pause(o.from, o.id));
+        paused = true;
+    });
+    p.recv->on_complete([&](const PeerId&, uint64_t, bool success, const std::string&) { ok = success; done = true; });
+    ASSERT_TRUE(bring_up(p));
+    const auto id = p.send->send_file(p.server->local_id(), src);
+    ASSERT_OK(id);
+    ASSERT_TRUE(wait_for([&] { return paused.load(); }));
+    std::this_thread::sleep_for(300ms);
+    EXPECT_FALSE(done.load()) << "the sender did not pause";
+    EXPECT_OK(p.recv->resume(p.client->local_id(), *id));
     EXPECT_TRUE(wait_for([&] { return done.load(); }));
     EXPECT_TRUE(ok.load());
     EXPECT_EQ(read_all(dst), content);

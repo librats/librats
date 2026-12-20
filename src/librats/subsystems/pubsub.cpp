@@ -77,10 +77,12 @@ Bytes ihave_message(std::string_view topic, std::span<const MessageId> ids) {
 }
 
 Bytes publish_message(const MessageId& id, std::string_view topic, ByteView data) {
-    Bytes message;
-    message.reserve(1 + kIdSize + 2 + topic.size() + data.size());
-    message.push_back(kPublish);
-    message.insert(message.end(), id.begin(), id.end());
+    // The head by construction rather than reserve() and push_back(): GCC at -O2 and above reports
+    // a false -Wfree-nonheap-object on those.
+    Bytes message(1 + kIdSize);
+    message[0] = kPublish;
+    std::ranges::copy(id, message.begin() + 1);
+    message.reserve(message.size() + 2 + topic.size() + data.size());
     append_topic(message, topic);
     message.insert(message.end(), data.begin(), data.end());
     return message;

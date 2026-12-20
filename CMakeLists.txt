@@ -160,6 +160,14 @@ if(RATS_SHARED_LIBRARY AND RATS_BUILD_TESTS)
     set(RATS_BUILD_TESTS OFF)
 endif()
 
+# Nor the programs written against the C++ API: its headers include libdegitx's, which a
+# shared library keeps to itself (it links libdegitx PRIVATE). What it offers is the C API.
+if(RATS_SHARED_LIBRARY AND (RATS_BUILD_CLIENT OR RATS_BUILD_EXAMPLES))
+    message(STATUS "Disabling rats-client and the examples when building shared library.")
+    set(RATS_BUILD_CLIENT OFF)
+    set(RATS_BUILD_EXAMPLES OFF)
+endif()
+
 # Configure version.h from template
 configure_file(
     ${PROJECT_SOURCE_DIR}/src/librats/util/version.h.in
@@ -754,6 +762,11 @@ endif()
 # on, and the tests would pass: -fno-sanitize-recover makes a finding end the program.
 if(RATS_ENABLE_UBSAN)
     set(UBSAN_FLAGS "-fsanitize=undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer -g")
+    if(RATS_ENABLE_TSAN)
+        # Its check of an object's type tries the memory with a pipe() of its own, in which
+        # TSan sees a data race: reports by the hundred, none of them of ours.
+        string(APPEND UBSAN_FLAGS " -fno-sanitize=vptr")
+    endif()
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${UBSAN_FLAGS}")
     set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${UBSAN_FLAGS}")
     set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} ${UBSAN_FLAGS}")

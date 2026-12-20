@@ -250,9 +250,10 @@ struct FileTransfer::Transfer : std::enable_shared_from_this<Transfer> {
     Clock::time_point last_activity = Clock::now();
     bool finished = false; // and no longer in transfers_; its last step tells the application
     bool rejected = false;
-    std::string why;      // it did not succeed
-    bool working = false; // the pool has it, or waiting_
-    bool wanted = false;  // there may be something to do since the step began
+    std::string why;          // it did not succeed
+    bool working = false;     // the pool has it, or waiting_
+    bool wanted = false;      // there may be something to do since the step began
+    bool peer_paused = false; // what the peer takes it for: paused, or not
 
     // The step's.
     std::size_t current = 0;  // the file being sent or received
@@ -571,6 +572,22 @@ void FileTransfer::report_progress(Transfer& transfer) {
     progress_handler_(progress);
 }
 
+// Tells the peer of a pause or a resume it does not know of. A step does, and not the call: what
+// one thread sends may overtake what another sent before it, and a PAUSE that came before the
+// answer to the offer would mean nothing to the sender.
+void FileTransfer::tell_pause(Transfer& transfer) {
+    bool paused = false;
+    {
+        const std::lock_guard lock(mutex_);
+        paused = transfer.status == State::Paused;
+        if (transfer.finished || paused == transfer.peer_paused) {
+            return;
+        }
+        transfer.peer_paused = paused;
+    }
+    send(transfer.peer, message(paused ? kPause : kResume, transfer.id));
+}
+
 // The digest covers the whole file, so what an earlier attempt left of it is read first.
 Status FileTransfer::hash_prefix(Transfer& transfer) {
     std::vector<std::byte> buffer(static_cast<std::size_t>(
@@ -653,6 +670,7 @@ bool FileTransfer::may_send(const Outgoing& transfer) const {
 }
 
 bool FileTransfer::send_some(Outgoing& t) {
+    tell_pause(t);
     Bytes buffer;
     for (std::size_t done = 0; t.current < t.files.size(); done += kFileCost) {
         const std::uint64_t size = t.files[t.current].size;
@@ -823,12 +841,6 @@ bool FileTransfer::prepare(Incoming& t) {
     if (t.files.empty()) {
         return complete_transfer(t);
     }
-    // A pause meant nothing to the sender before this answer. Said under the lock, so that it does
-    // not come after the RESUME of a resume().
-    const std::lock_guard lock(mutex_);
-    if (t.status == State::Paused) {
-        send(t.peer, message(kPause, t.id));
-    }
     return true;
 }
 
@@ -836,6 +848,7 @@ bool FileTransfer::receive_some(Incoming& t) {
     if (!t.prepared) {
         return prepare(t);
     }
+    tell_pause(t);
     if (t.hashed < t.offset) {
         const Status hashed = hash_prefix(t);
         if (!hashed) {
@@ -1068,7 +1081,7 @@ void FileTransfer::on_message(const PeerId& from, ByteView payload) {
         const std::lock_guard lock(mutex_);
         for (const Direction direction : {Direction::Sending, Direction::Receiving}) {
             if (Transfer* const transfer = find(from, direction, *id)) {
-                static_cast<void>(turn(*transfer, *op == kPause)); // if it can be
+                static_cast<void>(turn(*transfer, *op == kPause, true)); // if it can be
             }
         }
         return;
@@ -1200,26 +1213,26 @@ Status FileTransfer::resume(const PeerId& peer, std::uint64_t id) {
 }
 
 Status FileTransfer::control(const PeerId& peer, std::uint64_t id, bool pause) {
-    {
-        const std::lock_guard lock(mutex_);
-        Transfer* const sending = find_outgoing(peer, id);
-        Transfer* const receiving = find_incoming(peer, id);
-        if (sending == nullptr && receiving == nullptr) {
-            return no_transfer(id);
-        }
-        const bool turned = (sending != nullptr && turn(*sending, pause)) ||
-                            (receiving != nullptr && turn(*receiving, pause));
-        if (!turned) {
-            return Error{Errc::invalid_state,
-                         std::format("transfer {} is not {}", id, pause ? "running" : "paused")};
-        }
+    const std::lock_guard lock(mutex_);
+    Transfer* const sending = find_outgoing(peer, id);
+    Transfer* const receiving = find_incoming(peer, id);
+    if (sending == nullptr && receiving == nullptr) {
+        return no_transfer(id);
     }
-    send(peer, message(pause ? kPause : kResume, id));
-    return {};
+    const bool turned = (sending != nullptr && turn(*sending, pause, false)) ||
+                        (receiving != nullptr && turn(*receiving, pause, false));
+    if (!turned) {
+        return Error{Errc::invalid_state,
+                     std::format("transfer {} is not {}", id, pause ? "running" : "paused")};
+    }
+    return {}; // its next step tells the peer
 }
 
 // Pauses or resumes it; false if it is not in a state to. With mutex_ held.
-bool FileTransfer::turn(Transfer& transfer, bool pause) {
+bool FileTransfer::turn(Transfer& transfer, bool pause, bool by_peer) {
+    if (by_peer && transfer.status != State::Pending) {
+        transfer.peer_paused = pause; // so it need not be told
+    }
     if (transfer.status != (pause ? State::Active : State::Paused)) {
         return false;
     }

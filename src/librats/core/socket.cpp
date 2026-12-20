@@ -50,6 +50,17 @@ static int get_last_socket_error() {
 #endif
 }
 
+#ifndef _WIN32
+/// Whether a non-blocking call had nothing to do yet. POSIX allows EAGAIN and
+/// EWOULDBLOCK to differ; where they do not, GCC warns of comparing with both.
+static bool is_would_block(int error) {
+#if EAGAIN != EWOULDBLOCK
+    if (error == EWOULDBLOCK) return true;
+#endif
+    return error == EAGAIN;
+}
+#endif
+
 static std::string socket_error_string(int error) {
 #ifdef _WIN32
     return std::to_string(error);
@@ -571,7 +582,7 @@ int send_tcp_data(socket_t socket, const std::vector<uint8_t>& data) {
 #ifdef _WIN32
             if (error == WSAEWOULDBLOCK) { continue; }
 #else
-            if (error == EAGAIN || error == EWOULDBLOCK) { continue; }
+            if (is_would_block(error)) { continue; }
             if (error == EPIPE || error == ECONNRESET || error == ENOTCONN) {
                 DEGITX_LOG_DEBUG(kLogSocket, "Connection closed during send to socket {} (error: "
                                  "{})", socket, strerror(error));
@@ -664,7 +675,7 @@ std::vector<uint8_t> receive_tcp_data(socket_t socket, size_t buffer_size, int t
 #ifdef _WIN32
         if (error == WSAEWOULDBLOCK) { report(TcpRecvStatus::Timeout); return {}; }
 #else
-        if (error == EAGAIN || error == EWOULDBLOCK) { report(TcpRecvStatus::Timeout); return {}; }
+        if (is_would_block(error)) { report(TcpRecvStatus::Timeout); return {}; }
         if (error == EINTR) { report(TcpRecvStatus::Timeout); return {}; }
 #endif
         DEGITX_LOG_ERROR(kLogSocket, "Failed to receive TCP data from socket {} (error: {})",
@@ -927,7 +938,7 @@ std::ptrdiff_t send_udp_to(socket_t socket, const void* data, size_t len,
 #ifdef _WIN32
     if (error == WSAEWOULDBLOCK) return 0;
 #else
-    if (error == EAGAIN || error == EWOULDBLOCK || error == ENOBUFS) return 0;
+    if (is_would_block(error) || error == ENOBUFS) return 0;
 #endif
     // A datagram socket reports per-destination problems (ICMP unreachable on a
     // connected socket, a route that just went away) asynchronously on a later call.
@@ -957,7 +968,7 @@ std::ptrdiff_t recv_udp_from(socket_t socket, void* buffer, size_t len, Address&
     // draining rather than treating the whole mux as broken.
     if (error == WSAECONNRESET || error == WSAENETRESET) return kUdpRecvError;
 #else
-    if (error == EAGAIN || error == EWOULDBLOCK) return kUdpRecvWouldBlock;
+    if (is_would_block(error)) return kUdpRecvWouldBlock;
     if (error == EINTR || error == ECONNREFUSED) return kUdpRecvError;
 #endif
     DEGITX_LOG_DEBUG(kLogSocket, "Failed to receive datagram: {}", socket_error_string(error));
@@ -1047,7 +1058,7 @@ std::vector<uint8_t> receive_udp_data(socket_t socket, size_t buffer_size, Addre
             return {};
         }
 #else
-        if (error == EAGAIN || error == EWOULDBLOCK) { return {}; }
+        if (is_would_block(error)) { return {}; }
         // EINTR is a signal, ECONNREFUSED an asynchronous ICMP unreachable for one
         // destination — neither says anything about the socket itself. Same
         // classification as recv_udp_from().
