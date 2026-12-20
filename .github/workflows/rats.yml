@@ -48,6 +48,7 @@ jobs:
       contents: write
 
     strategy:
+      fail-fast: false   # one system's failure must not hide the others' results
       matrix:
         os:
           - ubuntu-latest

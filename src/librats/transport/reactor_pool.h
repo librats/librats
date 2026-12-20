@@ -64,7 +64,7 @@ public:
     }
 
     template <class F>
-    void for_each(F&& fn) {
+    void for_each(const F& fn) {
         for (const auto& reactor : reactors_) {
             fn(*reactor);
         }

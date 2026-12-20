@@ -11,6 +11,7 @@
 
 #include <degitx/core/encoding.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <span>
 #include <string>
@@ -35,9 +36,10 @@ inline Bytes ascii(std::string_view text) {
     return {text.begin(), text.end()};
 }
 
-inline Bytes operator+(Bytes left, const Bytes& right) {
-    left.insert(left.end(), right.begin(), right.end());
-    return left;
+inline Bytes operator+(const Bytes& left, const Bytes& right) {
+    Bytes both(left.size() + right.size()); // insert() into `left`: a false -Warray-bounds of GCC's
+    std::ranges::copy(right, std::ranges::copy(left, both.begin()).out);
+    return both;
 }
 
 // `count` bytes of `bytes` from `at`; none if it is shorter than that.

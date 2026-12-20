@@ -420,6 +420,11 @@ KrpcMessage KrpcProtocol::create_error(const std::string& transaction_id, KrpcEr
     return message;
 }
 
+// GCC 14 at -O3 reports a false -Wfree-nonheap-object on the writer's push_back().
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wfree-nonheap-object"
+#endif
 std::vector<uint8_t> KrpcProtocol::encode_message(const KrpcMessage& message) {
     std::vector<uint8_t> out;
     out.reserve(128 + (message.nodes.size() * 38) + (message.peers.size() * 21));
@@ -437,6 +442,9 @@ std::vector<uint8_t> KrpcProtocol::encode_message(const KrpcMessage& message) {
     }
     return out;
 }
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 Result<KrpcMessage> KrpcProtocol::decode_message(ByteView data) {
     // A datagram's index usually fits in the stack buffer, so decoding allocates only the

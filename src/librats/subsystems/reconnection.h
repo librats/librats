@@ -74,6 +74,11 @@ public:
     explicit ReconnectionService(Config config);
     ~ReconnectionService() override;
 
+    ReconnectionService(const ReconnectionService&) = delete;
+    ReconnectionService& operator=(const ReconnectionService&) = delete;
+    ReconnectionService(ReconnectionService&&) = delete;
+    ReconnectionService& operator=(ReconnectionService&&) = delete;
+
     // All that follows: any thread, and before the node starts too.
 
     void add(const Address& address);

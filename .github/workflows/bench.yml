@@ -37,7 +37,10 @@ jobs:
         run: cmake -S bench -B bench/build -DCMAKE_BUILD_TYPE=Release
 
       - name: Build
-        run: cmake --build bench/build --config Release --parallel
+        run: |
+          # A job per core: a bare --parallel is make's unbounded -j, and the runner runs
+          # out of memory.
+          cmake --build bench/build --config Release --parallel 4
 
       - name: List every benchmark
         shell: bash

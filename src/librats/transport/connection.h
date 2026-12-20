@@ -161,7 +161,7 @@ public:
 
     /// Convenience: send raw bytes on an application channel.
     bool send(uint16_t channel, ByteView payload) {
-        return send(FrameHeader{MessageType::App, 0, channel}, payload);
+        return send(FrameHeader{.type = MessageType::App, .flags = 0, .channel = channel}, payload);
     }
 
     /// Whether the send queue currently has room (see send()).

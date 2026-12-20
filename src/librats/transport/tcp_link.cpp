@@ -129,7 +129,7 @@ PathStats TcpLink::path_stats() const {
 
     s.valid = true;
     s.srtt_us = ti.rtt;
-    const uint64_t mss = ti.snd_mss ? ti.snd_mss : 1;
+    const uint64_t mss = ti.snd_mss != 0 ? ti.snd_mss : 1;
     // What tcp_packets_in_flight() counts, in bytes.
     const uint64_t pkts = uint64_t{ti.unacked} + ti.retrans -
                           (std::min)(uint64_t{ti.unacked}, uint64_t{ti.sacked} + ti.lost);
