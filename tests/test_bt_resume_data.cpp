@@ -5,6 +5,7 @@
 #include "librats/bittorrent/torrent_info.h"
 #include "bt_test_torrent.h"
 #include "librats/crypto/digest.h"
+#include "test_paths.h"
 
 #include <filesystem>
 #include <fstream>
@@ -113,7 +114,7 @@ TEST(BtResumeData, RejectsForeignData) {
 // A completed download's resume data lets a fresh client seed instantly — the
 // trusted bitfield means no re-download and no peers are needed.
 TEST(BtResumeData, ResumesCompletedTorrentWithoutPeers) {
-    const std::string base = (stdfs::path(::testing::TempDir()) / "librats_resume").string();
+    const std::string base = (stdfs::path(::testing::TempDir()) / librats_test::scratch_name("librats_resume")).string();
     std::error_code ec;
     stdfs::remove_all(base, ec);
     const std::string seed_dir = (stdfs::path(base) / "seed").string();

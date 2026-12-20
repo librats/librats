@@ -4,6 +4,7 @@
 #include "librats/bittorrent/torrent_info.h"
 #include "bt_test_torrent.h"
 #include "librats/crypto/digest.h"
+#include "test_paths.h"
 
 #include <filesystem>
 #include <fstream>
@@ -52,7 +53,7 @@ TorrentInfo build_and_seed_single(const std::string& name, const Bytes& data,
 // A seeder introduces two leechers to each other via PEX, so they connect
 // directly without ever being told about one another explicitly.
 TEST(BtPex, SeederIntroducesLeechersToEachOther) {
-    const std::string base = (stdfs::path(::testing::TempDir()) / "librats_pex").string();
+    const std::string base = (stdfs::path(::testing::TempDir()) / librats_test::scratch_name("librats_pex")).string();
     std::error_code ec;
     stdfs::remove_all(base, ec);
 

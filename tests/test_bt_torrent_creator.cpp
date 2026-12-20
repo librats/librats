@@ -3,6 +3,7 @@
 #include "librats/bittorrent/torrent_creator.h"
 #include "librats/bittorrent/torrent_info.h"
 #include "librats/bittorrent/client.h"
+#include "test_paths.h"
 
 #include <filesystem>
 #include <fstream>
@@ -28,7 +29,7 @@ void write_file(const std::string& path, const Bytes& data) {
 }
 
 std::string temp_dir(const std::string& tag) {
-    const std::string p = (stdfs::path(::testing::TempDir()) / ("librats_create_" + tag)).string();
+    const std::string p = (stdfs::path(::testing::TempDir()) / librats_test::scratch_name("librats_create_" + tag)).string();
     std::error_code ec;
     stdfs::remove_all(p, ec);
     stdfs::create_directories(p, ec);

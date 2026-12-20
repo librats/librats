@@ -6,6 +6,7 @@
 #include "bt_test_torrent.h"
 #include "librats/crypto/digest.h"
 #include "test_sockets.h"
+#include "test_paths.h"
 
 #include <cstring>
 #include <algorithm>
@@ -28,7 +29,7 @@ using namespace librats::bittorrent;
 namespace {
 
 std::string temp_dir(const char* name) {
-    const std::string dir = (std::filesystem::path(::testing::TempDir()) / name).string();
+    const std::string dir = (std::filesystem::path(::testing::TempDir()) / librats_test::scratch_name(name)).string();
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
     return dir;

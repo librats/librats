@@ -7,6 +7,7 @@
 #include "bt_test_torrent.h"
 #include "librats/crypto/digest.h"
 #include "test_sockets.h"
+#include "test_paths.h"
 
 #include <cstring>
 #include <algorithm>
@@ -77,7 +78,7 @@ Bytes wire_msg(std::uint8_t id, const Bytes& payload = {}) {
 // C1: a peer that advertises pieces and unchokes us, then never delivers, must be
 // snubbed — its outstanding requests are freed — rather than stalling forever.
 TEST(BtStall, StalledPeerRequestsAreFreed) {
-    const std::string dir = (std::filesystem::path(::testing::TempDir()) / "librats_bt_stall").string();
+    const std::string dir = (std::filesystem::path(::testing::TempDir()) / librats_test::scratch_name("librats_bt_stall")).string();
     std::error_code ec; std::filesystem::remove_all(dir, ec);
 
     const std::uint32_t plen = 16384;
@@ -135,7 +136,7 @@ TEST(BtStall, StalledPeerRequestsAreFreed) {
 // mutators must marshal onto the reactor rather than racing it. This drives the
 // run_on_reactor() post-and-wait path — a bug there would deadlock or crash.
 TEST(BtClientThreading, MutatorsFromAnotherThreadAreSafe) {
-    const std::string dir = (std::filesystem::path(::testing::TempDir()) / "librats_bt_thr").string();
+    const std::string dir = (std::filesystem::path(::testing::TempDir()) / librats_test::scratch_name("librats_bt_thr")).string();
     std::error_code ec; std::filesystem::remove_all(dir, ec);
 
     const std::uint32_t plen = 16384;
@@ -160,7 +161,7 @@ TEST(BtClientThreading, MutatorsFromAnotherThreadAreSafe) {
 // C3: a peer advertising an absurd ut_metadata size must not drive a huge buffer
 // allocation. The leecher stays without metadata and does not crash / OOM.
 TEST(BtStall, HugeMetadataSizeIsRejected) {
-    const std::string dir = (std::filesystem::path(::testing::TempDir()) / "librats_bt_meta").string();
+    const std::string dir = (std::filesystem::path(::testing::TempDir()) / librats_test::scratch_name("librats_bt_meta")).string();
     std::error_code ec; std::filesystem::remove_all(dir, ec);
 
     const std::uint32_t plen = 16384;

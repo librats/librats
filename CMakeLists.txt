@@ -853,7 +853,6 @@ if(RATS_BUILD_TESTS)
         tests/test_hole_punch.cpp
         tests/test_relay.cpp
         tests/test_rendezvous.cpp
-        tests/test_logging.cpp
     )
 
     # Add BitTorrent tests if RATS_BITTORRENT is enabled
@@ -906,9 +905,11 @@ if(RATS_BUILD_TESTS)
         )
     endif()
 
+    # The C ABI, its logging calls included: rats.cpp is built only with the bindings.
     if(RATS_BINDINGS)
         list(APPEND TEST_SOURCES
             tests/test_node_capi.cpp
+            tests/test_logging.cpp
         )
     endif()
     

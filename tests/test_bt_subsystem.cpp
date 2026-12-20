@@ -6,6 +6,7 @@
 #include "librats/bittorrent/torrent_info.h"
 #include "bt_test_torrent.h"
 #include "librats/crypto/digest.h"
+#include "test_paths.h"
 
 #include <chrono>
 #include <filesystem>
@@ -71,7 +72,7 @@ TEST(BtSubsystem, LifecycleWithoutNode) {
 // Drive the prepared metadata API: one subsystem seeds a torrent, another fetches
 // just its metadata (BEP 9) from that peer through get_torrent_metadata_from_peer.
 TEST(BtSubsystem, MetadataFetchFromPeer) {
-    const std::string base = (stdfs::path(::testing::TempDir()) / "librats_bt_sub").string();
+    const std::string base = (stdfs::path(::testing::TempDir()) / librats_test::scratch_name("librats_bt_sub")).string();
     std::error_code ec;
     stdfs::remove_all(base, ec);
     const std::string seed_dir = (stdfs::path(base) / "seed").string();
@@ -161,7 +162,7 @@ struct MetadataRig {
                                                 seeder->client()->listen_port(), told.callback(), timeout_ms);
     }
 
-    std::string base = (stdfs::path(::testing::TempDir()) / "librats_bt_meta_rig").string();
+    std::string base = (stdfs::path(::testing::TempDir()) / librats_test::scratch_name("librats_bt_meta_rig")).string();
     bittorrent::TorrentInfo info;
     std::unique_ptr<Bittorrent> seeder, fetcher;
 };

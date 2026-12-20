@@ -8,6 +8,7 @@
 #include "librats/crypto/digest.h"
 #include "test_sockets.h"
 #include "test_status.h"
+#include "test_paths.h"
 
 #include <degitx/async/loop_thread.hpp>
 #include <degitx/async/thread_pool.hpp>
@@ -255,7 +256,7 @@ TEST(BtTracker, UdpAnnounceLoopback) {
 // End-to-end: the leecher is given *only* a tracker URL; it discovers the seeder
 // through the tracker and downloads.
 TEST(BtTracker, DiscoversSeederViaTrackerAndDownloads) {
-    const std::string base = (stdfs::path(::testing::TempDir()) / "librats_trk").string();
+    const std::string base = (stdfs::path(::testing::TempDir()) / librats_test::scratch_name("librats_trk")).string();
     std::error_code ec;
     stdfs::remove_all(base, ec);
     const std::string seed_dir = (stdfs::path(base) / "seed").string();
@@ -510,7 +511,7 @@ TEST(BtTracker, TheNextAnnounceIsWithinReason) {
 // A torrent that is removed still says goodbye, and one whose tracker is silent holds up neither
 // its removal nor, for long, the end of the session.
 TEST(BtTracker, RemovingATorrentWaitsForNoTracker) {
-    const std::string dir = (stdfs::path(::testing::TempDir()) / "librats_trk_bye").string();
+    const std::string dir = (stdfs::path(::testing::TempDir()) / librats_test::scratch_name("librats_trk_bye")).string();
     FakeUdpTracker heard("1.2.3.4", 6881);
     const librats::test::UdpEnd silent;
     const Bytes info = build_info_and_seed("f.bin", make_data(1000), 16384, dir);

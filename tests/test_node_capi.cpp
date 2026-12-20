@@ -3,6 +3,7 @@
 #include "librats/bindings/rats.h"
 #include "librats/bindings/rats_extend.h"
 #include "librats/node/node_context.h"
+#include "test_paths.h"
 
 #include <atomic>
 #include <chrono>
@@ -160,7 +161,7 @@ TEST(NodeCApiTest, AnImpossibleConfigIsRefused) {
 // data_dir makes the identity survive a restart; protocol reaches the node.
 TEST(NodeCApiTest, ConfigDataDirPersistsIdentity) {
     const std::filesystem::path dir =
-        std::filesystem::temp_directory_path() / "librats_capi_identity_test";
+        std::filesystem::temp_directory_path() / librats_test::scratch_name("librats_capi_identity_test");
     std::filesystem::remove_all(dir);
 
     rats_config_t cfg{};
@@ -710,7 +711,7 @@ TEST(NodeCApiTest, FileOfferReachesThePeer) {
     }, &offered), RATS_OK);
     connect_pair(client, server);
 
-    const auto file = std::filesystem::temp_directory_path() / "librats_capi_offer.bin";
+    const auto file = std::filesystem::temp_directory_path() / (librats_test::scratch_name("librats_capi_offer") + ".bin");
     { FILE* f = std::fopen(file.string().c_str(), "wb"); ASSERT_NE(f, nullptr); std::fputs("x", f); std::fclose(f); }
 
     const char* server_id = rats_local_id(server);
