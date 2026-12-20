@@ -285,11 +285,12 @@ TEST(UdpWireTest, MalformedFramesAreErrors) {
         << "a piece starting past the end of its message";
     // A one-byte piece at offset 0 of a message `size` bytes long.
     const auto piece_of = [](uint64_t size) {
-        std::vector<uint8_t> bytes{kLive | kLivePieceBit, 0x01, 0x05};
-        uint8_t buf[8];
-        bytes.insert(bytes.end(), buf, put_varint(buf, size));
-        bytes.insert(bytes.end(), {0x00, 0x01, 'a'});
-        return bytes;
+        uint8_t buf[16] = {kLive | kLivePieceBit, 0x01, 0x05};
+        uint8_t* p = put_varint(buf + 3, size);
+        *p++ = 0x00;
+        *p++ = 0x01;
+        *p++ = 'a';
+        return std::vector<uint8_t>(buf, p);
     };
     EXPECT_TRUE(rejects(piece_of(kMaxLiveMessage + 1))) << "a live message past the size limit";
     EXPECT_FALSE(rejects(piece_of(kMaxLiveMessage)))    << "a live message at the size limit";
