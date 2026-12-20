@@ -16,6 +16,7 @@ declare module 'librats' {
   export type Security = 'noise' | 'plaintext';
   export type CongestionControl = 'bbr' | 'reno';
   export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
+  export type LogHandler = (level: LogLevel, category: string, message: string) => void;
 
   /** What peers have shown about this node's NAT. */
   export type NatMapping =
@@ -268,7 +269,7 @@ declare module 'librats' {
     onPeerDisconnected(handler: (peerId: string, reason: CloseReason) => void): void;
     /** A dial to a numeric address failed over every transport (dials by hostname are not reported). */
     onDialFailed(handler: (address: string) => void): void;
-    /** A peer whose queue had filled drained back under its mark. */
+    /** There is room for a peer again: follows every `peerWritable()` that was false, unless the peer left. */
     onPeerWritable(handler: (peerId: string) => void): void;
     /** A path sample of every peer, every `pathSampleMs` (100 ms if 0). Registering one turns sampling on. */
     onPeerPath(handler: (peerId: string, stats: PathStats) => void): void;
@@ -387,6 +388,12 @@ declare module 'librats' {
   export function setLogLevel(level: LogLevel): void;
   /** Also write logs to `path`; omitted or empty stops file logging. */
   export function setLogFile(path?: string): void;
+  /**
+   * Hand every log record to `handler` instead of the console; omitted, back to the console.
+   * `category` is "rats.<module>" and `message` one line of text. One handler for the process: a
+   * second call replaces the first. It does not keep the program running.
+   */
+  export function setLogCallback(handler?: LogHandler): void;
 
   /** Longest lifetime of a live message, in ms. */
   export const LIVE_MAX_LIFETIME_MS: number;

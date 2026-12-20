@@ -7,7 +7,7 @@ from librats_py import (
     RatsAlreadyStartedError, RatsNotFoundError, RatsDeclinedError, ErrorCode, LogLevel,
     Security, Transport, TransportMask, NatMapping, CloseReason, Direction,
     FALLBACK_NEVER, version, version_info, abi, git_describe, error_str, set_log_level,
-    set_log_file,
+    set_log_file, set_log_callback,
 )
 
 native = pytest.mark.native
@@ -157,6 +157,38 @@ def test_library_info_and_logging():
     assert error_str(ErrorCode.DECLINED) == "RATS_ERR_DECLINED"
     set_log_level(LogLevel.WARN)
     set_log_file(None)
+
+
+@native
+def test_log_callback_gets_records_until_it_is_taken_back():
+    records = []
+    refused = []
+
+    def on_log(level, category, message):
+        records.append((level, category, message))
+        try:
+            set_log_callback(None)
+        except RatsDeclinedError as e:   # it would wait for this very call
+            refused.append(e)
+
+    def run():
+        with RatsNode(bind_address="127.0.0.1") as node:
+            node.start()
+
+    set_log_level(LogLevel.INFO)
+    try:
+        set_log_callback(on_log)
+        run()
+        assert any(category == "rats.node" for _, category, _ in records)
+        assert all(isinstance(level, LogLevel) and message for level, _, message in records)
+        assert len(refused) == len(records)
+        set_log_callback(None)
+        before = len(records)
+        run()
+        assert len(records) == before
+    finally:
+        set_log_callback(None)
+        set_log_level(LogLevel.WARN)
 
 
 def test_enums_mirror_the_c_abi():

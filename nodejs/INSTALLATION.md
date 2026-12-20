@@ -5,7 +5,7 @@ prebuilt binaries. Three package scripts run in order.
 
 1. **preinstall** — `scripts/build-librats.js` configures and builds the librats
    C++ library as a static archive in `build-native/`, with CMake, and installs
-   it into `build-native/stage/<config>`: the archives of librats and of degitx
+   it into `build-native/stage/<config>`: the archives of librats and of
    libdegitx (the library of primitives librats is built on), the headers, and
    `lib/pkgconfig/rats.pc`.
    - Sources: inside a librats repository checkout it builds the repository

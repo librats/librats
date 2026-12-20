@@ -1,0 +1,44 @@
+name: Sanitizers
+
+# The whole test suite, every optional module on, under AddressSanitizer and ThreadSanitizer, each
+# with UndefinedBehaviorSanitizer. Weekly and by hand rather than on every push: a run is slow, and
+# on a busy runner a test of timing can fail without anything being wrong.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 3 * * 1'
+
+jobs:
+  test:
+    name: ${{ matrix.sanitizer }} + UBSAN
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: [ASAN, TSAN]
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive   # libdegitx, in external/libdegitx
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake build-essential g++-14
+          # librats needs GCC 14; Ubuntu 24.04's default gcc/g++ is 13.
+          echo "CC=gcc-14" >> $GITHUB_ENV
+          echo "CXX=g++-14" >> $GITHUB_ENV
+
+      - name: Configure CMake
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+                -DRATS_ENABLE_${{ matrix.sanitizer }}=ON -DRATS_ENABLE_UBSAN=ON \
+                -DRATS_BITTORRENT=ON -DRATS_DHT_SPIDER=ON -DRATS_STORAGE=ON -DRATS_BUILD_CLIENT=OFF
+
+      - name: Build
+        run: cmake --build build --parallel 4
+
+      - name: Run tests
+        working-directory: build
+        run: ctest --output-on-failure

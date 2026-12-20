@@ -31,7 +31,8 @@ mapping, hole punching, relays, pub/sub, JSON messages, file transfer, ping and
 reconnection.
 
 **This version has not been compiled yet.** It was written on a machine without
-Xcode. The first `ios/test.sh` on a Mac is what checks it: the package's tests
+Xcode. The first `ios/test.sh` on a Mac, or the Swift job of
+`.github/workflows/bindings.yml`, is what checks it: the package's tests
 run two nodes in one process (handshake and echo, disconnect reason, JSON, a
 512 KiB file transfer, pub/sub, misuse errors, releasing a node inside its own
 handler). They run on the Mac itself (`swift test`, the macOS slice) and on an
@@ -59,11 +60,11 @@ Package Dependencies → Add Local…* and pick `ios/`, or in another package wr
 `.package(path: "../librats/ios")`.
 
 The core is linked **statically** into the app, so there is no dylib to sign or
-embed. Each slice holds one archive: librats merged with the archives of degitx
+embed. Each slice holds one archive: librats merged with the archives of
 libdegitx (the library of primitives librats is built on, the `external/libdegitx`
-submodule) that the slice's `rats.pc` lists. `ios/CMakeLists.txt` follows the same rule as the Android module: it does
-not list the sources itself. It configures the root `CMakeLists.txt` for the
-platform and includes it.
+submodule) that the slice's `rats.pc` lists. `ios/CMakeLists.txt` follows the same
+rule as the Android module: it does not list the sources itself. It configures the
+root `CMakeLists.txt` for the platform and includes it.
 
 ## Using it
 
@@ -95,6 +96,11 @@ handler, the wrapper notices and destroys the node from another thread instead.
 bulk, check `isWritable(peer)` afterwards; `false` means stop until
 `onPeerWritable`. A sender that ignores it gets the peer dropped with
 `.slowConsumer`.
+
+**Logging.** The library logs to stderr at `.info`. `RatsLibrary.setLogLevel`,
+`setLogFile` and `setLogHandler` change that for the whole process; the handler
+gets every record instead of stderr, on a queue of its own, for example to pass
+it on to `os.Logger`.
 
 ## iOS constraints
 

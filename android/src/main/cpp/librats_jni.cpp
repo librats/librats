@@ -3,10 +3,10 @@
 //
 // Each RatsNode holds a rats_t as a jlong. A Java callback is handed to the C API
 // as a JNI global ref in the `void* user` slot; the refs are tracked per node and
-// released after rats_destroy(), when no reactor thread can call them any more.
+// released after rats_destroy(), when no library thread can call them any more.
 //
 // Classes, methods and fields are looked up once, in JNI_OnLoad. That is not only
-// a saving: callbacks run on reactor threads attached from native code, and
+// a saving: callbacks run on library threads attached from native code, and
 // FindClass on such a thread searches the system class loader, which cannot see
 // com.librats classes at all.
 //
@@ -49,6 +49,8 @@ struct {
     jmethodID progress_ctor;
     jclass    close_reason_cls;
     jmethodID close_reason_from_value;
+    jclass    log_level_cls;
+    jmethodID log_level_from_value;
 
     jmethodID on_peer;             // PeerCallback.onPeer
     jmethodID on_peer_disconnected;
@@ -60,6 +62,7 @@ struct {
     jmethodID on_file_offer;
     jmethodID on_file_progress;
     jmethodID on_file_complete;
+    jmethodID on_log;
 
     struct {
         jfieldID protocol, data_dir, security, listen_port, bind_address, dial_only,
@@ -94,6 +97,12 @@ bool cache_ids(JNIEnv* env) {
         if (!f) { LOGE("missing field %s %s", name, sig); ok = false; env->ExceptionClear(); }
         return f;
     };
+    auto static_method = [&](jclass c, const char* name, const char* sig) -> jmethodID {
+        if (!c) return nullptr;
+        jmethodID m = env->GetStaticMethodID(c, name, sig);
+        if (!m) { LOGE("missing static method %s%s", name, sig); ok = false; env->ExceptionClear(); }
+        return m;
+    };
     // Interfaces are only needed for their method ids; a method id taken from an
     // interface is valid on any object implementing it, lambdas included.
     auto callback = [&](const char* iface, const char* name, const char* sig) -> jmethodID {
@@ -118,11 +127,10 @@ bool cache_ids(JNIEnv* env) {
     J.progress_cls    = cls("com/librats/FileTransferProgress");
     J.progress_ctor   = method(J.progress_cls, "<init>", "(JLjava/lang/String;IIJJIID)V");
     J.close_reason_cls = cls("com/librats/CloseReason");
-    if (J.close_reason_cls) {
-        J.close_reason_from_value = env->GetStaticMethodID(
-            J.close_reason_cls, "fromValue", "(I)Lcom/librats/CloseReason;");
-        if (!J.close_reason_from_value) { LOGE("missing CloseReason.fromValue"); ok = false; env->ExceptionClear(); }
-    }
+    J.close_reason_from_value = static_method(J.close_reason_cls, "fromValue",
+                                              "(I)Lcom/librats/CloseReason;");
+    J.log_level_cls = cls("com/librats/LogLevel");
+    J.log_level_from_value = static_method(J.log_level_cls, "fromValue", "(I)Lcom/librats/LogLevel;");
 
     J.on_peer = callback("com/librats/PeerCallback", "onPeer", "(Ljava/lang/String;)V");
     J.on_peer_disconnected = callback("com/librats/PeerDisconnectCallback", "onPeerDisconnected",
@@ -141,6 +149,9 @@ bool cache_ids(JNIEnv* env) {
                                   "(Lcom/librats/FileTransferProgress;)V");
     J.on_file_complete = callback("com/librats/FileCompleteCallback", "onFileComplete",
                                   "(Ljava/lang/String;JZLjava/lang/String;)V");
+
+    J.on_log = callback("com/librats/LogCallback", "onLog",
+                        "(Lcom/librats/LogLevel;Ljava/lang/String;Ljava/lang/String;)V");
 
     jclass config = env->FindClass("com/librats/RatsNode$Config");
     if (!config) { LOGE("missing class RatsNode$Config"); env->ExceptionClear(); return false; }
@@ -169,7 +180,7 @@ bool cache_ids(JNIEnv* env) {
 
 // ─── threads ────────────────────────────────────────────────────────────────
 
-// Reactor threads are long-lived: attach once, and detach when the thread exits.
+// Library threads are long-lived: attach once, and detach when the thread exits.
 pthread_key_t  g_detach_key;
 pthread_once_t g_detach_once = PTHREAD_ONCE_INIT;
 
@@ -477,6 +488,24 @@ void file_complete_bridge(void* user, const char* peer_id, uint64_t transfer_id,
     clear_callback_exception(env, "file-complete");
     env->DeleteLocalRef(jpath);
     env->DeleteLocalRef(id);
+}
+
+thread_local bool t_in_log_bridge = false;
+
+void log_bridge(void* user, rats_log_level_t level, const char* category, const char* message) {
+    JNIEnv* env = env_for_callback();
+    if (!env) return;
+    jobject jlevel = env->CallStaticObjectMethod(J.log_level_cls, J.log_level_from_value,
+                                                 static_cast<jint>(level));
+    jstring jcategory = to_jstring(env, category);
+    jstring jmessage = to_jstring(env, message);
+    t_in_log_bridge = true;
+    env->CallVoidMethod(static_cast<jobject>(user), J.on_log, jlevel, jcategory, jmessage);
+    t_in_log_bridge = false;
+    clear_callback_exception(env, "log");
+    env->DeleteLocalRef(jmessage);
+    env->DeleteLocalRef(jcategory);
+    env->DeleteLocalRef(jlevel);
 }
 
 inline rats_t node_of(jlong ptr) { return reinterpret_cast<rats_t>(ptr); }
@@ -1026,6 +1055,22 @@ JNIEXPORT void JNICALL
 Java_com_librats_RatsNode_nativeSetLogFile(JNIEnv* env, jclass, jstring path) {
     Utf8 p(env, path);
     rats_set_log_file(p.get());
+}
+
+JNIEXPORT jint JNICALL
+Java_com_librats_RatsNode_nativeSetLogCallback(JNIEnv* env, jclass, jobject callback) {
+    static std::mutex mutex;   // so that each caller releases the reference it replaced
+    static jobject current = nullptr;
+    // From inside the callback this is refused, and asked without the mutex: its
+    // holder may be waiting for this very callback to end.
+    if (t_in_log_bridge) return rats_set_log_callback(nullptr, nullptr);
+
+    const std::lock_guard<std::mutex> lock(mutex);
+    jobject next = callback ? env->NewGlobalRef(callback) : nullptr;
+    rats_set_log_callback(next ? log_bridge : nullptr, next);   // the old one is idle after this
+    if (current) env->DeleteGlobalRef(current);
+    current = next;
+    return RATS_OK;
 }
 
 JNIEXPORT jstring JNICALL

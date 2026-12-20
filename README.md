@@ -489,6 +489,8 @@ overwritten: `node.start()` fails and says what is wrong with it.
 
 ## 📖 API Documentation
 
+Coming from librats 3? [MIGRATION.md](MIGRATION.md) lists what changed in 4.0.
+
 ### `Node` — the entry point
 
 `Node` (in `node/node.h`) owns the reactor pool, the security provider, the peer directory and the message router. `connect`/`send`/`broadcast` are non-blocking and thread-safe; event callbacks run on a reactor thread, so **register them before `start()`**.
@@ -704,7 +706,7 @@ static_cast<void>(degitx::log::set_levels("info,rats.dht=debug")); // per catego
 auto async = degitx::log::AsyncLogging::start(); // optional: a slow sink never holds up a reactor thread
 ```
 
-Through the C ABI and the bindings, the log goes to the console (logcat on Android) at INFO until `rats_set_log_level` / `rats_set_log_file` / `rats_set_log_callback` say otherwise.
+Through the C ABI and the bindings, the log goes to the console (logcat on Android) at INFO until `rats_set_log_level` / `rats_set_log_file` / `rats_set_log_callback` say otherwise. Every binding has the three under its own names; the callback hands each record (level, category, one line of text) to the program instead of the console.
 
 ### C API (`bindings/rats.h`)
 
@@ -755,12 +757,12 @@ int main(void) {
 | Files | `rats_enable_file_transfer`, `rats_on_file_{offer,progress,complete}`, `rats_send_file` / `rats_send_directory`, `rats_accept_file` / `rats_reject_file`, `rats_{cancel,pause,resume}_file` |
 | Ping, reconnect | `rats_enable_ping`, `rats_peer_rtt_ms`; `rats_enable_reconnect`, `rats_add_reconnect` / `rats_remove_reconnect` |
 | BitTorrent | `rats_enable_bittorrent`, `rats_bt_add_magnet` / `rats_bt_add_torrent_file` / `rats_bt_remove_torrent` (`RATS_BITTORRENT` builds) |
+| Process-wide | `rats_set_log_level` / `rats_set_log_file` / `rats_set_log_callback`, `rats_version` / `rats_version_string` / `rats_abi`, `rats_error_str`, `rats_last_error_message`, `rats_close_reason_str` |
 
 A library built on librats in C++ that offers a C API of its own attaches its subsystem to the
 caller's node with `rats_attach_subsystem()` (`bindings/rats_extend.h`, C++ only), before
 `rats_start()` and once per name; the node owns it from then on, and the caller keeps the rest of
 this API on the same node.
-| Process-wide | `rats_set_log_level` / `rats_set_log_file` / `rats_set_log_callback`, `rats_version` / `rats_version_string` / `rats_abi`, `rats_error_str`, `rats_last_error_message`, `rats_close_reason_str` |
 
 ## 🏢 Architecture
 
@@ -867,7 +869,7 @@ node.start();   // discovery uses a hash derived from your protocol identity
 | **Python** | ctypes Package | ✅ **Fully Supported** | `RatsNode` with context-manager lifecycle |
 | **React Native** | Nitro Modules (C++) | 🔶 **In Development** | One C++ implementation for both platforms ([`react-native/`](react-native)); everything the C ABI offers but BitTorrent and storage. The C++ is exercised on a desktop host; not yet run on a device |
 | **iOS / Swift** | Swift package over the C ABI | 🔶 **In Development** | `Librats` package ([`ios/`](ios)) covering the C ABI but BitTorrent, with tests that run on the Mac and on a simulator; not yet compiled in this form |
-| **Rust** | Crate over the C ABI | 🔶 **In Development** | `librats` crate ([`rust/`](rust)) covering every node call of the C ABI, BitTorrent behind a feature. Tested on Windows (MSVC); Linux and macOS have a CI job that has not run yet. Not on crates.io |
+| **Rust** | Crate over the C ABI | 🔶 **In Development** | `librats` crate ([`rust/`](rust)) covering every node call of the C ABI, BitTorrent behind a feature. Tested in CI on Windows, Linux and macOS. Not on crates.io |
 | **Go** | CGO Bindings | 📋 **Future** | CGO wrapper for Go applications |
 | **C#/.NET** | P/Invoke | 📋 **Future** | .NET bindings for Windows/Linux/macOS |
 
@@ -1017,7 +1019,7 @@ target_link_libraries(my_p2p_app PRIVATE rats)
 
 If your application uses libdegitx itself, make it available **before** adding
 librats (`find_package(degitx)` or `add_subdirectory` of your copy): librats then
-builds on that copy instead of its own. A program must contain one common. Two
+builds on that copy instead of its own. A program must contain one libdegitx. Two
 copies link without an error, so `Node` checks at construction that the libdegitx
 it runs on is the one it was compiled against, and aborts with a message if not.
 
@@ -1028,7 +1030,7 @@ librats is in the official [vcpkg](https://vcpkg.io/en/package/librats) registry
 ```bash
 vcpkg install librats
 # optional features:
-vcpkg install librats[bindings,search-features,storage]
+vcpkg install librats[bindings,bittorrent,storage]
 ```
 
 ```cmake
@@ -1079,12 +1081,12 @@ find_package(rats CONFIG REQUIRED)
 target_link_libraries(my_p2p_app PRIVATE rats::rats)
 ```
 
-The Conan Center package has the C API (`bindings`) on and BitTorrent (`search_features`)
-and distributed storage (`storage`) off. To get those, build the package from the
-[`conanfile.py`](conanfile.py) in this repository, which exposes them as options:
+The package has the C API (`bindings`) on, and BitTorrent (`bittorrent`), the DHT spider
+(`dht_spider`) and distributed storage (`storage`) off. To get those, build it from the
+[`conanfile.py`](conanfile.py) in this repository:
 
 ```bash
-conan create . --version 2.3.7 -o "librats/*:search_features=True" -o "librats/*:storage=True"
+conan create . --version 4.0.0 -o "librats/*:bittorrent=True" -o "librats/*:storage=True"
 ```
 
 #### Required System Libraries
@@ -1093,7 +1095,7 @@ When linking against a pre-built librats, add these system libraries:
 
 | Platform | Required Libraries |
 |----------|-------------------|
-| **Windows** | `ws2_32`, `iphlpapi`, `bcrypt`, `advapi32` |
+| **Windows** | `ws2_32`, `iphlpapi`, `bcrypt`, `advapi32`, `ole32`, `shell32` |
 | **Linux** | `pthread` (via `Threads::Threads`) |
 | **macOS** | `pthread` |
 | **Android** | `log` |
@@ -1163,7 +1165,7 @@ See [`examples/README.md`](examples/README.md) for the full list and per-example
 When a node is given a `data_dir`, it co-locates its persistent state there:
 
 - **`identity.key`** — the node's Noise/Curve25519 private key. Loaded on startup (or generated and saved on first run), giving a **stable `PeerId` across restarts**. An empty `data_dir` means a fresh random identity each run. New key files are readable only by their owner (Linux, macOS, Android); on Windows the directory's permissions apply.
-- **`peers.txt`** — reconnection targets, written by `ReconnectionService` when configured with a `store_path` (typically `<data_dir>/peers.txt`).
+- **`peers.json`** — reconnection targets, written by `ReconnectionService` to its `store_path` (`<data_dir>/peers.json` through the C API and the bindings).
 - **DHT routing tables** — persisted by `DhtDiscovery` when its `Config::data_dir` is set, so the DHT warm-starts on the next run.
 
 Paths are UTF-8 on every platform, Windows included, here and in the rest of the API.

@@ -1,0 +1,75 @@
+name: Bindings
+
+# The bindings' own tests, against the library of this commit. Rust has a workflow of its own.
+on:
+  push:
+    branches: [main, master]
+    paths: ['nodejs/**', 'python/**', 'ios/**', 'src/librats/bindings/**', 'cmake/**', 'external/**', 'CMakeLists.txt', '.github/workflows/bindings.yml']
+  pull_request:
+    branches: [main, master]
+    paths: ['nodejs/**', 'python/**', 'ios/**', 'src/librats/bindings/**', 'cmake/**', 'external/**', 'CMakeLists.txt', '.github/workflows/bindings.yml']
+  workflow_dispatch:
+
+env:
+  # librats needs GCC 14; Ubuntu 24.04's default gcc/g++ is 13. CMake and node-gyp both read these.
+  CC: gcc-14
+  CXX: g++-14
+
+jobs:
+  nodejs:
+    name: Node.js
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: nodejs
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive   # libdegitx, in external/libdegitx
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: sudo apt-get update && sudo apt-get install -y cmake build-essential g++-14
+      - name: Build
+        run: |
+          npm ci --ignore-scripts
+          node scripts/build-librats.js
+          npm run build
+      - run: npm test
+
+  python:
+    name: Python
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: python
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive   # libdegitx, in external/libdegitx
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y cmake build-essential g++-14
+      - name: Build
+        run: python build.py --build-native
+      - name: Test
+        run: |
+          pip install pytest
+          python -m pytest librats_py/tests
+
+  swift:
+    name: Swift (macOS)
+    runs-on: macos-latest
+    env:
+      CC: clang
+      CXX: clang++
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive   # libdegitx, in external/libdegitx
+      - name: Build CLibrats.xcframework
+        run: ios/build-xcframework.sh
+      - name: Test
+        working-directory: ios
+        run: swift test

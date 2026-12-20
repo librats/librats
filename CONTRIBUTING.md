@@ -121,8 +121,8 @@ Build it optimised, as an unoptimised build is slow enough on a phone for tests 
 
 ### C++ Style Guide
 
-librats is moving to libdegitx's style (`.clang-format`, `.clang-tidy`; see
-`COMMON_MIGRATION.md`) one module at a time. The modules converted so far are listed in
+librats is moving to libdegitx's style (`.clang-format`, `.clang-tidy`) one module at a
+time. The modules converted so far are listed in
 `tools/lint-allowlist.txt`, and CI keeps them formatted and clean under clang-tidy:
 
 ```bash

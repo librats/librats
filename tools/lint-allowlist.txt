@@ -1,7 +1,7 @@
 # Paths (git pathspecs: directories or files) held to libdegitx's style: clang-format
 # (.clang-format) and, for sources under src/, clang-tidy (.clang-tidy). Checked by
 # `python3 tools/lint.py format|tidy` in CI. A module is added here in the change that
-# reformats it and clears its clang-tidy findings (COMMON_MIGRATION.md, step 0.6b); new files
+# reformats it and clears its clang-tidy findings; new files
 # are added when they are created.
 
 src/librats/bittorrent/reactor.cpp

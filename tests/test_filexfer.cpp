@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -1158,7 +1159,7 @@ TEST(FilexferTest, RefusesANameThatIsAPath) {
 
     uint8_t id = 0;
     for (const std::string& name : {std::string("../evil"), std::string("/etc/evil"), std::string(".."),
-                                    std::string("a/b"), std::string("a\\b"), std::string("C:evil"),
+                                    std::string("a/b"), std::string("a\\.."), std::string("C:evil"),
                                     std::string("a\0b", 3)}) {
         ++id;
         Bytes offer = test::hex("01 00000000000000");
@@ -1176,6 +1177,27 @@ TEST(FilexferTest, RefusesANameThatIsAPath) {
         EXPECT_EQ(raw.next(), refusal) << name;
     }
     EXPECT_EQ(offers.load(), 0);
+    node.stop();
+}
+
+// librats 3 on Windows split a path at its last '/' and looked for a '\' only without one, so
+// it offers "C:/photos\cat.jpg" as "photos\cat.jpg".
+TEST(FilexferTest, TakesTheLastPartOfANameWithBackslashes) {
+    using test::operator+;
+    Node node(listening_config());
+    auto* files = node.add_subsystem(std::make_unique<FileTransfer>("."));
+    std::promise<std::string> offered;
+    files->on_offer([&](const FileTransfer::Offer& offer) { offered.set_value(offer.name); });
+    ASSERT_OK(node.start());
+    test::RawPeer raw(MessageType::FileChunk);
+    raw.connect(node);
+
+    raw.send(node, test::hex("01 0000000000000001 00 0000000000000001 000e") +
+                       test::ascii("photos\\cat.jpg") + test::hex("00000001 0007") +
+                       test::ascii("cat.jpg") + test::hex("0000000000000001"));
+    auto name = offered.get_future();
+    ASSERT_EQ(name.wait_for(std::chrono::seconds(10)), std::future_status::ready);
+    EXPECT_EQ(name.get(), "cat.jpg");
     node.stop();
 }
 

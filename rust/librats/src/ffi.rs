@@ -30,9 +30,8 @@ pub(crate) fn with_cstr<R>(s: &str, f: impl FnOnce(*const c_char) -> R) -> Resul
     }
 }
 
-/// A path as the C ABI takes it. The core opens files with narrow strings, so
-/// on Windows the path must be UTF-8 (and only ASCII is certain to work, see
-/// the README); elsewhere the bytes pass through unchanged.
+/// A path as the C ABI takes it: UTF-8 on Windows, so one that is not valid
+/// Unicode is refused there; elsewhere the bytes pass through unchanged.
 pub(crate) fn path_cstring(path: &Path) -> Result<CString> {
     #[cfg(unix)]
     let bytes = {

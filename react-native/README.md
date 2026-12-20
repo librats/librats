@@ -34,8 +34,8 @@ How far it has been checked:
   unsubscribing, auto-rejecting file offers, and UTF-8 handling have been tested
   against a fake native object.
 - **Example app.** It typechecks, and Metro bundles it.
-- **Not run on a phone.** This version has not been built with Xcode or the NDK,
-  and has not run on a simulator, an emulator or a device. The example app is the
+- **Not run on a phone.** This version has not been built into an app with Xcode or
+  the NDK, and has not run on a simulator, an emulator or a device. The example app is the
   next step.
 
 ## Install
@@ -172,6 +172,10 @@ on the JS thread.
 **JSON.** `sendJson(peerId, type, value)` serialises `value` with
 `JSON.stringify`; listeners from `onJson(type, ...)` receive it parsed.
 
+**Logging.** `setLogLevel`, `setLogFile` and `setLogCallback` apply to every node
+in the process. The callback gets each record on the JS thread instead of
+logcat or stderr.
+
 ## Layout
 
 | Path | What it is |
@@ -179,7 +183,7 @@ on the JS thread.
 | `src/specs/Native.nitro.ts` | the native interface; Nitrogen generates C++ from it |
 | `src/RatsNode.ts`, `src/index.ts`, `src/utf8.ts` | the JS API |
 | `cpp/HybridNativeNode.{hpp,cpp}` | the one C++ implementation, shared by iOS and Android |
-| `cpp/HybridNativeLibrary.{hpp,cpp}` | process-wide settings: log level, log file, version |
+| `cpp/HybridNativeLibrary.{hpp,cpp}` | process-wide settings: log level, file and callback, version |
 | `LibratsRN.podspec` | iOS: links `CLibrats.xcframework` from [`../ios`](../ios) |
 | `android/` | Android: builds the core with the root CMake, plus the `ReactPackage` autolinking needs |
 | `example/` | a test app: two nodes in one process, three buttons |

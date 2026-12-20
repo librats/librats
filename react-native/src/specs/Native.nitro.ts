@@ -371,5 +371,9 @@ export interface NativeLibrary extends HybridObject<{ ios: 'c++'; android: 'c++'
    */
   setLogLevel(level: string): void
   setLogFile(path: string | undefined): void
+  /** undefined: back to the console. */
+  setLogCallback(
+    sink: ((level: string, category: string, message: string) => void) | undefined
+  ): void
   readonly version: string
 }

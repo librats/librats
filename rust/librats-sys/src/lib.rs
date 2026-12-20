@@ -236,6 +236,14 @@ pub type rats_topic_cb = Option<
 >;
 pub type rats_json_cb =
     Option<unsafe extern "C" fn(user: *mut c_void, peer_id: *const c_char, json: *const c_char)>;
+pub type rats_log_cb = Option<
+    unsafe extern "C" fn(
+        user: *mut c_void,
+        level: rats_log_level_t,
+        category: *const c_char,
+        message: *const c_char,
+    ),
+>;
 pub type rats_file_offer_cb = Option<
     unsafe extern "C" fn(
         user: *mut c_void,
@@ -458,6 +466,7 @@ extern "C" {
     // Process-wide
     pub fn rats_set_log_level(level: rats_log_level_t);
     pub fn rats_set_log_file(path: *const c_char);
+    pub fn rats_set_log_callback(cb: rats_log_cb, user: *mut c_void) -> rats_error_t;
     pub fn rats_version_string() -> *const c_char;
     pub fn rats_version(major: *mut c_int, minor: *mut c_int, patch: *mut c_int, build: *mut c_int);
     pub fn rats_git_describe() -> *const c_char;

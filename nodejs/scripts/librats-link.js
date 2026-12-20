@@ -3,7 +3,7 @@
 // Prints what the addon links, for binding.gyp: `<!@(node scripts/librats-link.js <config>)`.
 //
 // The list comes from the rats.pc that build-librats.js installed into
-// build-native/stage/<config>. librats is not one archive: it needs degitx
+// build-native/stage/<config>. librats is not one archive: it needs
 // libdegitx's archives and their system libraries, in an order a single-pass linker
 // accepts, and the librats build is what knows them (cmake/RatsPkgConfig.cmake).
 // Reading that file keeps this binding from carrying its own copy of the list.

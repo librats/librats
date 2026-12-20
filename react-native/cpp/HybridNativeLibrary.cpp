@@ -3,9 +3,56 @@
 #include <librats/core/log_output.h>
 #include <librats/util/version.h>
 
+#include <degitx/log/category.hpp>
+#include <degitx/log/sink.hpp>
+
+#include <memory>
 #include <stdexcept>
+#include <utility>
 
 namespace margelo::nitro::librats {
+
+namespace {
+
+using LogSink = std::function<void(const std::string&, const std::string&, const std::string&)>;
+
+/// Hands records to JS, escaped to one line (they quote network input). The call
+/// is queued for the JS thread, so it never holds up the thread that logged.
+class JsSink final : public degitx::log::Sink {
+ public:
+  explicit JsSink(LogSink sink) : sink_(std::move(sink)) {}
+
+  void write(const degitx::log::Record& record) noexcept override {
+    std::string message;
+    degitx::log::append_escaped(message, record.message);
+    sink_(levelName(record.level), std::string(record.category->name()), message);
+  }
+
+ private:
+  static const char* levelName(degitx::log::Level level) {
+    using degitx::log::Level;
+    switch (level) {
+      case Level::trace:
+      case Level::debug: return "debug";
+      case Level::info: return "info";
+      case Level::warn: return "warn";
+      default: return "error";
+    }
+  }
+
+  LogSink sink_;
+};
+
+}  // namespace
+
+HybridNativeLibrary::~HybridNativeLibrary() {
+  if (hasLogCallback_) ::librats::log_output::set_sink(nullptr);
+}
+
+void HybridNativeLibrary::setLogCallback(const std::optional<LogSink>& sink) {
+  ::librats::log_output::set_sink(sink ? std::make_shared<JsSink>(*sink) : nullptr);
+  hasLogCallback_ = sink.has_value();
+}
 
 void HybridNativeLibrary::setLogLevel(const std::string& level) {
   using degitx::log::Level;

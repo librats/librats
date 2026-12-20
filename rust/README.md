@@ -58,9 +58,8 @@ How far it has been checked:
   These tests also pass with `--release` and with `--features bittorrent`. A
   test in `librats-sys` compares every C struct's size and field offsets with
   the Rust declarations, as the C compiler lays them out.
-- **Linux, macOS.** Not built yet. The build script handles them (the C++
-  runtime, the system libraries), and `.github/workflows/rust.yml` runs the
-  same tests on all three systems, but that workflow has not run yet.
+- **Linux, macOS.** `.github/workflows/rust.yml` runs the same tests there and
+  on Windows, with every change of the crate or the core.
 - **Android, iOS.** Not tried. The `cmake` crate configures cross builds, and
   the build script links the right libraries, but nobody has built one.
 
@@ -129,6 +128,11 @@ An `Error` says which kind of failure it was. `librats::last_error_message()`,
 read right after the call on the same thread, says what exactly failed and why,
 e.g. `listening on TCP 0.0.0.0:8080: address in use (posix 98)`.
 
+**Logging.** The library logs to stderr at `Info`. `set_log_level` and
+`set_log_file` change that, and `set_log_callback` hands every record to a
+closure instead of stderr, for example to pass it on to the `log` or `tracing`
+crate. All three apply to the whole process.
+
 **Backpressure.** `send` returns `Ok` once the message is queued. When sending
 in bulk, check `is_writable(peer)` after each send. `false` means stop until
 `on_peer_writable`. A sender that ignores it gets the peer dropped with
@@ -147,14 +151,12 @@ bindings use.
 
 The C ABI is the reference for behaviour, with these exceptions:
 
-- **Channel and JSON handlers are dispatched from Rust.** The core keeps one
-  handler per message channel: a second `rats_on()` replaces the first, even
-  though `rats.h` says handlers add up. The C ABI also serialises each JSON
-  message again for every handler of its type. So the crate registers once per
-  channel and once per JSON type, and hands each message to all of its
-  closures. A
-  closure removed by `off_json` or `unsubscribe` is freed at once; a call in
-  flight keeps its own reference.
+- **Channel and JSON handlers are dispatched from Rust.** The crate registers
+  once per channel and once per JSON type, and hands each message to all of its
+  closures. So a channel that has a handler can get more of them while the node
+  runs, which `rats_on()` refuses, and a JSON message is serialised once however
+  many handlers its type has. A closure removed by `off_json` or `unsubscribe`
+  is freed at once; a call in flight keeps its own reference.
 - `listen_port()` is `None` while the node is stopped. After `rats_stop()`,
   `rats_listen_port()` still returns the old port.
 - `Config::transports = Transports::NONE` is refused. In `rats_config_t` the
@@ -172,10 +174,6 @@ The C ABI is the reference for behaviour, with these exceptions:
 On MSVC the core uses the C runtime Rust links: the DLL one, or the static one
 with `-C target-feature=+crt-static`.
 
-On Windows the core opens files through narrow-string APIs. A path is passed to
-it as UTF-8, so a non-ASCII `data_dir` or file-transfer path may not work there.
-This is a limitation of the core, not of this crate.
-
 ## Layout
 
 | Path | What it is |
@@ -185,6 +183,7 @@ This is a limitation of the core, not of this crate.
 | `librats/src/node.rs` | `Node`: lifecycle, peers, messaging, events |
 | `librats/src/subsystems.rs` | discovery, NAT traversal, pub/sub, JSON, files, ping, reconnection, BitTorrent |
 | `librats/src/handlers.rs` | how C callbacks reach closures, and how long the closures live |
+| `librats/src/log.rs` | the log callback |
 | `librats/src/config.rs`, `types.rs`, `peer_id.rs`, `error.rs` | configuration, values, ids, errors |
 | `librats/tests/node.rs` | two-node tests over the loopback |
 | `librats/examples/chat.rs` | the terminal chat |

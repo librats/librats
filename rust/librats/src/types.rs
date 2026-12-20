@@ -232,6 +232,15 @@ impl LogLevel {
             LogLevel::Error => sys::RATS_LOG_ERROR,
         }
     }
+
+    pub(crate) fn from_c(level: sys::rats_log_level_t) -> Self {
+        match level {
+            sys::RATS_LOG_DEBUG => LogLevel::Debug,
+            sys::RATS_LOG_INFO => LogLevel::Info,
+            sys::RATS_LOG_WARN => LogLevel::Warn,
+            _ => LogLevel::Error,
+        }
+    }
 }
 
 /// A connected peer, from [`Node::peer_info`](crate::Node::peer_info).

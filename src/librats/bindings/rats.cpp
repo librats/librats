@@ -375,6 +375,10 @@ rats_log_level_t to_rats_level(dlog::Level level) {
     }
 }
 
+// Whether this thread is inside a rats_log_cb. The log's outputs cannot be changed from there:
+// the change would wait for that very call to end.
+thread_local bool t_in_log_callback = false;
+
 // Hands records to a rats_log_cb, escaped (they quote network input). The logger never calls a
 // sink concurrently, so the two buffers are reused without a lock: the steady state allocates
 // nothing.
@@ -386,7 +390,9 @@ public:
         category_.assign(record.category->name());
         message_.clear();
         dlog::append_escaped(message_, record.message);
+        t_in_log_callback = true;
         cb_(user_, to_rats_level(record.level), category_.c_str(), message_.c_str());
+        t_in_log_callback = false;
     }
 
 private:
@@ -1070,6 +1076,7 @@ rats_error_t rats_bt_remove_torrent(rats_t, const char*) { return fail(RATS_ERR_
 /* ─── Process-wide ────────────────────────────────────────────────────────── */
 
 void rats_set_log_level(rats_log_level_t level) {
+    if (t_in_log_callback) return;
     switch (level) {
     case RATS_LOG_DEBUG: return log_output::set_level(dlog::Level::debug);
     case RATS_LOG_INFO: return log_output::set_level(dlog::Level::info);
@@ -1080,14 +1087,17 @@ void rats_set_log_level(rats_log_level_t level) {
 }
 
 void rats_set_log_file(const char* path) {
+    if (t_in_log_callback) return;
     // Void in the C ABI since before it could fail: the failure goes to the log instead.
     if (Status opened = log_output::set_file(path != nullptr ? path : ""); !opened) {
         DEGITX_LOG_WARN(kLogCapi, "Not logging to a file: {}", opened.error().message());
     }
 }
 
-void rats_set_log_callback(rats_log_cb cb, void* user) {
+rats_error_t rats_set_log_callback(rats_log_cb cb, void* user) {
+    if (t_in_log_callback) return fail(RATS_ERR_DECLINED, "called from a log callback");
     log_output::set_sink(cb != nullptr ? std::make_shared<CallbackSink>(cb, user) : nullptr);
+    return RATS_OK;
 }
 
 const char* rats_version_string(void) { return version::STRING; }

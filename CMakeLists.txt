@@ -71,9 +71,9 @@ set(VERSION_STRING "${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_PATCH}.${VERSION
 # Set project version from git
 project(librats VERSION ${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_PATCH})
 
-# C++20, and the toolchain floors of libdegitx, which librats is moving onto
-# (COMMON_MIGRATION.md). The standard is also a PUBLIC compile feature of the
-# `rats` target below, so it reaches consumers through the exported target.
+# C++20, and the toolchain floors of libdegitx, which librats is built on. The
+# standard is also a PUBLIC compile feature of the `rats` target below, so it
+# reaches consumers through the exported target.
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -207,7 +207,7 @@ endif()
 option(RATS_INSTALL "Generate install rules and package config" ON)
 
 # -----------------------------------------------------------------------------
-# libdegitx: the shared primitives librats is built on (COMMON_MIGRATION.md)
+# libdegitx: the shared primitives librats is built on
 # -----------------------------------------------------------------------------
 # One copy of libdegitx per binary. Two copies link without a complaint (each symbol
 # resolves to whichever archive the linker met first), and code compiled against
@@ -458,7 +458,7 @@ set(LIBRARY_SOURCES
     src/librats/mdns/mdns.h
     src/librats/mdns/mdns.cpp
 
-# crypto/ — the primitives (SHA, BLAKE2, ChaCha20-Poly1305, X25519, HKDF, CRC) are degitx
+# crypto/ — the primitives (SHA, BLAKE2, ChaCha20-Poly1305, X25519, HKDF, CRC) are
 # libdegitx's; digest.h adapts its digests to librats' byte arrays
     src/librats/crypto/digest.h
 

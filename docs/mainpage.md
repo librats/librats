@@ -9,6 +9,7 @@ ABI and language bindings.
 - [Main Website](https://librats.com)
 - [GitHub Repository](https://github.com/DEgITx/librats)
 - [Architecture overview](https://github.com/DEgITx/librats/blob/master/ARCHITECTURE.md)
+- [Moving from librats 3 to 4](https://github.com/DEgITx/librats/blob/master/MIGRATION.md)
 
 ## The model in one minute
 

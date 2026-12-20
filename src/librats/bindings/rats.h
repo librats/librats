@@ -616,8 +616,10 @@ RATS_API void rats_set_log_file(const char* path);
 
 /**
  * One log record. `category` and `message` are valid only during the call.
- * Called on the thread that logged (often a reactor thread), never concurrently:
- * keep it short, and do not call rats_set_log_file or rats_set_log_callback from it.
+ * Called on the thread that logged (often a reactor thread), never concurrently.
+ * Keep it short and call nothing of librats from it: the thread may hold a lock of
+ * the library's, and what librats would log meanwhile is lost. The rats_set_log_*
+ * calls do nothing there.
  */
 typedef void (*rats_log_cb)(void* user, rats_log_level_t level, const char* category,
                             const char* message);
@@ -625,8 +627,9 @@ typedef void (*rats_log_cb)(void* user, rats_log_level_t level, const char* cate
  * Hands every record to `cb` instead of the console; NULL goes back to the
  * console. Once it returns the previous callback is not called any more, so its
  * `user` may be freed. The file set by rats_set_log_file is kept either way.
+ * RATS_ERR_DECLINED, and nothing changes, when called from a log callback.
  */
-RATS_API void rats_set_log_callback(rats_log_cb cb, void* user);
+RATS_API rats_error_t rats_set_log_callback(rats_log_cb cb, void* user);
 
 /** Library version with the build number, e.g. "2.3.7.884". */
 RATS_API const char* rats_version_string(void);

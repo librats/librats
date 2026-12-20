@@ -10,9 +10,9 @@
 //! - **Node events** (connected, disconnected, ...): the C ABI keeps every
 //!   handler, so each closure is registered on its own, as a [`Ctx`].
 //! - **Channels** and **JSON types**: one C registration per name, with a
-//!   [`Fanout`] that hands each event to every closure. The router keeps one
-//!   handler per channel, and the JSON subsystem would serialise a message
-//!   again for every handler; the fan-out avoids both.
+//!   [`Fanout`] that hands each event to every closure. It lets a closure be
+//!   added while the node runs, which the C ABI refuses, and keeps the JSON
+//!   subsystem from serialising a message again for every handler.
 //! - **Topics**: one handler per topic, which a second subscribe replaces
 //!   (a [`TopicSlot`]).
 //!

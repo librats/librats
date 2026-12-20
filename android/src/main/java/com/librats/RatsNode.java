@@ -21,8 +21,8 @@ import java.util.Set;
  * {@link ErrorCode#NOT_ENABLED}.</p>
  *
  * <p><b>Threads.</b> Every method may be called from any thread. Callbacks run on
- * an internal reactor thread: keep them short, never block in them, and hop to
- * the UI thread before touching views.</p>
+ * the library's threads: keep them short, never block in them, and hop to the UI
+ * thread before touching views.</p>
  *
  * <p><b>Lifetime.</b> {@link #close()} stops the node and frees it; the callbacks
  * it was given are released with it. Do not close a node while another thread is
@@ -481,7 +481,10 @@ public class RatsNode implements AutoCloseable {
         check(nativeOnDialFailed(ptr(), callback), "register dial-failed callback");
     }
 
-    /** A peer whose send queue had filled drained back under its mark. */
+    /**
+     * There is room for a peer again. Follows every {@link #peerWritable(String)} that
+     * was false for a connected peer, or its disconnect does.
+     */
     public void onPeerWritable(PeerCallback callback) {
         check(nativeOnPeerWritable(ptr(), callback), "register peer-writable callback");
     }
@@ -799,6 +802,16 @@ public class RatsNode implements AutoCloseable {
         nativeSetLogFile(path);
     }
 
+    /**
+     * Hands every log record to {@code callback} instead of logcat; null goes back to
+     * logcat. One for the process: a second call replaces the first.
+     *
+     * @throws RatsException with {@link ErrorCode#DECLINED} when called from a log callback
+     */
+    public static void setLogCallback(LogCallback callback) {
+        check(nativeSetLogCallback(callback), "set the log callback");
+    }
+
     /** @return the library version, e.g. {@code "1.2.3"} */
     public static String version() {
         return nativeVersionString();
@@ -924,6 +937,7 @@ public class RatsNode implements AutoCloseable {
 
     private static native void nativeSetLogLevel(int level);
     private static native void nativeSetLogFile(String path);
+    private static native int nativeSetLogCallback(LogCallback callback);
     private static native String nativeVersionString();
     private static native int[] nativeVersion();
     private static native String nativeGitDescribe();

@@ -603,14 +603,18 @@ which "nothing to do" is a normal answer do not throw; they return `false`
 ## Logging and version
 
 ```javascript
-const { setLogLevel, setLogFile, version } = require('librats');
+const { setLogLevel, setLogFile, setLogCallback, version } = require('librats');
 
 setLogLevel('warn');            // 'debug' | 'info' (default) | 'warn' | 'error'
 setLogFile('./librats.log');    // also write to a file; setLogFile() stops it
-console.log(version().string);  // e.g. '3.0.4.944'
+setLogCallback((level, category, message) => {   // instead of the console
+  myLogger.log(level, `[${category}] ${message}`);
+});
+console.log(version().string);  // e.g. '4.0.0.1012'
 ```
 
-Logs go to the console: errors to stderr, everything else to stdout. These
+Logs go to stderr until a callback takes them; `setLogCallback()` gives them back.
+`category` names the module that logged (`rats.node`, `rats.dht`, …). These
 settings apply to the whole library, every node in the process.
 
 ## Examples

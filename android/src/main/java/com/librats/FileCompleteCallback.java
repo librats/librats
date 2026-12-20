@@ -4,7 +4,7 @@ package com.librats;
  * Told when a transfer ends, successfully or not.
  *
  * <p>Register with {@link RatsNode#onFileComplete(FileCompleteCallback)} before
- * {@link RatsNode#start()}. Runs on a reactor thread.</p>
+ * {@link RatsNode#start()}. Runs on a worker thread of the library.</p>
  */
 @FunctionalInterface
 public interface FileCompleteCallback {

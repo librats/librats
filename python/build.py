@@ -71,7 +71,9 @@ def build_native_library():
         # VC++ redistributable.
         configure += ["-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded$<$<CONFIG:Debug>:Debug>"]
     run_command(configure)
-    run_command(["cmake", "--build", str(build_dir), "--config", "Release", "--parallel"])
+    # Bounded: a bare --parallel is make's unlimited -j, which can outgrow the memory.
+    run_command(["cmake", "--build", str(build_dir), "--config", "Release",
+                 "--parallel", str(os.cpu_count() or 4)])
     _copy_built_library(build_dir)
 
 

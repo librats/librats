@@ -39,6 +39,7 @@ mod config;
 mod error;
 mod ffi;
 mod handlers;
+mod log;
 mod node;
 mod peer_id;
 mod subsystems;
@@ -49,6 +50,7 @@ use std::path::Path;
 
 pub use config::Config;
 pub use error::{last_error_message, Error, Result};
+pub use log::{set_log_callback, LogFn};
 pub use node::Node;
 pub use peer_id::{ParsePeerIdError, PeerId};
 pub use types::*;

@@ -16,7 +16,7 @@ file transfer, ping and reconnection each have an `enable*` method.
 - **Enable subsystems and register the node's callbacks before `start()`.**
   Afterwards both throw `RatsException` with `ErrorCode.ALREADY_STARTED`; using a
   subsystem that was never enabled throws with `ErrorCode.NOT_ENABLED`.
-- **Callbacks run on a reactor thread.** Keep them short, never block in them,
+- **Callbacks run on the library's threads.** Keep them short, never block in them,
   and hop to the UI thread (`runOnUiThread`) before touching views. Never close
   the node from inside one of its callbacks.
 - **Close the node.** `RatsNode` is `AutoCloseable`; `close()` stops it and
@@ -185,10 +185,10 @@ The three file callbacks hold one handler each; registering again replaces it.
 
 ## Process-wide
 
-`RatsNode.setLogLevel(LogLevel)`, `setLogFile(String)`, `version()`,
-`versionInfo()`, `gitDescribe()`, `abi()`. Native log lines go to logcat under
-the tag `librats`, each starting with the category that wrote it (`rats.node`,
-`rats.reactor`, `rats.dht`, …); the JNI bridge's own errors are tagged `LibRatsJNI`.
+`RatsNode.setLogLevel(LogLevel)`, `setLogFile(String)`, `setLogCallback(LogCallback)`,
+`version()`, `versionInfo()`, `gitDescribe()`, `abi()`. Native log lines go to logcat
+under the tag `librats`, each starting with the category that wrote it (`rats.node`,
+`rats.reactor`, `rats.dht`, …), until a `LogCallback` takes them; the JNI bridge's own errors are tagged `LibRatsJNI`.
 
 ## Not wrapped
 

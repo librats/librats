@@ -103,7 +103,9 @@ std::optional<FileTransfer::Offer> read_offer(degitx::ByteReader& in) {
         return std::nullopt;
     }
     FileTransfer::Offer offer;
-    offer.name = *name;
+    // librats 3 on Windows gives "photos\cat.jpg" for "C:/photos\cat.jpg": it looked for a '\' only
+    // where there was no '/'.
+    offer.name = name->substr(name->rfind('\\') + 1);
     offer.size = *total;
     offer.is_directory = *is_directory != 0;
     offer.files.reserve((std::min<std::uint32_t>)(*count, 4096));

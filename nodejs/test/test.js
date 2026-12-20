@@ -11,6 +11,7 @@ const {
   RatsNode,
   version,
   setLogLevel,
+  setLogCallback,
   LIVE_MAX_LIFETIME_MS,
   LIVE_MAX_PAYLOAD,
 } = require('../lib/index');
@@ -64,6 +65,55 @@ describe('librats Node.js bindings', { timeout: 30_000 }, function () {
 
     it('rejects an unknown log level', function () {
       assert.throws(() => setLogLevel('loud'), TypeError);
+    });
+
+    it('hands log records to a callback until it is taken back', async function () {
+      const records = [];
+      const run = () => {
+        const node = server();
+        node.start();
+        node.destroy();
+      };
+      setLogLevel('info');
+      try {
+        setLogCallback((level, category, message) => records.push({ level, category, message }));
+        run();
+        await until(() => records.some((r) => r.category === 'rats.node'));
+        for (const r of records) {
+          assert(['info', 'warn', 'error'].includes(r.level), r.level);
+          assert(r.message.length > 0);
+        }
+        setLogLevel('warn');
+        setLogCallback();
+        await new Promise((resolve) => setTimeout(resolve, 50));   // what was queued already
+        const before = records.length;
+        setLogLevel('info');
+        run();
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        assert.strictEqual(records.length, before);
+      } finally {
+        setLogCallback();
+        setLogLevel('warn');
+      }
+      assert.throws(() => setLogCallback('console'), TypeError);
+    });
+
+    it('takes the log callback of a worker that ended back', async function () {
+      const { Worker } = require('worker_threads');
+      const worker = new Worker(
+        `const { setLogCallback } = require(${JSON.stringify(require.resolve('../lib/index'))});
+         setLogCallback(() => {});`,
+        { eval: true },
+      );
+      await new Promise((resolve, reject) => worker.once('exit', resolve).once('error', reject));
+      setLogLevel('info');
+      try {
+        const node = server();   // logs: to the console again, and not into the worker
+        node.start();
+        node.destroy();
+      } finally {
+        setLogLevel('warn');
+      }
     });
 
     it('offers every export by name to an ES module', async function () {

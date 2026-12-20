@@ -290,6 +290,15 @@ extension NatMapping {
 }
 
 extension LogLevel {
+    init(_ c: rats_log_level_t) {
+        switch c {
+        case RATS_LOG_DEBUG: self = .debug
+        case RATS_LOG_INFO:  self = .info
+        case RATS_LOG_WARN:  self = .warn
+        default:             self = .error
+        }
+    }
+
     var cValue: rats_log_level_t {
         switch self {
         case .debug: return RATS_LOG_DEBUG

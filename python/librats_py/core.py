@@ -5,12 +5,13 @@ On its own a node is secure transport plus raw messaging on named channels;
 discovery, NAT traversal, pub/sub, JSON messaging, file transfer, ping and
 reconnection are subsystems enabled before :meth:`RatsNode.start`.
 
-Callbacks run on a librats reactor thread. Each one is wrapped so that an
+Callbacks run on a librats thread. Each one is wrapped so that an
 exception raised in it is printed to stderr instead of unwinding into C, and
 every ``CFUNCTYPE`` object is kept for the node's lifetime: the C side may hold
 the pointer until the node is destroyed.
 """
 
+import atexit
 import json
 import sys
 import threading
@@ -31,7 +32,7 @@ from .callbacks import (
     DialFailedCallback, DialFailedCallbackType, DisconnectCallback, DisconnectCallbackType,
     FileCompleteCallback, FileCompleteCallbackType, FileOfferCallback, FileOfferCallbackType,
     FileProgressCallback, FileProgressCallbackType, JsonCallback, JsonCallbackType,
-    MessageCallback, MessageCallbackType, PathCallback, PathCallbackType, PeerCallback,
+    LogCallback, LogCallbackType, MessageCallback, MessageCallbackType, PathCallback, PathCallbackType, PeerCallback,
     PeerCallbackType, TopicCallback, TopicCallbackType,
 )
 
@@ -744,6 +745,44 @@ def set_log_level(level: LogLevel) -> None:
 def set_log_file(path: Optional[str]) -> None:
     """Also write logs to ``path``; ``None`` or ``""`` stops file logging."""
     get_librats().lib.rats_set_log_file(_b(path))
+
+
+_log_lock = threading.Lock()
+_log_thunk = None   # the C side holds it until another is set
+
+
+def set_log_callback(callback: Optional[LogCallback]) -> None:
+    """Hand every log record to ``callback(level, category, message)`` instead of
+    the console; ``None`` goes back to the console.
+
+    ``category`` is ``"rats.<module>"`` and ``message`` one line of text. The
+    callback runs on the thread that logged, one call at a time: keep it short and
+    call nothing of librats from it. One for the process, replaced by a second
+    call. From inside a log callback this raises :class:`RatsDeclinedError`."""
+    global _log_thunk
+    lib = get_librats().lib
+    if callback is None:
+        thunk = LogCallbackType()   # NULL
+    else:
+        def deliver(_user, level, category, message):
+            _in_callback.log = True
+            try:
+                callback(LogLevel(level), _s(category), _s(message))
+            except BaseException as exc:  # noqa: B902 — nothing may cross into C
+                _report(exc, "log")
+            finally:
+                _in_callback.log = False
+        thunk = LogCallbackType(deliver)
+    if getattr(_in_callback, 'log', False):
+        # Asked first: _log_lock may be held by a thread waiting for this callback.
+        check_error(lib.rats_set_log_callback(LogCallbackType(), None), "set_log_callback")
+    with _log_lock:
+        # Returns once the previous callback is idle, so its thunk may go.
+        check_error(lib.rats_set_log_callback(thunk, None), "set_log_callback")
+        if _log_thunk is None and callback is not None:
+            # librats' threads must not call into an interpreter that is going away.
+            atexit.register(set_log_callback, None)
+        _log_thunk = thunk if callback is not None else None
 
 
 def version() -> str:

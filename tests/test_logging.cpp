@@ -108,6 +108,30 @@ TEST_F(LoggingTest, ReplacedCallbackIsNotCalled) {
     rats_set_log_callback(&capture, &records_); // before `second` goes away
 }
 
+// Changing the outputs waits for the delivery in progress, which here is the caller itself.
+TEST_F(LoggingTest, OutputsCannotBeChangedFromTheCallback) {
+    struct State {
+        std::vector<Captured> records;
+        rats_error_t refused = RATS_OK;
+    } state;
+    const auto meddle = [](void* user, rats_log_level_t level, const char* category,
+                           const char* message) {
+        auto& s = *static_cast<State*>(user);
+        capture(&s.records, level, category, message);
+        rats_set_log_level(RATS_LOG_ERROR);
+        rats_set_log_file("never_created.log");
+        s.refused = rats_set_log_callback(nullptr, nullptr);
+    };
+    ASSERT_EQ(rats_set_log_callback(meddle, &state), RATS_OK);
+    DEGITX_LOG_WARN(librats::kLogNode, "first");
+    EXPECT_EQ(state.refused, RATS_ERR_DECLINED);
+    DEGITX_LOG_WARN(librats::kLogNode, "second");
+
+    EXPECT_EQ(state.records.size(), 2U);
+    EXPECT_FALSE(std::filesystem::exists("never_created.log"));
+    EXPECT_EQ(rats_set_log_callback(&capture, &records_), RATS_OK); // before `state` goes away
+}
+
 TEST_F(LoggingTest, FileGetsLinesAndItsDirectoryIsCreated) {
     const std::filesystem::path dir = librats_test::scratch_name("log_dir");
     std::error_code ignored;

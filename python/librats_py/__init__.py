@@ -16,7 +16,7 @@ its ``enable_*()`` before :meth:`RatsNode.start`.
 """
 
 from .core import (
-    RatsNode, set_log_level, set_log_file, version, version_info, git_describe, abi,
+    RatsNode, set_log_level, set_log_file, set_log_callback, version, version_info, git_describe, abi,
     error_str,
     last_error_message,
 )
@@ -37,7 +37,8 @@ __version__ = "2.0.0"
 
 __all__ = [
     "RatsNode",
-    "set_log_level", "set_log_file", "version", "version_info", "git_describe", "abi",
+    "set_log_level", "set_log_file", "set_log_callback",
+    "version", "version_info", "git_describe", "abi",
     "error_str",
     "last_error_message",
     "ErrorCode", "Security", "Transport", "TransportMask", "Congestion", "Direction",

@@ -66,7 +66,7 @@ Why build it this way? Because it keeps `Node` from becoming a god-class that
 every feature reaches into. The core stays tiny and predictable, you pay only for
 what you attach, and each feature can be developed, tested and reasoned about in
 isolation. A subsystem never holds a `Node&` and is never a `friend` of `Node`;
-it reaches the rest of the system only through three narrow interfaces (described
+it reaches the rest of the system only through four narrow interfaces (described
 in [§5](#5-the-subsystem-contract)). If you remember nothing else from this
 document, remember this paragraph.
 
@@ -87,10 +87,10 @@ it, and each is replaceable behind an interface.
    │    Rendezvous · ReconnectionService · PeerExchange ·          │
    │    MessageJson ·                                              │
    │    StorageManager · Bittorrent                                │
-   ├───────────────┬─────────────────┬───────────────────────────┤
-   │  ctx.network  │   ctx.events    │      ctx.services          │  ← the 3 contracts
-   │ (PeerNetwork) │   (EventBus)    │   (ServiceRegistry)        │
-   ├───────────────┴─────────────────┴───────────────────────────┤
+   ├───────────────┬────────────┬─────────────────┬──────────────┤
+   │  ctx.network  │ ctx.events │  ctx.services   │ ctx.runtime  │  ← the 4 contracts
+   │ (PeerNetwork) │ (EventBus) │(ServiceRegistry)│  (Runtime)   │
+   ├───────────────┴────────────┴─────────────────┴──────────────┤
    │  Node  — the thin facade that wires everything together       │
    ├─────────────────────────────────────────────────────────────┤
    │  Wire      : two-level framing + MessageRouter                │
@@ -487,7 +487,7 @@ metadata.
 
 ## 5. The subsystem contract
 
-A subsystem reaches the rest of the node through exactly **three** narrow
+A subsystem reaches the rest of the node through exactly **four** narrow
 interfaces, bundled into a `NodeContext` (`src/librats/node/node_context.h`) it receives at
 `attach()`:
 
@@ -496,6 +496,7 @@ struct NodeContext {
     PeerNetwork&     network;   // talk to peers
     EventBus&        events;    // "something happened"  (one → many, no return)
     ServiceRegistry& services;  // "do X / give me Y"    (one → one, with return)
+    Runtime&         runtime;   // wait, or block        (the node's loop and pool)
 };
 ```
 
@@ -506,6 +507,7 @@ struct NodeContext {
 | send/broadcast/connect, react to peer up/down, claim a `MessageType` | `ctx.network` |
 | announce a fact others may react to (e.g. the network changed) | `ctx.events` |
 | call a specific capability on a sibling module (and get a value back) | `ctx.services` |
+| do something later or periodically, touch a file, look a name up | `ctx.runtime` |
 
 **`PeerNetwork` (`src/librats/node/peer_network.h`)** — the *entire* contract a subsystem
 has with the network: `send` / `broadcast` / `connect`, `on(MessageType, handler)`,
@@ -535,12 +537,19 @@ is present, so callers degrade gracefully when a module is disabled:
 // consumer (in start):    if (auto* dht = ctx.services.get<DhtService>()) dht->client()...
 ```
 
+**`Runtime` (`src/librats/node/runtime.h`)** — the threads a subsystem does not have to
+start. `loop()` is the node's control loop, a `degitx::async::EventLoop` for timers and
+for protocols made of waits, where nothing may block; `pool()` is a small thread pool for
+what does block. A subsystem runs its coroutines through `Tasks` (`node/tasks.h`), which
+cancels them and waits for their end when it is destroyed. Both are made anew for every
+run of the node, so ask for them in `start()`.
+
 **The `Subsystem` interface itself is just three calls:**
 
 ```cpp
 class Subsystem {
     virtual void attach(NodeContext& ctx) = 0;  // wire up: subscribe / provide / on(type,…)
-    virtual Status start() = 0;                  // spin up threads, announce, etc.;
+    virtual Status start() = 0;                  // launch its tasks, announce, etc.;
                                                  // an error fails Node::start()
     virtual void stop()  = 0;                    // tear down (called in reverse order)
 };
@@ -548,7 +557,8 @@ class Subsystem {
 
 Subscribe to events, provide services and register message handlers during
 `attach()` — before any reactor runs. This is the same "configure before `start()`"
-rule the whole node follows.
+rule the whole node follows. What is registered there belongs to the subsystem: the node
+calls it only while the subsystem runs, and there is nothing to unregister.
 
 ---
 
@@ -579,7 +589,8 @@ Two of these illustrate the `ServiceRegistry` pattern nicely: `DhtDiscovery`
 of running its own. Disable `DhtDiscovery` and BitTorrent simply falls back; no
 code changes, because the dependency is by interface and may be `nullptr`.
 
-The only node-level event today is **`NetworkChanged`** (`src/librats/node/host_events.h`),
+Two events come from the node and its services (`src/librats/node/host_events.h`).
+`PortMapped` says that a router forwards a port to us, or no longer does. **`NetworkChanged`** is
 emitted (debounced) by the optional `NetworkMonitor` when the host's interfaces or
 routes change — Wi-Fi↔cellular, VPN up/down, dock, wake-from-sleep. Long-lived
 subsystems subscribe to it to renew port mappings and re-announce a public
@@ -627,19 +638,23 @@ data path.
 ```
    construct Node(config)         load identity, prepare layers — NO socket opened yet
         │
-        ├─ add_subsystem(...)      attach order matters; returns a usable raw pointer
+        ├─ add_subsystem(...)      order matters; returns a usable raw pointer
         ├─ on_peer_connected(...)  register callbacks
         ├─ on("channel", ...)
         │
-   node.start()                    open listener → start reactor pool
-        │                          → for each subsystem: attach(ctx) then start()
+   node.start()                    open the sockets
+        │                          → attach(ctx) each subsystem, once in the node's life
+        │                          → start the reactors
+        │                          → start() each subsystem, in order; an error stops what
+        │                            runs already and is what node.start() returns
         │                          ── node is live; callbacks now fire ──
         │
-   node.stop()                     stop subsystems in REVERSE attach order
+   node.stop()                     for each subsystem, in REVERSE order: its handlers are
+                                   shut off (the node waits for those in progress) → stop()
                                    → close all connections → join reactors  (idempotent)
 ```
 
-Two details that bite people:
+Three details that bite people:
 
 - **Attach and register *before* `start()`.** Adding a subsystem or a handler after
   the reactors are running is a mistake (the C ABI even rejects it with
@@ -647,6 +662,10 @@ Two details that bite people:
 - **Stop is reverse-order and idempotent.** Subsystems are torn down in the
   opposite of the order they were attached, so a dependency is never pulled out
   from under a dependent.
+- **A handler may run before its subsystem's `start()`**, as the reactors start in between,
+  but never during or after its `stop()`. So `stop()` forgets what the subsystem knew about
+  peers (it does not hear them disconnect as the node goes down), and no handler waits for
+  something that only its own `stop()` would provide.
 
 ---
 
@@ -662,15 +681,18 @@ Everything non-C++ except React Native is built on one C ABI:
   `rats_start()` — `rats_enable_dht`, `rats_enable_mdns`,
   `rats_enable_peer_exchange`, `rats_enable_port_mapping`, `rats_enable_hole_punch`,
   `rats_enable_relay`, `rats_enable_pubsub`, `rats_enable_json`,
-  `rats_enable_file_transfer`, `rats_enable_ping`, `rats_enable_reconnect`,
-  `rats_enable_bittorrent`. This mirrors C++'s `add_subsystem`.
+  `rats_enable_file_transfer`, `rats_enable_ping`, `rats_enable_reconnect` (or
+  `rats_enable_reconnect_lost`), `rats_enable_bittorrent`. This mirrors C++'s `add_subsystem`.
 - **Error model:** fallible calls return a `rats_error_t` (`RATS_OK == 0`;
   non-zero is an error — e.g. `RATS_ERR_NOT_ENABLED`, `RATS_ERR_ALREADY_STARTED`,
   `RATS_ERR_NO_SUCH_PEER`), mapped from the C++ API's `Status` / `Result`;
   `rats_last_error_message()` says what the last failing call on the thread
   failed at, and why. Pure getters return their value directly.
-- **Threading is the same as C++:** callbacks fire on a reactor thread — don't
-  block in them — and node callbacks must be registered before `rats_start()`.
+- **Threading is the same as C++:** callbacks fire on a reactor thread (file progress and
+  completion on a pool thread) — don't block in them — and node callbacks must be
+  registered before `rats_start()`.
+- **The log** goes to the console at INFO; `rats_set_log_level()`, `rats_set_log_file()` and
+  `rats_set_log_callback()` change that for the whole process.
 
 The Node.js (`nodejs/`), Python (`python/`), Java/Android (`android/`), Swift
 (`ios/`, a Swift package over an `XCFramework` of the core) and Rust (`rust/`, the
@@ -690,12 +712,12 @@ The directory tree mirrors the layers in this document:
 
 | Directory | Contents |
 |-----------|----------|
-| `src/librats/core` | addresses, I/O events, socket wrappers, handlers, `EventBus`, `ServiceRegistry`, log categories |
+| `src/librats/core` | addresses, I/O events, socket wrappers, handlers, `EventBus`, `ServiceRegistry`, log categories and outputs |
 | `src/librats/wire` | two-level framing + `MessageRouter` |
 | `src/librats/transport` | `ReactorPool`, `Reactor`, `Connection` state machine, the `Transport` interface: `StreamTransport` over a `Link` (`TcpLink`; `RelayLink` + `Circuit`) and the datagram transport (`UdpConnection` + `Recovery` + streams, `UdpMux`, `UdpTransport`) |
 | `src/librats/security` | `Identity`, `Handshaker`/`Session`, Noise & plaintext providers |
 | `src/librats/peer` | self-certifying `PeerId`, `PeerTable`, `Peer` handle |
-| `src/librats/node` | the `Node` facade, `NodeContext`, `PeerNetwork`, the transport-choosing `Dialer`, identify, host events |
+| `src/librats/node` | the `Node` facade, `NodeContext`, `PeerNetwork`, `Runtime` and `Tasks`, the transport-choosing `Dialer`, identify, host events |
 | `src/librats/subsystems` | the opt-in plugins |
 | `src/librats/dht` | Kademlia + KRPC (over libdegitx's `degitx::bencode`) |
 | `src/librats/mdns` | multicast DNS |
@@ -736,7 +758,7 @@ capability, **write a `Subsystem`** — don't touch `Node`:
 What **not** to do: don't widen `Node`'s public surface, don't make a subsystem
 hold a `Node&` or become its `friend`, and don't add locks to the per-connection
 path. If you find yourself wanting to, the design is telling you the work belongs
-behind one of the three contracts instead.
+behind one of the four contracts instead.
 
 ---
 
@@ -746,7 +768,9 @@ behind one of the three contracts instead.
 |------|---------|
 | **Node** | The thin facade and public entry point; owns the layers, exposes the small async API. |
 | **Subsystem** | An opt-in plugin (DHT, PubSub, …) attached before `start()`; reaches the node only via `NodeContext`. |
-| **NodeContext** | The bundle (`network`, `events`, `services`) a subsystem gets at `attach()`. |
+| **NodeContext** | The bundle (`network`, `events`, `services`, `runtime`) a subsystem gets at `attach()`. |
+| **Runtime** | The node's control loop (the event loop of reactor 0) and its thread pool. |
+| **Tasks** | A subsystem's coroutines on the control loop; destroying it ends them. |
 | **PeerNetwork** | The narrow network contract subsystems use; `Node` implements it; tests mock it. |
 | **EventBus** | Typed fire-and-forget pub/sub for "something happened" (one → many). |
 | **ServiceRegistry** | Interface-keyed lookup for "do X / give me Y" (one → one, with a return value). |
@@ -766,5 +790,5 @@ behind one of the three contracts instead.
 ---
 
 *This document describes the architecture, not every API. For build options and the
-full feature list see `README.md`; for the contributor-focused summary see
-`CLAUDE.md`; for per-class detail, the header files carry thorough doc comments.*
+full feature list see `README.md`; for code style and the development setup see
+`CONTRIBUTING.md`; for per-class detail, the header files carry thorough doc comments.*

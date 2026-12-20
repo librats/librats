@@ -159,13 +159,16 @@ function parsed(handler) {
 // Names only, no `key: value`: Node finds the named exports an ES module may
 // import by scanning this literal, and the scan stops at the first property
 // that is not a plain name (`import { setLogLevel } from 'librats'` then fails).
-const { version, setLogLevel, setLogFile, LIVE_MAX_LIFETIME_MS, LIVE_MAX_PAYLOAD } = addon;
+const {
+  version, setLogLevel, setLogFile, setLogCallback, LIVE_MAX_LIFETIME_MS, LIVE_MAX_PAYLOAD,
+} = addon;
 
 module.exports = {
   RatsNode,
   version,
   setLogLevel,
   setLogFile,
+  setLogCallback,
   LIVE_MAX_LIFETIME_MS,
   LIVE_MAX_PAYLOAD,
 };

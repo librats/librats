@@ -221,8 +221,8 @@ public final class RatsNode: @unchecked Sendable {
     public func onMessage(channel: String,
                           _ handler: @escaping @Sendable (PeerID, Data) -> Void) throws {
         let added = Handler<(PeerID, Data)>(queue: callbackQueue, body: handler)
-        // The library keeps one handler per channel, so the channel's handlers
-        // are fanned out here: the library gets a ChannelHandlers once.
+        // The library gets a ChannelHandlers once per channel, so that more
+        // handlers can follow while the node runs.
         channelsLock.lock()
         defer { channelsLock.unlock() }
         if let existing = channels[channel] {
@@ -268,8 +268,8 @@ public final class RatsNode: @unchecked Sendable {
         }, box.opaque), "onDialFailed")
     }
 
-    /// A peer whose queue had filled has drained back under its mark: the other
-    /// half of `isWritable(_:)` returning false.
+    /// There is room for a peer again. Follows every `isWritable(_:)` that was false
+    /// for a connected peer, or its disconnect does.
     public func onPeerWritable(_ handler: @escaping @Sendable (PeerID) -> Void) throws {
         let box = store.keep(Handler<PeerID>(queue: callbackQueue, body: handler))
         try check(rats_on_peer_writable(handle, { user, peer in

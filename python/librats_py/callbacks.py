@@ -12,7 +12,7 @@ decoded.
 from typing import Any, Callable
 from ctypes import CFUNCTYPE, c_void_p, c_char_p, c_size_t, c_int, c_uint64
 
-from .enums import CloseReason, FileProgress, PathStats
+from .enums import CloseReason, FileProgress, LogLevel, PathStats
 
 # --- Raw C prototypes (must mirror rats.h exactly) ---
 
@@ -37,6 +37,9 @@ FileProgressCallbackType = CFUNCTYPE(None, c_void_p, c_void_p)
 # rats_file_complete_cb(user, peer_id, transfer_id, success, path)
 FileCompleteCallbackType = CFUNCTYPE(None, c_void_p, c_char_p, c_uint64, c_int, c_char_p)
 
+# rats_log_cb(user, level, category, message)
+LogCallbackType = CFUNCTYPE(None, c_void_p, c_int, c_char_p, c_char_p)
+
 # --- Pythonic signatures ---
 
 PeerCallback = Callable[[str], None]                          # (peer_id)
@@ -50,3 +53,4 @@ FileOfferCallback = Callable[[str, int, str, int, bool], None]
 #                            (peer_id, transfer_id, name, size, is_directory)
 FileProgressCallback = Callable[[FileProgress], None]
 FileCompleteCallback = Callable[[str, int, bool, str], None]  # (peer_id, transfer_id, success, path)
+LogCallback = Callable[[LogLevel, str, str], None]            # (level, category, message)

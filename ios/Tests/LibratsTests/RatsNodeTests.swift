@@ -200,6 +200,20 @@ final class RatsNodeTests: XCTestCase {
         wait(for: [released], timeout: timeout)
     }
 
+    func testLogHandler() throws {
+        let records = Locked<[(LogLevel, String, String)]>([])
+        let logged = expectation(description: "a record of the node")
+        logged.assertForOverFulfill = false
+        RatsLibrary.setLogHandler { level, category, message in
+            records.value.append((level, category, message))
+            if category == "rats.node" { logged.fulfill() }
+        }
+        defer { RatsLibrary.setLogHandler(nil) }
+        try RatsNode().start()
+        wait(for: [logged], timeout: timeout)
+        XCTAssertTrue(records.value.allSatisfy { !$0.2.isEmpty })
+    }
+
     func testLibrary() {
         XCTAssertFalse(RatsLibrary.version.isEmpty)
     }

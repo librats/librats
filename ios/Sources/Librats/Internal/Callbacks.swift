@@ -39,8 +39,9 @@ final class Handler<Event>: @unchecked Sendable {
     }
 }
 
-/// Every handler of one message channel. The library keeps a single handler per
-/// channel, so this is what it gets, and it hands each message to all of them.
+/// Every handler of one message channel. The library takes no new handler once the
+/// node runs, so it gets this one, which hands each message to all of them and can
+/// be given more at any time.
 final class ChannelHandlers: @unchecked Sendable {
     private let lock = NSLock()
     private var handlers: [Handler<(PeerID, Data)>]
@@ -64,7 +65,7 @@ final class ChannelHandlers: @unchecked Sendable {
 /// Owns every Handler a node registered, for as long as the node exists.
 ///
 /// Handlers are only ever added. One replaced or removed in the library (a second
-/// subscribe to the same topic, offJSON) may still be running on a reactor thread
+/// subscribe to the same topic, offJSON) may still be running on a library thread
 /// at that moment, so it cannot be freed then; it goes when the node does. That
 /// costs a few bytes per replacement, which is the price of never racing a
 /// callback in flight.

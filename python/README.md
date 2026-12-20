@@ -612,15 +612,21 @@ library.
 ## Logging and version
 
 ```python
-from librats_py import LogLevel, set_log_level, set_log_file, version
+import logging
+from librats_py import LogLevel, set_log_callback, set_log_file, set_log_level, version
 
 set_log_level(LogLevel.WARN)     # DEBUG | INFO (default) | WARN | ERROR
 set_log_file("./librats.log")    # also write to a file; set_log_file(None) stops it
-print(version())                 # e.g. '3.0.5.0'
+set_log_callback(                # into Python's logging instead of the console
+    lambda level, category, message:
+        logging.getLogger(category).log(getattr(logging, level.name), message))
+print(version())                 # e.g. '4.0.0.0'
 ```
 
-Logs go to the console: errors to stderr, everything else to stdout. These
-settings apply to the whole library, every node in the process.
+Logs go to stderr until a callback takes them; `set_log_callback(None)` gives them
+back. `category` names the module that logged (`rats.node`, `rats.dht`, …). The
+callback runs on the thread that logged: keep it short and call nothing of librats
+from it. These settings apply to the whole library, every node in the process.
 `version_info()` gives the version as numbers and `git_describe()` the exact
 build.
 

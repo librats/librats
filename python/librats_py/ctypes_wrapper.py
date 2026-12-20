@@ -19,7 +19,7 @@ from typing import Optional
 from .callbacks import (
     PeerCallbackType, DisconnectCallbackType, DialFailedCallbackType, MessageCallbackType,
     PathCallbackType, TopicCallbackType, JsonCallbackType,
-    FileOfferCallbackType, FileProgressCallbackType, FileCompleteCallbackType,
+    FileOfferCallbackType, FileProgressCallbackType, FileCompleteCallbackType, LogCallbackType,
 )
 
 
@@ -205,6 +205,7 @@ _SIGNATURES = [
     # process-wide
     ("rats_set_log_level", None, [_E]),
     ("rats_set_log_file", None, [_S]),
+    ("rats_set_log_callback", _E, [LogCallbackType, c_void_p]),
     ("rats_version_string", _S, []),
     ("rats_version", None, [POINTER(c_int)] * 4),
     ("rats_git_describe", _S, []),

@@ -6,7 +6,7 @@
  * and failures as an Error whose `code` is the C error name without its
  * RATS_ERR_ prefix ("NOT_ENABLED", "NO_SUCH_PEER", …).
  *
- * librats calls back on its own reactor threads. Every callback registration
+ * librats calls back on its own threads. Every callback registration
  * owns a Napi::ThreadSafeFunction that carries the call over to the JS thread;
  * all of them live until the node is destroyed, because librats keeps the
  * `user` pointer it was given for as long as the node exists.
@@ -18,6 +18,7 @@
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -440,7 +441,7 @@ private:
         return false;
     }
 
-    // Destroy the node first — that joins the reactor threads, so nothing calls
+    // Destroy the node first — that joins the library's threads, so nothing calls
     // back afterwards — then let the thread-safe functions go. Idempotent.
     void Teardown() {
         disarm_cleanup();
@@ -1268,11 +1269,101 @@ static Napi::Value SetLogFile(const Napi::CallbackInfo& info) {
     return info.Env().Undefined();
 }
 
+// The log callback: one for the process, while the addon may be loaded by several
+// environments (Workers). A new one replaces the old, whoever set it.
+class LogCallback {
+public:
+    LogCallback(Napi::Env env, const Napi::Function& fn)
+        : env_(env), tsfn_(Napi::ThreadSafeFunction::New(env, fn, "librats.log", 0, 1)) {
+        tsfn_.Unref(env);   // a program is not kept running for its log
+        // Newer than the function's own hook, so it runs before that one frees it.
+        napi_add_env_cleanup_hook(env, CleanupHook, this);
+    }
+
+    // `next` may be null: back to the console.
+    static void Install(napi_env env, LogCallback* next) {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        rats_set_log_callback(next ? Deliver : nullptr, next);   // the old one is idle after this
+        LogCallback* old = current_;
+        current_ = next;
+        // One that belongs to another environment goes when that does: only its
+        // own thread may take the hook back.
+        if (old && old->env_ == env) {
+            napi_remove_env_cleanup_hook(env, CleanupHook, old);
+            old->Free();
+        }
+    }
+
+private:
+    struct Record {
+        rats_log_level_t level;
+        std::string category;
+        std::string message;
+    };
+
+    static const char* LevelName(rats_log_level_t level) {
+        switch (level) {
+            case RATS_LOG_DEBUG: return "debug";
+            case RATS_LOG_INFO:  return "info";
+            case RATS_LOG_WARN:  return "warn";
+            case RATS_LOG_ERROR: return "error";
+        }
+        return "error";
+    }
+
+    static void Deliver(void* user, rats_log_level_t level, const char* category, const char* message) {
+        auto* record = new Record{level, category, message};
+        const napi_status queued = static_cast<LogCallback*>(user)->tsfn_.NonBlockingCall(
+            record, [](Napi::Env env, Napi::Function fn, Record* r) {
+                const std::unique_ptr<Record> owned(r);
+                if (env == nullptr) return;   // the environment is going away
+                fn.Call({Napi::String::New(env, LevelName(r->level)),
+                         Napi::String::New(env, r->category), Napi::String::New(env, r->message)});
+            });
+        if (queued != napi_ok) delete record;
+    }
+
+    static void CleanupHook(void* arg) {
+        auto* self = static_cast<LogCallback*>(arg);
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            if (current_ == self) {
+                rats_set_log_callback(nullptr, nullptr);
+                current_ = nullptr;
+            }
+        }
+        self->Free();
+    }
+
+    void Free() {
+        tsfn_.Release();
+        delete this;
+    }
+
+    static inline std::mutex mutex_;
+    static inline LogCallback* current_ = nullptr;
+
+    napi_env env_;
+    Napi::ThreadSafeFunction tsfn_;
+};
+
+static Napi::Value SetLogCallback(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
+    if (info.Length() == 0 || info[0].IsUndefined() || info[0].IsNull()) {
+        LogCallback::Install(env, nullptr);
+    } else {
+        Napi::Function fn;
+        if (arg_function(info, 0, fn)) LogCallback::Install(env, new LogCallback(env, fn));
+    }
+    return env.Undefined();
+}
+
 static Napi::Object Init(Napi::Env env, Napi::Object exports) {
     RatsNode::Init(env, exports);
     exports.Set("version", Napi::Function::New(env, Version));
     exports.Set("setLogLevel", Napi::Function::New(env, SetLogLevel));
     exports.Set("setLogFile", Napi::Function::New(env, SetLogFile));
+    exports.Set("setLogCallback", Napi::Function::New(env, SetLogCallback));
     exports.Set("LIVE_MAX_LIFETIME_MS", Napi::Number::New(env, RATS_LIVE_MAX_LIFETIME_MS));
     exports.Set("LIVE_MAX_PAYLOAD", Napi::Number::New(env, RATS_LIVE_MAX_PAYLOAD));
     return exports;

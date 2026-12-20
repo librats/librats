@@ -43,8 +43,8 @@ function nativeLibrary(): NativeLibrary {
 }
 
 /**
- * Log level of every node in the process; 'info' by default. On Android each
- * line also goes to logcat (tagged by module), so 'warn' suits a release build.
+ * Log level of every node in the process; 'info' by default. The log goes to
+ * logcat on Android and to stderr on iOS, so 'warn' suits a release build.
  */
 export function setLogLevel(level: LogLevel): void {
   nativeLibrary().setLogLevel(level)
@@ -53,6 +53,17 @@ export function setLogLevel(level: LogLevel): void {
 /** Also write the library's logs to `path`; undefined stops it. */
 export function setLogFile(path?: string): void {
   nativeLibrary().setLogFile(path)
+}
+
+export type LogHandler = (level: LogLevel, category: string, message: string) => void
+
+/**
+ * Hand every log record to `handler` instead of the console; undefined goes back
+ * to the console. `category` is "rats.<module>" and `message` one line of text.
+ * One handler for the process: a second call replaces the first.
+ */
+export function setLogCallback(handler?: LogHandler): void {
+  nativeLibrary().setLogCallback(handler as ((level: string, category: string, message: string) => void) | undefined)
 }
 
 /** Library version with the build number, e.g. "2.3.7.884". */
