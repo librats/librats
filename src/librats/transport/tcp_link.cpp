@@ -76,26 +76,27 @@ std::optional<Address> TcpLink::remote_endpoint() const {
 }
 
 PathStats TcpLink::path_stats() const {
-    const auto info = socket_.info();
-    if (!info) {
+    const auto measured = socket_.info();
+    if (!measured) {
         return {}; // not on this system
     }
+    const degitx::net::TcpInfo& info = *measured;
     PathStats s;
     s.valid = true;
-    s.srtt_us = static_cast<uint32_t>(info->round_trip.count());
-    s.min_rtt_us = static_cast<uint32_t>(info->min_round_trip.count());
-    s.bytes_in_flight = info->bytes_in_flight;
-    s.queued_bytes = info->bytes_unsent;
-    s.bytes_delivered = info->bytes_acknowledged;
+    s.srtt_us = static_cast<uint32_t>(info.round_trip.count());
+    s.min_rtt_us = static_cast<uint32_t>(info.min_round_trip.count());
+    s.bytes_in_flight = info.bytes_in_flight;
+    s.queued_bytes = info.bytes_unsent;
+    s.bytes_delivered = info.bytes_acknowledged;
     // Retransmitted bytes stand in for lost ones: the kernel counts no other.
-    s.bytes_lost = info->bytes_retransmitted;
-    s.pacing_bps = info->pacing_rate.value_or(0) * 8;
-    if (info->delivery_rate) {
-        s.bandwidth_bps = *info->delivery_rate * 8;
-        s.app_limited = info->app_limited;
+    s.bytes_lost = info.bytes_retransmitted;
+    s.pacing_bps = info.pacing_rate.value_or(0) * 8;
+    if (info.delivery_rate) {
+        s.bandwidth_bps = *info.delivery_rate * 8;
+        s.app_limited = info.app_limited;
     } else if (s.srtt_us > 0) {
         // A kernel that does not measure it: a window per round trip.
-        s.bandwidth_bps = info->congestion_window * 8 * 1'000'000 / s.srtt_us;
+        s.bandwidth_bps = info.congestion_window * 8 * 1'000'000 / s.srtt_us;
     }
     return s;
 }
