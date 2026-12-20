@@ -9,6 +9,7 @@
 #include "librats/core/log.h"
 
 #include <degitx/async/timeout.hpp>
+#include <degitx/async/when.hpp>
 #include <degitx/net/resolve.hpp>
 #include <degitx/sys/file.hpp>
 
@@ -35,6 +36,11 @@ std::string bind_for(const std::string& cfg, bool want_v6) {
     if (cfg.empty()) return "";
     const bool cfg_is_v6 = cfg.find(':') != std::string::npos;
     return (cfg_is_v6 == want_v6) ? cfg : "";
+}
+
+// event.wait() as with_timeout() takes it.
+async::Task<Status> until_set(async::Event& event) {
+    co_return co_await event.wait();
 }
 } // namespace
 
@@ -120,8 +126,7 @@ void DhtDiscovery::attach(NodeContext& ctx) {
     ctx.services.provide<DhtService>(this);
     // A host network change means our public endpoint may have moved. Re-probe it
     // via STUN and re-announce so the DHT advertises our current reachable address
-    // rather than the previous network's. We only flag + wake here (cheap, on the
-    // node's maintenance thread).
+    // rather than the previous network's. We only flag + wake here.
     ctx.events.on<NetworkChanged>([this](const NetworkChanged&) {
         mapped_port_.store(0);  // renewed, and told again, if it still can be
         reflexive_port_.store(0);  // asked again
@@ -171,14 +176,30 @@ Result<std::unique_ptr<DhtClient>> DhtDiscovery::make_client(AddressFamily famil
     return client;
 }
 
-void DhtDiscovery::bootstrap_clients() {
+async::Task<void> DhtDiscovery::bootstrap(DhtClient& client) {
     const std::vector<HostAddress> nodes =
         config_.bootstrap_nodes.empty() ? DhtClient::get_default_bootstrap_nodes() : config_.bootstrap_nodes;
-    if (nodes.empty()) return;
-    for (DhtClient* client : {dht_.get(), dht6_.get()}) {
-        if (!running_.load()) return;  // stopping; the next seed's lookup is not waited for
-        if (client) client->bootstrap(nodes);
+    const IpFamily family = client.is_ipv6() ? IpFamily::v6 : IpFamily::v4;
+    std::vector<HostAddress> seeds;
+    for (const HostAddress& node : nodes) {
+        const auto ips = co_await degitx::net::resolve(runtime_->pool(), node.host, {.family = family});
+        if (ips == Errc::cancelled) co_return;
+        if (ips) {
+            seeds.push_back({ips->front().to_string(), node.port});
+        } else {
+            DEGITX_LOG_DEBUG(kLogDhtDiscovery, "Seed: {}", ips.error().message());
+        }
     }
+    // Numeric by now, so that nothing in it waits.
+    if (!nodes.empty()) client.bootstrap(seeds);
+}
+
+async::Task<void> DhtDiscovery::bootstrap_clients(bool only_lost) {
+    std::vector<async::Task<void>> each;
+    for_each_client([&](DhtClient& client) {
+        if (!only_lost || client.get_routing_table_size() == 0) each.push_back(bootstrap(client));
+    });
+    if (!each.empty()) co_await async::when_all(std::move(each));
 }
 
 Status DhtDiscovery::start() {
@@ -216,11 +237,9 @@ Status DhtDiscovery::start() {
 
     refresh_own_ips();
     asking_.store(config_.discover_external_ip);
-    if (config_.discover_external_ip) {
-        tasks_.emplace(runtime_->loop());
-        tasks_->spawn(watch_public_address());
-    }
-    thread_ = std::thread(&DhtDiscovery::loop, this);
+    tasks_.emplace(runtime_->loop());
+    if (config_.discover_external_ip) tasks_->spawn(watch_public_address());
+    tasks_->spawn(discover());
     DEGITX_LOG_INFO(kLogDhtDiscovery, "Started ({}{}{}), {} key(s)", (dht_ ? "IPv4" : ""),
                     (dht_ && dht6_ ? "+" : ""), (dht6_ ? "IPv6" : ""),
                     discovery_hashes().size());
@@ -229,9 +248,7 @@ Status DhtDiscovery::start() {
 
 void DhtDiscovery::stop() {
     if (!running_.exchange(false)) return;
-    wake();
     tasks_.reset();
-    if (thread_.joinable()) thread_.join();
     if (dht_)  { dht_->stop();  dht_.reset(); }
     if (dht6_) { dht6_->stop(); dht6_.reset(); }
 }
@@ -295,11 +312,8 @@ void DhtDiscovery::set_keys(const std::vector<Key>& keys) {
 }
 
 void DhtDiscovery::wake() {
-    // The loop checks its flags and goes to sleep under wait_mutex_: taken here,
-    // a flag set just before is either seen by its check or followed by this
-    // notify once it sleeps — never set between the two, and the wake lost.
-    { std::lock_guard<std::mutex> lock(wait_mutex_); }
-    wake_.notify_all();
+    // Not running: a flag set before it starts is seen as it does.
+    if (running_.load()) runtime_->loop().post([this] { changed_.set(); });
 }
 
 void DhtDiscovery::refresh_own_ips() {
@@ -402,9 +416,6 @@ async::Task<bool> DhtDiscovery::ask_where_we_are() {
 }
 
 async::Task<void> DhtDiscovery::watch_public_address() {
-    const auto asked_again = [](async::Event& event) -> async::Task<Status> {
-        co_return co_await event.wait();
-    };
     for (;;) {
         ask_again_.reset();
         const uint16_t before = announced_port();
@@ -415,21 +426,25 @@ async::Task<void> DhtDiscovery::watch_public_address() {
             wake();
         }
         const auto next = answered ? config_.stun_every : config_.stun_every * 10;
-        const Status again = co_await async::with_timeout(asked_again(ask_again_), next);
+        const Status again = co_await async::with_timeout(until_set(ask_again_), next);
         if (again == Errc::cancelled) co_return;
     }
 }
 
-void DhtDiscovery::wait_for_public_address() {
-    std::unique_lock<std::mutex> lock(wait_mutex_);
-    wake_.wait(lock, [this] { return !running_.load() || !asking_.load(); });
+async::Task<Status> DhtDiscovery::public_address_known() {
+    for (;;) {
+        changed_.reset();
+        if (!asking_.load()) co_return Status();
+        if (Status woken = co_await changed_.wait(); !woken) co_return woken;
+    }
 }
 
-void DhtDiscovery::loop() {
+async::Task<void> DhtDiscovery::discover() {
     using Clock = std::chrono::steady_clock;
-    bootstrap_clients();
+    // Besides the table read from disk, not instead: what it knows may be gone.
+    co_await bootstrap_clients(/*only_lost=*/false);
     // An announce stays in the DHT for half an hour: not one of a wrong port.
-    wait_for_public_address();
+    if (!co_await public_address_known()) co_return;
 
     // Every key announced anew: its last announce forgotten.
     auto announce_all = [this] {
@@ -443,12 +458,14 @@ void DhtDiscovery::loop() {
     // second for ever. Keys new, or a network changed, start it over.
     constexpr std::chrono::milliseconds kHoldFirst{500};
     std::chrono::milliseconds hold_retry = kHoldFirst;
-    while (running_.load()) {
+    for (;;) {
         // Network changed: where we are now is asked already; announce it once known.
         if (recover_pending_.exchange(false)) {
             DEGITX_LOG_INFO(kLogDhtDiscovery, "Network changed — re-announcing");
             refresh_own_ips();
-            wait_for_public_address();
+            // Without a network there were no seeds to be had either.
+            co_await bootstrap_clients(/*only_lost=*/true);
+            if (!co_await public_address_known()) co_return;
             announce_all();
             hold_retry = kHoldFirst;
         }
@@ -535,11 +552,17 @@ void DhtDiscovery::loop() {
             hold_retry = kHoldFirst;
         }
         if (punch_at) next = (std::min)(next, *punch_at);
-        std::unique_lock<std::mutex> lock(wait_mutex_);
-        wake_.wait_until(lock, next, [this] {
-            return !running_.load() || recover_pending_.load() || announce_pending_.load() ||
-                   keys_pending_.load() || punch_pending_.load();
-        });
+        // Woken for something else (the address asked for is known), it waits on.
+        for (;;) {
+            changed_.reset();
+            if (recover_pending_.load() || announce_pending_.load() || keys_pending_.load() ||
+                punch_pending_.load()) {
+                break;
+            }
+            const auto left = next - Clock::now();
+            if (left <= Clock::duration::zero()) break;
+            if (co_await async::with_timeout(until_set(changed_), left) == Errc::cancelled) co_return;
+        }
     }
 }
 
@@ -606,7 +629,7 @@ void DhtDiscovery::on_peers(const std::vector<Address>& peers, const InfoHash& i
         if (dial == Redials::Dial::None) continue;
         if (dial == Redials::Dial::First) {
             DEGITX_LOG_INFO(kLogDhtDiscovery, "Dialing discovered peer {}", peer.to_string());
-            // Its punches from now on are the loop's to time.
+            // Its punches from now on are discover()'s to time.
             punch_pending_.store(true);
             wake();
         } else {

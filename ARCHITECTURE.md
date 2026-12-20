@@ -157,7 +157,7 @@ The event loop, its timers and the sockets of the transport are libdegitx's
 | Piece | Role |
 |-------|------|
 | `io_events.h` | What a connection is told about its path: readable, writable, broken. A socket says it through the event loop; a relayed circuit says the same without one. |
-| `socket.h`, `wakeup_pipe.h` | Socket wrappers for the modules that still run a blocking thread (DHT, BitTorrent and its HTTP). |
+| `network.h` | The addresses of this host, and name lookups that block (for a thread that may). |
 | `bytes.h` | `Bytes` (owning buffer) and `ByteView` (non-owning span). `ByteView` is how librats passes payloads around **without copying**. |
 | `event_bus.h` / `service_registry.h` | The two node-wide coordination buses (see [§5](#5-the-subsystem-contract)). |
 
@@ -591,8 +591,8 @@ code changes, because the dependency is by interface and may be `nullptr`.
 
 Two events come from the node and its services (`src/librats/node/host_events.h`).
 `PortMapped` says that a router forwards a port to us, or no longer does. **`NetworkChanged`** is
-emitted (debounced) by the optional `NetworkMonitor` when the host's interfaces or
-routes change — Wi-Fi↔cellular, VPN up/down, dock, wake-from-sleep. Long-lived
+emitted by the node, unless it is told not to watch, when the host's addresses
+change — Wi-Fi↔cellular, VPN up/down, dock, wake-from-sleep. Long-lived
 subsystems subscribe to it to renew port mappings and re-announce a public
 endpoint that would otherwise go stale.
 
@@ -624,7 +624,9 @@ crashes under load. The rules:
 
 5. **A subsystem's periodic work goes on the node's control loop, its blocking work
    on the pool** (`ctx.runtime`; `PingService` is the example to copy). The DHT
-   (`DhtDiscovery`) and `Bittorrent` alone run threads of their own.
+   and `Bittorrent` have event loops of their own, as a crawl or a swarm must not hold
+   up the messages of peers: a thread for each address family of the DHT, and for
+   BitTorrent one for the network, two for the disk and one for name lookups.
 
 Where synchronization *does* exist, it's deliberate and narrow: the task
 queue at the reactor boundary, the `shared_mutex` around the read-mostly

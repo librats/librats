@@ -1,108 +1,115 @@
 #pragma once
 
-/**
- * @file tracker.h
- * @brief Tracker announces (BEP 3 over HTTP, BEP 15 over UDP) and the per-torrent
- *        announcer that drives them.
- *
- * A tracker is a directory: you periodically POST your progress and it hands back
- * a list of peers. The wire work is blocking (a short HTTP request or a two-step
- * UDP connect→announce), so announce_to_tracker() is a self-contained blocking
- * call with no shared state — easy to test and safe to run off-thread.
- *
- * TrackerAnnouncer is what a Torrent owns: it fires announces to every tracker on
- * background threads and delivers discovered peers back through a poster (onto the
- * reactor), exactly like the disk subsystem. stop() joins any in-flight announce
- * so a torrent never tears down underneath one.
- */
+// Trackers: announces to the servers that know who else is in a torrent (BEP 3 over HTTP and
+// HTTPS, BEP 15 over UDP).
+//
+// An announce says how far we are and brings back a list of peers. It is a task of the BitTorrent
+// loop: a name that is slow to resolve or a tracker that never answers holds up nothing. The
+// announces belong to the session and not to the torrent, so that "stopped" still goes out when
+// the torrent is gone.
+//
+// https:// trackers need libdegitx with TLS (DEGITX_WITH_OPENSSL); without it an announce to one
+// fails, and nothing is sent in the clear.
 
 #include "librats/bittorrent/types.h"
 #include "librats/core/address.h"
 #include "librats/core/bytes.h"
+#include "librats/core/result.h"
 
-#include <condition_variable>
+#include <degitx/async/event_loop.hpp>
+#include <degitx/async/task.hpp>
+#include <degitx/async/task_scope.hpp>
+#include <degitx/async/thread_pool.hpp>
+#include <degitx/http/client.hpp>
+
+#include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <mutex>
 #include <string>
 #include <vector>
 
 namespace librats::bittorrent {
 
-enum class TrackerEvent { None, Started, Stopped, Completed };
+enum class TrackerEvent : std::uint8_t {
+    None,
+    Started,
+    Stopped,
+    Completed
+};
 
 struct TrackerRequest {
-    InfoHash      info_hash{};
-    PeerId        peer_id{};
-    std::uint16_t port       = 0;
-    std::uint64_t uploaded   = 0;
+    InfoHash info_hash{};
+    PeerId peer_id{};
+    std::uint16_t port = 0;
+    std::uint64_t uploaded = 0;
     std::uint64_t downloaded = 0;
-    std::uint64_t left       = 0;
-    TrackerEvent  event      = TrackerEvent::None;
-    int           numwant    = 50;
+    std::uint64_t left = 0;
+    TrackerEvent event = TrackerEvent::None;
+    std::uint32_t numwant = 50;
 };
 
 struct TrackerResponse {
-    bool                 success    = false;
-    std::string          failure_reason;
-    std::uint32_t        interval   = 1800;  ///< seconds until the next announce
-    std::uint32_t        min_interval = 0;
-    std::uint32_t        complete   = 0;     ///< seeders
-    std::uint32_t        incomplete = 0;     ///< leechers
+    std::uint32_t interval = 1800; // seconds until the next announce
+    std::uint32_t min_interval = 0;
+    std::uint32_t complete = 0;   // seeders
+    std::uint32_t incomplete = 0; // leechers
     std::vector<Address> peers;
+    std::vector<HostAddress> named_peers; // given by name, as few trackers do
+
+    // When to announce again: what the tracker asks for, within a minute and an hour.
+    [[nodiscard]] std::chrono::seconds next_announce() const noexcept;
 };
 
-/// Polled by the blocking announce so a caller can abort it early (e.g. on
-/// shutdown): when it returns true the announce bails within ~one poll slice
-/// instead of blocking for the full timeout. An empty predicate never cancels.
-using TrackerCancelPredicate = std::function<bool()>;
-
-/// Perform one blocking announce to @p url (http/https/udp). Self-contained: it
-/// opens, uses and closes its own socket and shares no state with anything.
-/// @p cancelled, if set, is polled during the wait so the call can be aborted
-/// promptly (the blocking receive is done in short slices between polls).
-TrackerResponse announce_to_tracker(const std::string& url, const TrackerRequest& req,
-                                    int timeout_ms = 10000,
-                                    const TrackerCancelPredicate& cancelled = {});
-
-/// Drives announces to a torrent's trackers from background threads, delivering
-/// peers via a poster (the reactor). Owned by one Torrent.
-class TrackerAnnouncer {
+// On one thread: the loop's, or the owner's while the loop does not run.
+class Trackers {
 public:
-    using Poster       = std::function<void(std::function<void()>)>;
-    /// Delivers a tracker's response: discovered peers and the interval (seconds)
-    /// the tracker wants before the next announce (already max'd with min-interval).
-    using PeerCallback = std::function<void(const std::vector<Address>& peers, std::uint32_t interval)>;
+    using Answered = std::function<void(const TrackerResponse&)>;
 
-    TrackerAnnouncer(std::vector<std::string> trackers, Poster poster, int timeout_ms = 10000);
-    ~TrackerAnnouncer();
+    // `lookups` resolves the trackers' names. `timeout` bounds one announce.
+    Trackers(degitx::async::EventLoop& loop, degitx::async::ThreadPool& lookups,
+             std::chrono::milliseconds timeout = std::chrono::seconds(10));
+    Trackers(const Trackers&) = delete;
+    Trackers& operator=(const Trackers&) = delete;
+    Trackers(Trackers&&) = delete;
+    Trackers& operator=(Trackers&&) = delete;
+    ~Trackers() = default; // idle by then, or not a task ran
 
-    TrackerAnnouncer(const TrackerAnnouncer&) = delete;
-    TrackerAnnouncer& operator=(const TrackerAnnouncer&) = delete;
+    // Announces to each of `urls`. `answered`, if any, is called for every one that answers.
+    void announce(const std::vector<std::string>& urls, const TrackerRequest& request,
+                  const Answered& answered);
 
-    /// Announce to every tracker (each on its own worker thread); @p on_peers is
-    /// posted onto the reactor for each tracker that returns peers.
-    void announce(const TrackerRequest& req, PeerCallback on_peers);
-    /// Wait for any in-flight announce to finish. Idempotent; called by the dtor.
-    void stop();
+    // One announce; the error says why there is no answer, in the tracker's words if it refused.
+    [[nodiscard]] degitx::async::Task<Result<TrackerResponse>> ask(std::string url,
+                                                                   TrackerRequest request);
 
-    std::size_t tracker_count() const noexcept { return trackers_.size(); }
+    // Gives the announces under way `grace` to end and then cancels them. `idle` is called once
+    // none is left, which may be at once. There is no announcing after this.
+    void finish(std::chrono::milliseconds grace, std::function<void()> idle);
 
 private:
-    std::vector<std::string> trackers_;
-    Poster                   poster_;
-    int                      timeout_ms_;
+    degitx::async::Task<void> announce_one(std::string url, TrackerRequest request,
+                                           Answered answered);
+    degitx::async::Task<Result<TrackerResponse>> ask_http(std::string url, TrackerRequest request);
+    degitx::async::Task<Result<TrackerResponse>> ask_udp(std::string url, TrackerRequest request);
+    void tell_idle();
 
-    std::mutex               mutex_;
-    std::condition_variable  drain_cv_;
-    int                      inflight_ = 0;
-    bool                     stopping_ = false;
+    degitx::async::EventLoop* loop_;
+    degitx::async::ThreadPool* lookups_;
+    std::chrono::milliseconds timeout_;
+    degitx::http::Client http_;
+    std::size_t running_ = 0;
+    std::function<void()> idle_;
+    degitx::async::Timer give_up_;
+    degitx::async::TaskScope tasks_; // last: the tasks use the rest
 };
 
-// Exposed for unit testing the HTTP wire format without a live tracker.
+// For tests of the wire format without a tracker.
 namespace tracker_detail {
-std::string     build_http_announce_url(const std::string& base, const TrackerRequest& req);
-TrackerResponse parse_http_response(const Bytes& body);
+[[nodiscard]] std::string build_http_announce_url(const std::string& base,
+                                                  const TrackerRequest& request);
+// A refusal ("failure reason") is an error with that text.
+[[nodiscard]] Result<TrackerResponse> parse_http_response(ByteView body);
 } // namespace tracker_detail
 
 } // namespace librats::bittorrent

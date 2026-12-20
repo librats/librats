@@ -22,7 +22,8 @@ namespace librats {
 /// IP was added/removed, the default route flipped (Wi-Fi↔cellular, VPN, dock,
 /// wake-from-sleep). Long-lived nodes react by renewing port mappings and
 /// re-discovering/re-announcing their public endpoint, which would otherwise go
-/// stale. Emitted (debounced) by the Node's NetworkMonitor.
+/// stale. Emitted by the Node on its control loop, two seconds after the first
+/// sign of a change: do not block.
 struct NetworkChanged {
     std::vector<IpAddress> local_addresses;  ///< new, full list of local IPs
 };

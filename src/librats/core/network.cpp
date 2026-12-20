@@ -2,7 +2,6 @@
 
 #include "librats/core/log.h"
 
-#include <degitx/net/interfaces.hpp>
 #include <degitx/net/resolve.hpp>
 
 #include <algorithm>
@@ -18,8 +17,13 @@ std::vector<IpAddress> local_addresses() {
                         interfaces.error().message());
         return {};
     }
+    return local_addresses(*interfaces);
+}
+
+std::vector<IpAddress>
+local_addresses(const std::vector<degitx::net::NetworkInterface>& interfaces) {
     std::vector<IpAddress> addresses;
-    for (const degitx::net::NetworkInterface& nic : *interfaces) {
+    for (const degitx::net::NetworkInterface& nic : interfaces) {
         if (!nic.up) {
             continue;
         }

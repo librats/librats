@@ -22,7 +22,7 @@ namespace {
 NodeConfig bare_node_config() {
     NodeConfig c;
     c.enable_listen = false;          // no inbound peer socket needed
-    c.enable_network_monitor = false; // no monitor thread in tests
+    c.enable_network_monitor = false;
     c.security = NodeConfig::Security::Plaintext;
     c.protocol = librats_test::test_protocol();
     return c;

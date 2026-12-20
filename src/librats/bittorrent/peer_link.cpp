@@ -1,38 +1,18 @@
 #include "librats/bittorrent/peer_link.h"
 
 #include "librats/bittorrent/utp_manager.h"
-
-#include <cerrno>
+#include "librats/core/log.h"
 
 namespace librats::bittorrent {
 
-namespace {
-
-#ifdef _WIN32
-inline bool would_block() { return WSAGetLastError() == WSAEWOULDBLOCK; }
-#else
-inline bool would_block() {
-#if EAGAIN != EWOULDBLOCK // where they are the same, GCC warns of comparing with both
-    if (errno == EWOULDBLOCK) return true;
-#endif
-    return errno == EAGAIN;
-}
-#endif
-
-} // namespace
-
 // ---- TcpPeerLink -------------------------------------------------------------
-
-TcpPeerLink::TcpPeerLink(Reactor& reactor, socket_t sock) : reactor_(reactor), sock_(sock) {}
-
-TcpPeerLink::~TcpPeerLink() {
-    close();
-}
 
 void TcpPeerLink::start(Observer* obs) {
     obs_ = obs;
-    set_socket_nonblocking(sock_);
-    reactor_.add(sock_, Interest::read, [this](IoEvents events) { on_io(events); });
+    if (const auto watched = socket_.watch(degitx::async::Interest::read,
+                                           [this](IoEvents events) { on_io(events); });
+        !watched)
+        DEGITX_LOG_WARN(kLogBtClient, "{}", watched.error().message());
 }
 
 void TcpPeerLink::on_io(IoEvents events) {
@@ -44,36 +24,33 @@ void TcpPeerLink::on_io(IoEvents events) {
 }
 
 PeerLink::IoResult TcpPeerLink::read(degitx::net::MutableBuffer into) {
-    if (!is_valid_socket(sock_)) return {0, Status::Error};
-    const auto n = ::recv(sock_, reinterpret_cast<char*>(into.data()),
-                          socket_io_length(into.size()), 0);
-    if (n == 0) return {0, Status::Closed};
-    if (n < 0) return {0, would_block() ? Status::WouldBlock : Status::Error};
-    return {static_cast<std::size_t>(n), Status::Ok};
+    if (!socket_.is_open()) return {0, Status::Error};
+    const auto got = socket_.try_read_some(into);
+    if (!got) return {0, Status::Error};
+    if (got->would_block) return {0, Status::WouldBlock};
+    return {got->bytes, got->bytes > 0 ? Status::Ok : Status::Closed};
 }
 
 PeerLink::IoResult TcpPeerLink::write(std::span<const degitx::net::ConstBuffer> slices) {
-    if (!is_valid_socket(sock_)) return {0, Status::Error};
-    const std::ptrdiff_t n = send_vectored(sock_, slices);
-    if (n > 0) return {std::size_t(n), Status::Ok};
+    if (!socket_.is_open()) return {0, Status::Error};
+    const auto sent = socket_.try_write_vectored(slices);
+    if (!sent) return {0, Status::Error};
     // Zero accepted is not an error: the socket buffer is full right now. Treated
     // the same as would-block, i.e. retry when the loop says we may.
-    if (n == 0) return {0, Status::WouldBlock};
-    return {0, would_block() ? Status::WouldBlock : Status::Error};
+    return {sent->bytes, sent->bytes > 0 ? Status::Ok : Status::WouldBlock};
 }
 
 void TcpPeerLink::want_write(bool on) {
-    if (on == want_write_ || !is_valid_socket(sock_)) return;
+    using degitx::async::Interest;
+    if (on == want_write_ || !socket_.is_open()) return;
     want_write_ = on;
-    reactor_.modify(sock_, on ? Interest::read_write : Interest::read);
+    if (const auto set = socket_.set_interest(on ? Interest::read_write : Interest::read); !set)
+        DEGITX_LOG_WARN(kLogBtClient, "{}", set.error().message());
 }
 
 void TcpPeerLink::close() {
     obs_ = nullptr;
-    if (!is_valid_socket(sock_)) return;
-    reactor_.remove(sock_);
-    close_socket(sock_);
-    sock_ = RATS_INVALID_SOCKET;
+    socket_.close();
 }
 
 // ---- UtpPeerLink -------------------------------------------------------------

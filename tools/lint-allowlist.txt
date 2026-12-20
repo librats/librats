@@ -4,8 +4,12 @@
 # reformats it and clears its clang-tidy findings; new files
 # are added when they are created.
 
+src/librats/bittorrent/disk_io.cpp
+src/librats/bittorrent/disk_io.h
 src/librats/bittorrent/reactor.cpp
 src/librats/bittorrent/reactor.h
+src/librats/bittorrent/tracker.cpp
+src/librats/bittorrent/tracker.h
 src/librats/core/address.h
 src/librats/core/handlers.cpp
 src/librats/core/handlers.h
@@ -21,6 +25,8 @@ src/librats/dht/krpc.cpp
 src/librats/dht/krpc.h
 src/librats/dht/persistence.cpp
 src/librats/dht/persistence.h
+src/librats/dht/udp_transport.cpp
+src/librats/dht/udp_transport.h
 src/librats/mdns
 src/librats/nat/natpmp.cpp
 src/librats/nat/natpmp.h
@@ -89,5 +95,6 @@ tests/test_pubsub.cpp
 tests/test_raw_peer.h
 tests/test_reconnection.cpp
 tests/test_runtime.cpp
+tests/test_sockets.h
 tests/test_status.h
 tests/test_storage.cpp

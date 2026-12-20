@@ -2,13 +2,13 @@
 #include "librats/core/handlers.h"
 #include "librats/core/log.h"
 #include "librats/core/network.h"
-#include "librats/core/socket.h"   // init_socket_library, for the modules still on it
 #include "librats/node/circuit_service.h"
 #include "librats/node/dial_service.h"
 #include "librats/node/dialer.h"
 #include "librats/node/host_events.h"
 #include "librats/node/identify.h"
 #include "librats/node/reflexive_probe.h"
+#include "librats/node/tasks.h"
 #include "librats/peer/peer_table.h"
 #include "librats/security/handshaker.h"
 #include "librats/security/identity.h"
@@ -17,20 +17,21 @@
 #include "librats/subsystems/message_json.h"
 #include "librats/transport/connection.h"
 #include "librats/transport/reactor_pool.h"
-#include "librats/util/network_monitor.h"
 #include "librats/wire/message_router.h"
 
 #include <degitx/async/event_loop.hpp>
+#include <degitx/async/sync.hpp>
+#include <degitx/async/task.hpp>
 #include <degitx/core/assert.hpp>
 #include <degitx/core/version.hpp>
 #include <degitx/crypto/blake2.hpp>
+#include <degitx/net/interface_monitor.hpp>
 #include <degitx/sys/file.hpp>
 #include <degitx/sys/paths.hpp>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <cstring>
 #include <format>
 #include <memory>
@@ -38,12 +39,13 @@
 #include <optional>
 #include <span>
 #include <string>
-#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace librats {
+
+namespace async = degitx::async;
 
 // What a Node is made of. It is what the reactors report to, and publishes the two
 // services that reach into the transport; none of it shows in node.h.
@@ -156,9 +158,9 @@ public:
     /// it saw us there saw no NAT in between. Compares against the advertised set.
     bool                 is_own_endpoint(const Address& addr) const;
 
-    void start_network_monitor();   ///< spin up the monitor + maintenance thread
-    void stop_network_monitor();    ///< stop the monitor, drain + join maintenance
-    void maintenance_loop();        ///< off-monitor thread: emits NetworkChanged
+    /// Emits NetworkChanged until cancelled. A task of the control loop.
+    async::Task<void> watch_network();
+    void on_network_changed(std::vector<IpAddress> addresses);
 
     Node&                             node_;        ///< the facade, as subsystems and handlers see it
     NodeConfig                        config_;
@@ -182,16 +184,7 @@ public:
     /// restart must not attach again — only one added since the last start.
     size_t                                 attached_ = 0;
 
-    // Host network-change watch. The monitor signals on its own thread; the
-    // maintenance thread does the (possibly blocking) EventBus emit off it, so
-    // subscribers may run slow recovery without stalling change detection.
-    std::unique_ptr<NetworkMonitor> monitor_;
-    std::thread                     maintenance_thread_;
-    std::mutex                      maintenance_mutex_;
-    std::condition_variable         maintenance_cv_;
-    std::vector<IpAddress>          pending_addresses_;
-    bool                            maintenance_pending_ = false;
-    bool                            maintenance_stop_    = false;
+    std::optional<Tasks> tasks_;  ///< the node's own on the control loop, while it runs
 
     uint16_t            listen_port_   = 0;   ///< bound by both transports
     uint8_t             transports_    = 0;   ///< PeerTransports bitmask actually running
@@ -239,7 +232,7 @@ public:
 
     // The dialable addresses we advertise to peers in identify. Derived from local
     // interfaces (and, in future, promoted observed addresses). Rebuilt once at
-    // start() and on NetworkMonitor changes — never re-enumerated per connection,
+    // start() and when the network changes — never re-enumerated per connection,
     // since interface enumeration is a syscall and the send path is hot.
     mutable std::mutex   advertised_mutex_;
     std::vector<Address> advertised_addresses_;
@@ -560,7 +553,6 @@ Status Node::Impl::open_listeners() {
 
 Status Node::Impl::start() {
     if (running_.exchange(true)) return Error{Errc::invalid_state, "the node is already running"};
-    init_socket_library();
 
     // Takes down what did come up, the first `started` subsystems among it, in the
     // order stop() does.
@@ -619,7 +611,10 @@ Status Node::Impl::start() {
             return fail(std::move(started).error(), i);
     }
 
-    start_network_monitor();
+    if (config_.enable_network_monitor) {
+        tasks_.emplace(runtime_.loop());
+        tasks_->spawn(watch_network());
+    }
 
     DEGITX_LOG_INFO(kLogNode, "Node {} started on port {} ({}{}{}, {} reactor(s), {} subsystem(s))",
                     identity_.id.short_hex(), listen_port_,
@@ -633,7 +628,7 @@ Status Node::Impl::start() {
 void Node::Impl::stop() {
     if (!running_.exchange(false)) return;
     dialer_->stop();                        // no more fallback attempts get started
-    stop_network_monitor();                 // no more NetworkChanged after this
+    tasks_.reset();                         // no more NetworkChanged after this
     stop_subsystems(subsystems_.size());
     close_network();
     DEGITX_LOG_INFO(kLogNode, "Node {} stopped", identity_.id.short_hex());
@@ -663,65 +658,36 @@ void Node::Impl::close_network() {
 
 // ── Host network-change watch ────────────────────────────────────────────────
 //
-// One monitor, many reactors: the NetworkMonitor detects a change on its own
-// thread and hands the new address set to the maintenance thread, which performs
-// the (possibly slow) EventBus emit. Subscribers — PortMappingService, DhtDiscovery,
-// … — react independently without the monitor knowing they exist.
+// The subscribers (PortMappingService, DhtDiscovery, …) react each on its own; they
+// are called on the control loop, so none may block.
 
-void Node::Impl::start_network_monitor() {
-    if (!config_.enable_network_monitor) return;
-
-    maintenance_stop_ = false;
-    maintenance_thread_ = std::thread([this] { maintenance_loop(); });
-
-    monitor_ = std::make_unique<NetworkMonitor>();
-    monitor_->start([this](const std::vector<IpAddress>& addresses) {
-        // Runs on the monitor thread; just hand off and return promptly. Coalesces:
-        // a burst collapses to one emit carrying the latest address set.
-        {
-            std::lock_guard<std::mutex> lock(maintenance_mutex_);
-            pending_addresses_   = addresses;
-            maintenance_pending_ = true;
-        }
-        maintenance_cv_.notify_one();
-    });
+async::Task<void> Node::Impl::watch_network() {
+    const degitx::net::InterfaceMonitor monitor(
+        runtime_.loop(), [this](const std::vector<degitx::net::NetworkInterface>& interfaces) {
+            on_network_changed(local_addresses(interfaces));
+        });
+    if (!monitor.notifications())
+        DEGITX_LOG_INFO(kLogNode, "The system does not report network changes, so the addresses "
+                        "are looked at every few seconds: {}",
+                        monitor.notifications().error().message());
+    async::Event never;
+    static_cast<void>(co_await never.wait());  // until cancelled
 }
 
-void Node::Impl::stop_network_monitor() {
-    monitor_.reset();  // joins the monitor thread → no further hand-offs
-
-    {
-        std::lock_guard<std::mutex> lock(maintenance_mutex_);
-        maintenance_stop_ = true;
-    }
-    maintenance_cv_.notify_one();
-    if (maintenance_thread_.joinable()) maintenance_thread_.join();
-}
-
-void Node::Impl::maintenance_loop() {
-    for (;;) {
-        std::vector<IpAddress> addresses;
-        {
-            std::unique_lock<std::mutex> lock(maintenance_mutex_);
-            maintenance_cv_.wait(lock, [this] { return maintenance_pending_ || maintenance_stop_; });
-            if (maintenance_stop_) return;
-            maintenance_pending_ = false;
-            addresses = std::move(pending_addresses_);
-        }
-        DEGITX_LOG_INFO(kLogNode, "Network change: {} local address(es); notifying subsystems",
-                        addresses.size());
-        rebuild_advertised_addresses(addresses);  // keep identify's advertised set fresh
-        // Every external endpoint we learned was a mapping made by the path that
-        // just changed underneath us. Holding on to it would aim a punch at a port
-        // that no longer exists; peers re-report as their links come back.
-        nat_status_.reset();
-        // The network under our one datagram socket may be another one now. Every
-        // datagram peer is told so by a packet from wherever that is, and proves
-        // the move back (udp_connection.h, "Migration") — at once, rather than at
-        // the next keep-alive.
-        reactors_->first().nudge_datagram_peers();
-        events_.emit(NetworkChanged{std::move(addresses)});
-    }
+void Node::Impl::on_network_changed(std::vector<IpAddress> addresses) {
+    DEGITX_LOG_INFO(kLogNode, "Network change: {} local address(es); notifying subsystems",
+                    addresses.size());
+    rebuild_advertised_addresses(addresses);  // keep identify's advertised set fresh
+    // Every external endpoint we learned was a mapping made by the path that
+    // just changed underneath us. Holding on to it would aim a punch at a port
+    // that no longer exists; peers re-report as their links come back.
+    nat_status_.reset();
+    // The network under our one datagram socket may be another one now. Every
+    // datagram peer is told so by a packet from wherever that is, and proves
+    // the move back (udp_connection.h, "Migration") — at once, rather than at
+    // the next keep-alive.
+    reactors_->first().nudge_datagram_peers();
+    events_.emit(NetworkChanged{std::move(addresses)});
 }
 
 // ── Connections ─────────────────────────────────────────────────────────────
@@ -1465,7 +1431,7 @@ std::vector<Address> Node::Impl::advertised_addresses() const {
 void Node::Impl::rebuild_advertised_addresses(const std::vector<IpAddress>& local_ips) {
     // Pair each local interface IP with our listen port. A non-listening node has
     // nothing dialable to advertise. Called off the hot path: once at start() and
-    // again whenever the NetworkMonitor reports the interface set changed.
+    // again whenever the network has changed.
     std::vector<Address> fresh;
     if (listen_port_ != 0) {
         for (const IpAddress& ip : local_ips) {

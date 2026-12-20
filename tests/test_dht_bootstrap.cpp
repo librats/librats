@@ -1,20 +1,9 @@
 #include <gtest/gtest.h>
 
-#include "librats/core/socket.h"  // init_socket_library (winsock needs WSAStartup before resolving)
 #include "librats/dht/dht.h"
 #include "test_address.h"
 
 using namespace librats;
-
-namespace {
-// Hostname resolution needs the socket library up (WSAStartup on Windows). In the real
-// library UdpTransport does this at DhtClient::start(), before bootstrap() ever resolves;
-// in this unit test we bring it up ourselves so the resolving cases actually exercise.
-struct SocketLibrary {
-    SocketLibrary() { init_socket_library(); }
-};
-const SocketLibrary g_socket_library;
-}  // namespace
 
 // resolve_bootstrap_nodes() takes unresolved HostAddress seeds and must hand the DHT
 // engine only numeric Addresses of the right family. The engine matches a reply's source

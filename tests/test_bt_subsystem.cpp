@@ -112,3 +112,126 @@ TEST(BtSubsystem, MetadataFetchFromPeer) {
     seeder.stop();
     stdfs::remove_all(base, ec);
 }
+
+namespace {
+
+// What a metadata callback was told, and how often.
+struct Told {
+    struct State {
+        std::atomic<int> times{0};
+        std::promise<std::pair<bool, std::string>> first;
+    };
+    std::shared_ptr<State> state = std::make_shared<State>();
+    std::future<std::pair<bool, std::string>> answer = state->first.get_future();
+
+    Bittorrent::MetadataCallback callback() {
+        return [state = state](const bittorrent::TorrentInfo&, bool ok, const std::string& error) {
+            if (state->times++ == 0) state->first.set_value({ok, error});
+        };
+    }
+    std::pair<bool, std::string> get(std::chrono::seconds limit = std::chrono::seconds(20)) {
+        if (answer.wait_for(limit) != std::future_status::ready) return {false, "never told"};
+        return answer.get();
+    }
+};
+
+struct MetadataRig {
+    MetadataRig() {
+        std::error_code ec;
+        stdfs::remove_all(base, ec);
+        info = build_and_seed("payload.bin", make_data(60000, 7), 16384, base + "/seed");
+        Bittorrent::Config config;
+        config.client.listen_port = 0;
+        config.client.download_path = base + "/seed";
+        seeder = std::make_unique<Bittorrent>(config);
+        EXPECT_OK(seeder->start());
+        seeder->client()->add_torrent_for_seeding(info, base + "/seed");
+        config.client.download_path = base + "/down";
+        fetcher = std::make_unique<Bittorrent>(config);
+        EXPECT_OK(fetcher->start());
+    }
+    ~MetadataRig() {
+        fetcher->stop();
+        seeder->stop();
+        std::error_code ec;
+        stdfs::remove_all(base, ec);
+    }
+    void fetch(Told& told, int timeout_ms = 15000) {
+        fetcher->get_torrent_metadata_from_peer(info.info_hash_hex(), "127.0.0.1",
+                                                seeder->client()->listen_port(), told.callback(), timeout_ms);
+    }
+
+    std::string base = (stdfs::path(::testing::TempDir()) / "librats_bt_meta_rig").string();
+    bittorrent::TorrentInfo info;
+    std::unique_ptr<Bittorrent> seeder, fetcher;
+};
+
+} // namespace
+
+// The torrent was there before its metadata was asked for, and stays.
+TEST(BtSubsystem, AskingForMetadataKeepsATorrentThatIsThere) {
+    MetadataRig rig;
+    bittorrent::Client& client = *rig.fetcher->client();
+    ASSERT_NE(client.add_magnet("magnet:?xt=urn:btih:" + rig.info.info_hash_hex()), nullptr);
+    Told first, second;
+    rig.fetch(first);
+    EXPECT_EQ(first.get(), std::pair(true, std::string()));
+    EXPECT_TRUE(client.torrent_status(rig.info.info_hash()).exists);
+    rig.fetch(second);  // known by now
+    EXPECT_EQ(second.get(), std::pair(true, std::string()));
+    EXPECT_TRUE(client.torrent_status(rig.info.info_hash()).exists);
+}
+
+TEST(BtSubsystem, ATorrentFetchedForItsMetadataIsGoneAfterwards) {
+    MetadataRig rig;
+    Told first, second;
+    rig.fetch(first);
+    rig.fetch(second);
+    EXPECT_TRUE(first.get().first);
+    EXPECT_TRUE(second.get().first);
+    EXPECT_FALSE(rig.fetcher->client()->torrent_status(rig.info.info_hash()).exists);
+    EXPECT_FALSE(stdfs::exists(rig.base + "/down/payload.bin"));
+    EXPECT_EQ(first.state->times, 1);
+    EXPECT_EQ(second.state->times, 1);
+}
+
+// Added while its metadata is fetched, a torrent is there for good, where it was asked to be.
+TEST(BtSubsystem, AddingATorrentWhoseMetadataIsFetchedKeepsIt) {
+    MetadataRig rig;
+    bittorrent::Client& client = *rig.fetcher->client();
+    Told told;
+    rig.fetcher->get_torrent_metadata(rig.info.info_hash_hex(), told.callback(), 15000);  // of nobody
+    bittorrent::Torrent* const torrent = client.add_torrent(rig.info, rig.base + "/kept");
+    ASSERT_NE(torrent, nullptr);
+    EXPECT_TRUE(told.get().first) << "known with the torrent";
+    EXPECT_TRUE(client.torrent_status(rig.info.info_hash()).exists);
+    client.reactor().post([&] { torrent->add_peer("127.0.0.1", rig.seeder->client()->listen_port()); });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (!client.torrent_status(rig.info.info_hash()).is_complete && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    EXPECT_TRUE(client.torrent_status(rig.info.info_hash()).is_complete);
+    EXPECT_TRUE(stdfs::exists(rig.base + "/kept/payload.bin"));
+}
+
+TEST(BtSubsystem, EveryMetadataCallbackIsCalledOnce) {
+    MetadataRig rig;
+    const std::string nobody(40, '1');
+    Told late, stopped, bad_hash, bad_peer, removed;
+    rig.fetcher->get_torrent_metadata(nobody, late.callback(), 50);
+    EXPECT_EQ(late.get(), std::pair(false, std::string("metadata timeout")));
+    rig.fetcher->get_torrent_metadata("what", bad_hash.callback());
+    EXPECT_EQ(bad_hash.get(), std::pair(false, std::string("invalid info hash")));
+    rig.fetcher->get_torrent_metadata_from_peer(nobody, "example.org", 1, bad_peer.callback());
+    EXPECT_FALSE(bad_peer.get().first);
+    rig.fetcher->get_torrent_metadata(nobody, removed.callback());
+    rig.fetcher->client()->remove_torrent(*bittorrent::info_hash_from_hex(nobody));
+    EXPECT_EQ(removed.get(), std::pair(false, std::string("the torrent was removed")));
+    rig.fetcher->get_torrent_metadata(nobody, stopped.callback());
+    rig.fetcher->stop();
+    EXPECT_EQ(stopped.get(), std::pair(false, std::string("shutting down")));
+    for (const Told* told : {&late, &stopped, &bad_hash, &bad_peer, &removed}) EXPECT_EQ(told->state->times, 1);
+    ASSERT_OK(rig.fetcher->start());  // and again
+    Told again;
+    rig.fetch(again);
+    EXPECT_TRUE(again.get().first);
+}

@@ -485,7 +485,6 @@ librats/
 | Component | Files | Description |
 |-----------|-------|-------------|
 | Core | `node/node.{cpp,h}` | The `Node` facade — the public entry point |
-| Networking | `core/socket.{cpp,h}` | Cross-platform socket abstraction |
 | Transport | `transport/connection.{cpp,h}`, `transport/reactor.{cpp,h}` | Per-peer state machine + reactor threads |
 | Discovery | `dht/dht.{cpp,h}`, `mdns/mdns.{cpp,h}` | Peer discovery mechanisms |
 | NAT | `nat/stun.{cpp,h}`, `nat/port_mapper.h`, `nat/upnp.{cpp,h}`, `nat/natpmp.{cpp,h}` | STUN, and asking a router for a port over UPnP / NAT-PMP |

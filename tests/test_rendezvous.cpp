@@ -13,6 +13,7 @@
 #include "librats/subsystems/rendezvous.h"
 #include "librats/wire/frame.h"
 #include "test_address.h"
+#include "test_sockets.h"
 
 #include <algorithm>
 #include <array>
@@ -226,12 +227,6 @@ std::pair<PeerId, Address> first_named(const Bytes& message) {
     const auto peer = PeerId::from_bytes(ByteView(id, PeerId::kSize));
     const auto address = IpAddress::v4(ip[0], ip[1], ip[2], ip[3]);
     return {*peer, Address{address, static_cast<uint16_t>((ip[4] << 8) | ip[5])}};
-}
-
-socket_t loopback_socket() {
-    socket_t s = create_udp_socket(0, "127.0.0.1", AddressFamily::IPv4);
-    set_socket_nonblocking(s);
-    return s;
 }
 
 PeerId some_id(uint8_t first) {
@@ -662,13 +657,12 @@ TEST(Rendezvous, APeerThatMovedIsDialedThoughConnected) {
     test.a.connect("127.0.0.1", b.listen_port());
     ASSERT_TRUE(wait_for([&] { return test.a.peer(b.local_id()).has_value(); }));
 
-    const socket_t elsewhere = loopback_socket();
-    const uint16_t port = static_cast<uint16_t>(get_bound_port(elsewhere));
+    test::UdpEnd elsewhere;
+    const uint16_t port = elsewhere.port();
     const auto dialed = [&] {
-        uint8_t buf[2048];
         Address from;
         bool any = false;
-        while (recv_udp_from(elsewhere, buf, sizeof buf, from) >= 0) any = true;
+        while (elsewhere.try_receive(from)) any = true;
         return any;
     };
     const Bytes met = peers_naming(b.local_id(), {127, 0, 0, 1}, port);
@@ -679,7 +673,6 @@ TEST(Rendezvous, APeerThatMovedIsDialedThoughConnected) {
     const Bytes moved = peers_naming(b.local_id(), {127, 0, 0, 1}, port, kOpMoved);
     test.server.send(test.a.local_id(), MessageType::Rendezvous, ByteView(moved));
     EXPECT_TRUE(wait_for([&] { return dialed(); }, 3s)) << "the peer that moved was not dialed";
-    close_socket(elsewhere);
     b.stop();
 }
 

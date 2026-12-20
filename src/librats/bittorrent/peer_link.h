@@ -33,9 +33,10 @@
 #include "librats/bittorrent/types.h"
 #include "librats/bittorrent/utp_stream.h"
 #include "librats/core/bytes.h"
-#include "librats/core/socket.h"
+#include "librats/core/io_events.h"
 
 #include <degitx/net/io.hpp>
+#include <degitx/net/tcp.hpp>
 
 #include <cstddef>
 #include <span>
@@ -44,6 +45,10 @@
 namespace librats::bittorrent {
 
 namespace utp { class Manager; }
+
+/// Most slices one write() is given: enough that what the kernel takes in one call is
+/// what ends it, and not the slices (a message is two, its length and its body).
+constexpr std::size_t kMaxSendSlices = 256;
 
 class PeerLink {
 public:
@@ -91,11 +96,10 @@ public:
     virtual void close() = 0;
 };
 
-/// A plain TCP socket, registered with the reactor. The kernel does the work.
+/// A plain TCP socket, connected, on the reactor's loop. The kernel does the work.
 class TcpPeerLink final : public PeerLink {
 public:
-    TcpPeerLink(Reactor& reactor, socket_t sock);
-    ~TcpPeerLink() override;
+    explicit TcpPeerLink(degitx::net::TcpSocket socket) : socket_(std::move(socket)) {}
 
     PeerTransport transport() const noexcept override { return PeerTransport::Tcp; }
     void          start(PeerLink::Observer* obs) override;
@@ -107,10 +111,9 @@ public:
 private:
     void on_io(IoEvents events);
 
-    Reactor&  reactor_;
-    socket_t  sock_;
-    Observer* obs_        = nullptr;
-    bool      want_write_ = false;
+    degitx::net::TcpSocket socket_;
+    Observer*              obs_        = nullptr;
+    bool                   want_write_ = false;
 };
 
 /**

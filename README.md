@@ -937,7 +937,7 @@ cmake .. -DCMAKE_BUILD_TYPE=Release
 | `RATS_CROSSCOMPILING` | `OFF` | Force cross-compilation flags |
 | `RATS_SHARED_LIBRARY` | `OFF` | Build as shared library (.dll/.so/.dylib), for use through the C API; turns tests, client and examples off |
 | `RATS_STATIC_LIBRARY` | `ON` | Build as static library (.a/.lib) |
-| `RATS_BITTORRENT` | `OFF` | Enable the BitTorrent client: the `Bittorrent` subsystem and `rats_bt_*` in the C API |
+| `RATS_BITTORRENT` | `OFF` | Enable the BitTorrent client: the `Bittorrent` subsystem and `rats_bt_*` in the C API. For `https://` trackers add `-DDEGITX_WITH_OPENSSL=ON` (needs OpenSSL) |
 | `RATS_DHT_SPIDER` | `OFF` | Enable DHT spider mode, an info-hash crawler (`DhtClient::set_spider_mode` and the rest of the `spider_*` calls) |
 | `RATS_STORAGE` | `OFF` | Enable the distributed key-value storage subsystem |
 | `RATS_INSTALL` | `ON` | Generate `install()` rules, the `rats::rats` CMake package and `rats.pc`; a static build installs libdegitx's package with it |

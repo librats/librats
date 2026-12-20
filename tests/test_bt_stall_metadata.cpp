@@ -6,7 +6,7 @@
 #include "librats/bittorrent/types.h"
 #include "bt_test_torrent.h"
 #include "librats/crypto/digest.h"
-#include "librats/core/socket.h"
+#include "test_sockets.h"
 
 #include <cstring>
 #include <algorithm>
@@ -98,14 +98,13 @@ TEST(BtStall, StalledPeerRequestsAreFreed) {
 
     std::atomic<bool> stop{false};
     std::thread peer([&] {
-        socket_t s = create_tcp_client("127.0.0.1", int(port), 2000);
-        if (!is_valid_socket(s)) return;
-        send_tcp_data(s, make_handshake(ih, /*extensions=*/false));
+        auto s = librats::test::TcpEnd::connect(port);
+        if (!s.is_open()) return;
+        s.send(make_handshake(ih, /*extensions=*/false));
         Bytes bf((np + 7) / 8, 0xFF);                        // "I have every piece"
-        send_tcp_data(s, wire_msg(5, bf));                   // bitfield
-        send_tcp_data(s, wire_msg(1));                       // unchoke — but never send any piece
+        s.send(wire_msg(5, bf));                   // bitfield
+        s.send(wire_msg(1));                       // unchoke — but never send any piece
         while (!stop.load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        close_socket(s);
     });
 
     auto pump_until = [&](const std::function<bool()>& done, int ms) {
@@ -179,15 +178,14 @@ TEST(BtStall, HugeMetadataSizeIsRejected) {
 
     std::atomic<bool> stop{false};
     std::thread peer([&] {
-        socket_t s = create_tcp_client("127.0.0.1", int(port), 2000);
-        if (!is_valid_socket(s)) return;
-        send_tcp_data(s, make_handshake(ih, /*extensions=*/true));
+        auto s = librats::test::TcpEnd::connect(port);
+        if (!s.is_open()) return;
+        s.send(make_handshake(ih, /*extensions=*/true));
         // Extended handshake (ext id 0) advertising a ~4 GiB metadata size.
         const Bytes eh = ext::encode_handshake(0xFFFFFFFFu, 6881);
         Bytes payload; payload.push_back(0); payload.insert(payload.end(), eh.begin(), eh.end());
-        send_tcp_data(s, wire_msg(20, payload));
+        s.send(wire_msg(20, payload));
         while (!stop.load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        close_socket(s);
     });
 
     // Pump well past the point where the handshake is processed. With the cap in

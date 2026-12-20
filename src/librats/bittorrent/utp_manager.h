@@ -34,7 +34,9 @@
 #include "librats/bittorrent/reactor.h"
 #include "librats/bittorrent/utp_stream.h"
 #include "librats/core/address.h"
-#include "librats/core/socket.h"
+#include "librats/core/io_events.h"
+
+#include <degitx/net/udp.hpp>
 
 #include <chrono>
 #include <cstdint>
@@ -46,7 +48,7 @@
 
 namespace librats::bittorrent::utp {
 
-/// How often every stream's timers are examined. Fine enough that a retransmission
+/// How often every stream's timers are examined, while there are streams. Fine enough that a retransmission
 /// timeout (500 ms at the very least) is not measurably late, coarse enough that a
 /// few hundred idle streams cost nothing.
 constexpr std::chrono::milliseconds kTickInterval{50};
@@ -69,7 +71,7 @@ public:
     bool open(std::uint16_t port, const std::string& bind_address = "");
     void close();
 
-    bool          is_open() const noexcept { return is_valid_socket(socket_); }
+    bool          is_open() const noexcept { return socket_.is_open(); }
     std::uint16_t port()    const noexcept { return port_; }
 
     void set_accept_handler(AcceptHandler h) { accept_ = std::move(h); }
@@ -102,6 +104,8 @@ private:
     void handle_datagram(const std::uint8_t* data, std::size_t len, const Address& from,
                          Stream::Clock::time_point now);
     void tick();
+    /// Keep tick() coming while there are streams: without any, nothing is due.
+    void keep_ticking();
     void flush_deferred_acks(Stream::Clock::time_point now);
     void reap(Stream::Clock::time_point now);
     /// The stream registered under @p id that is also talking to @p from. Both must
@@ -110,7 +114,7 @@ private:
     Stream* find(const Address& from, std::uint16_t id);
 
     Reactor&      reactor_;
-    socket_t      socket_ = RATS_INVALID_SOCKET;
+    degitx::net::UdpSocket socket_;
     std::uint16_t port_   = 0;
     TimerId       tick_timer_ = kInvalidTimerId;
     AcceptHandler accept_;

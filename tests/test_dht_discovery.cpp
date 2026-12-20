@@ -7,9 +7,9 @@
 #include "librats/node/node_context.h"
 #include "librats/subsystems/dht_discovery.h"
 #include "librats/nat/stun.h"
-#include "librats/core/socket.h"
 #include "test_files.h"
 #include "test_address.h"
+#include "test_sockets.h"
 
 #include <algorithm>
 #include <atomic>
@@ -44,10 +44,6 @@ public:
     ~FixedStunServer() { stop(); }
 
     bool start() {
-        if (!init_socket_library()) return false;
-        socket_ = create_udp_socket(0);
-        if (!is_valid_socket(socket_)) return false;
-        port_ = get_bound_port(socket_);
         running_ = true;
         thread_ = std::thread(&FixedStunServer::run, this);
         return true;
@@ -55,19 +51,16 @@ public:
 
     void stop() {
         running_ = false;
-        // Join first — run() polls with a 100 ms timeout and exits on its own. Closing
-        // the fd while it sits in recvfrom() would race with it.
         if (thread_.joinable()) thread_.join();
-        if (is_valid_socket(socket_)) { close_socket(socket_); socket_ = RATS_INVALID_SOCKET; }
     }
 
-    uint16_t port() const { return static_cast<uint16_t>(port_); }
+    uint16_t port() const { return socket_.port(); }
 
 private:
     void run() {
         while (running_) {
             Address sender;
-            auto data = receive_udp_data(socket_, 1500, sender, 100);
+            const Bytes data = socket_.receive(sender, 100ms);
             if (data.empty()) continue;
             auto req = StunMessage::deserialize(data);
             if (!req || !req->is_request()) continue;
@@ -78,15 +71,14 @@ private:
             resp.add_xor_mapped_address(make_address(public_ip_, public_port_));
             resp.add_software("FixedStunServer/1.0");
             auto out = resp.serialize();
-            send_udp_data(socket_, out, sender.ip.to_string(), sender.port);
+            socket_.send(out, sender);
         }
     }
 
     std::string       public_ip_;
     uint16_t          public_port_;
     std::atomic<bool> running_{false};
-    socket_t          socket_ = RATS_INVALID_SOCKET;
-    int               port_ = 0;
+    test::UdpEnd      socket_;
     std::thread       thread_;
 };
 
@@ -107,32 +99,39 @@ private:
     EventBus* events_ = nullptr;
 };
 
+// Says when told to that the network has changed, as the node does.
+class NetworkTeller final : public Subsystem {
+public:
+    void attach(NodeContext& ctx) override { events_ = &ctx.events; }
+    Status start() override { return {}; }
+    void stop() override {}
+    void changed() { events_->emit(NetworkChanged{}); }
+
+private:
+    EventBus* events_ = nullptr;
+};
+
 // A UDP port nothing answers on, counting the dials' Initials (padded to 1220
 // bytes) that arrive.
 class SilentPort {
 public:
     SilentPort() {
-        init_socket_library();
-        socket_ = create_udp_socket(0, "127.0.0.1", AddressFamily::IPv4);
-        port_ = static_cast<uint16_t>(get_bound_port(socket_));
         thread_ = std::thread([this] {
             while (running_) {
                 Address from;
-                if (receive_udp_data(socket_, 1500, from, 50).size() >= 1200) ++initials_;
+                if (socket_.receive(from, 50ms).size() >= 1200) ++initials_;
             }
         });
     }
     ~SilentPort() {
         running_ = false;
         thread_.join();
-        close_socket(socket_);
     }
-    uint16_t port() const { return port_; }
+    uint16_t port() const { return socket_.port(); }
     int initials() const { return initials_.load(); }
 
 private:
-    socket_t          socket_ = RATS_INVALID_SOCKET;
-    uint16_t          port_ = 0;
+    test::UdpEnd      socket_;
     std::atomic<bool> running_{true};
     std::atomic<int>  initials_{0};
     std::thread       thread_;
@@ -154,15 +153,9 @@ DhtDiscovery::Config disc_config(const std::vector<HostAddress>& bootstrap) {
 }
 
 bool ipv6_loopback_available() {
-    // Winsock must be up before any socket() call; this probe can run before the
-    // first Node::start() (which is what otherwise initialises it), so do it here —
-    // otherwise the probe always fails on Windows and the dual-stack tests skip on
-    // hosts that actually have IPv6 loopback.
-    if (!init_socket_library()) return false;
-    socket_t s = create_udp_socket(0, "::1", AddressFamily::IPv6);
-    if (!is_valid_socket(s)) return false;
-    close_socket(s);
-    return true;
+    const auto loop = degitx::async::EventLoop::create().value();
+    return degitx::net::UdpSocket::bind(*loop, {.ip = IpAddress::loopback(IpFamily::v6), .port = 0})
+        .has_value();
 }
 
 } // namespace
@@ -632,6 +625,34 @@ TEST(DhtDiscoveryTest, ItsOwnAddressesAreToldFromOthers) {
 
     a.stop();
     stun.stop();
+}
+
+// Started without a network, a node finds no seed; on a network it asks them again.
+TEST(DhtDiscoveryTest, BootstrapsAnewWhenTheNetworkChanges) {
+    // The seed is not there yet: a port that will be its own.
+    uint16_t port = 0;
+    {
+        DhtClient probe(0, "127.0.0.1", "", AddressFamily::IPv4);
+        ASSERT_OK(probe.start());
+        port = probe.get_port();
+    }
+    Node node(listening_config());
+    auto disc = std::make_unique<DhtDiscovery>(disc_config({HostAddress{"127.0.0.1", port}}));
+    DhtDiscovery* const d = disc.get();
+    auto told = std::make_unique<NetworkTeller>();
+    NetworkTeller* const network = told.get();
+    node.add_subsystem(std::move(disc));
+    node.add_subsystem(std::move(told));
+    ASSERT_OK(node.start());
+    std::this_thread::sleep_for(500ms);
+    ASSERT_EQ(d->dht_client()->get_routing_table_size(), 0u);
+
+    DhtClient seed(port, "127.0.0.1", "", AddressFamily::IPv4);
+    ASSERT_OK(seed.start());
+    ASSERT_EQ(seed.get_port(), port);
+    network->changed();
+    EXPECT_TRUE(wait_for([&] { return d->dht_client()->get_routing_table_size() > 0; }, 5s));
+    node.stop();
 }
 
 // A peer found and not reached is dialed again as found again: a punch, dense

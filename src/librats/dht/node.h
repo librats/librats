@@ -6,8 +6,8 @@
  *
  * Pure logic, no sockets and no threads — it sends through an injected Transport and
  * is driven from outside by on_datagram() (a packet arrived) and tick() (time passed).
- * That makes the whole DHT unit-testable with a mock transport. A thin UdpTransport +
- * DhtClient facade (Phase 5) supply the real socket and threading.
+ * That makes the whole DHT unit-testable with a mock transport. UdpTransport and the
+ * DhtClient facade supply the real socket and the thread.
  *
  * One node serves a single address family (IPv4 or IPv6 — separate Kademlia networks
  * per BEP 32). It answers incoming queries (ping/find_node/get_peers/announce_peer)
@@ -15,6 +15,7 @@
  */
 
 #include "librats/core/address.h"
+#include "librats/core/bytes.h"
 #include "librats/dht/dos_blocker.h"
 #include "librats/dht/find_peers.h"
 #include "librats/dht/id.h"
@@ -51,7 +52,7 @@ public:
     Node(Transport& transport, const NodeId& self, bool ipv6);
 
     // -- driven by the transport layer -----------------------------------------
-    void on_datagram(const std::vector<uint8_t>& data, const Address& from, TimePoint now);
+    void on_datagram(ByteView data, const Address& from, TimePoint now);
     void tick(TimePoint now);  // periodic maintenance
 
     // -- our own lookups --------------------------------------------------------

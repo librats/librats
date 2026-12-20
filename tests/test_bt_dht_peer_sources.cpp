@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include <degitx/async/thread_pool.hpp>
+
 #include "librats/bittorrent/torrent.h"
 #include "librats/bittorrent/torrent_info.h"
 #include "librats/bittorrent/reactor.h"
@@ -32,6 +34,7 @@ public:
     }
     const PeerId& peer_id() const override { return id_; }
     std::uint16_t listen_port() const override { return 6881; }
+    degitx::async::ThreadPool& disk_pool() override { return *pool_; }
 
     void find_peers_via_dht(const InfoHash&, PeerSink on_peer) override {
         ++find_calls;
@@ -57,6 +60,8 @@ public:
 
 private:
     PeerId id_{};
+    std::unique_ptr<degitx::async::ThreadPool> pool_ =
+        degitx::async::ThreadPool::create({.workers = 1}).value();
 };
 
 // Drive the torrent's own 1 s tick until `done` or `ms` elapse.

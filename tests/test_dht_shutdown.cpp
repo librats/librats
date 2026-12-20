@@ -1,14 +1,12 @@
 #include <gtest/gtest.h>
 #include "test_status.h"
 #include "librats/dht/dht.h"
-#include "librats/dht/dht_runner.h"
-#include "librats/dht/node.h"
-#include "librats/dht/udp_transport.h"
-#include "librats/core/socket.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -18,8 +16,6 @@ using librats::DhtClient;
 using librats::NodeId;
 
 namespace {
-
-librats::dht::NodeId nid(uint8_t v) { librats::dht::NodeId id; id.fill(v); return id; }
 
 bool all_zero(const NodeId& id) {
     for (uint8_t b : id) if (b) return false;
@@ -35,27 +31,11 @@ constexpr int kRounds = 400;
 
 } // namespace
 
-// stop() on a runner that was never started, and a second stop(), are both no-ops
-// (the second must not block on an already-joined thread).
-TEST(DhtShutdown, RunnerStopIsIdempotent) {
-    librats::init_socket_library();
-    librats::dht::UdpTransport transport{0, "127.0.0.1", AddressFamily::IPv4};
-    ASSERT_TRUE(transport.is_open());
-    librats::dht::Node      node{transport, nid(0x42), /*ipv6=*/false};
-    librats::dht::DhtRunner runner{node, transport};
-
-    runner.stop();
-    runner.start();
-    runner.stop();
-    runner.stop();
-}
-
 // A public call that has passed the `running` check must not be left holding a freed
 // engine when stop() lands right behind it. The facade's getters marshal onto the loop
-// thread through impl_->runner and read impl_->node, both of which stop() destroys —
+// thread and read the node there, both of which stop() destroys —
 // without the lifetime lock this is a use-after-free that crashes outright.
 TEST(DhtShutdown, PublicCallsRacingStopAreSafe) {
-    librats::init_socket_library();
     for (int i = 0; i < kRounds; ++i) {
         DhtClient client(0, "127.0.0.1", "", AddressFamily::IPv4);
         ASSERT_OK(client.start());
@@ -81,7 +61,6 @@ TEST(DhtShutdown, PublicCallsRacingStopAreSafe) {
 // file is rewritten in full, and nothing validates node_id on the way back in, so one
 // bad write costs the node its identity and its whole warm contact set on next start.
 TEST(DhtShutdown, SaveRoutingTableRacingStopKeepsIdentity) {
-    librats::init_socket_library();
     const std::string dir  = "./test_dht_shutdown_dir";
     const std::string path = dir + "/dht_routing.json";
     std::remove(path.c_str());
@@ -124,7 +103,6 @@ TEST(DhtShutdown, SaveRoutingTableRacingStopKeepsIdentity) {
 // the callback blocks on the lock forever and stop() blocks on the join forever —
 // exactly the hang this module was fixed for, one layer up.
 TEST(DhtShutdown, LoopThreadCallbackCanCallBackIntoTheFacadeDuringStop) {
-    librats::init_socket_library();
     // Heap-allocated so a regression can be leaked rather than hung on: if the callback
     // is stuck, stop() never returns and ~DhtClient would block on it too.
     auto client = std::make_unique<DhtClient>(0, "127.0.0.1", "", AddressFamily::IPv4);

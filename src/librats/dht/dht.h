@@ -5,10 +5,10 @@
  * @brief Public DHT client — a thin facade over the modular dht::Node engine.
  *
  * This is the long-standing `librats::DhtClient` API every consumer already uses. It
- * now wraps the rewritten engine (src/dht/node.h + friends): a single-threaded,
- * lock-free dht::Node driven by a DhtRunner over a UdpTransport. The facade owns that
- * trio and marshals public calls onto the runner's thread, so callers keep the same
- * simple, thread-safe surface they always had.
+ * wraps the engine (dht/node.h + friends): a single-threaded, lock-free dht::Node over a
+ * UdpTransport, on an event loop with a thread of its own. The facade owns them and
+ * marshals public calls onto that thread, so callers keep the same simple, thread-safe
+ * surface they always had.
  *
  * The engine internals live in namespace librats::dht; this header only exposes the
  * stable public types so consumers (and their includes) are unchanged.
@@ -17,7 +17,6 @@
 #include "librats/util/rats_export.h"
 #include "librats/core/address.h"
 #include "librats/core/result.h"
-#include "librats/core/socket.h"   // AddressFamily
 #include "librats/dht/krpc.h"      // KrpcProtocol/KrpcMessage (wire format, used by tests)
 
 #include <array>

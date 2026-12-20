@@ -1,322 +1,340 @@
 #include "librats/bittorrent/tracker.h"
 
-#include "librats/wire/address_codec.h"
 #include "librats/core/log.h"
-#include "librats/core/socket.h"
-#include "librats/util/http.h"
-#include "librats/core/network.h"
+#include "librats/wire/address_codec.h"
 
+#include <degitx/async/timeout.hpp>
 #include <degitx/bencode/bencode.hpp>
+#include <degitx/core/byte_io.hpp>
 #include <degitx/core/endian.hpp>
+#include <degitx/net/resolve.hpp>
+#include <degitx/net/udp.hpp>
 #include <degitx/sys/random.hpp>
+#include <degitx/url/percent.hpp>
 
 #include <algorithm>
-#include <cctype>
-#include <cstring>
-#include <iomanip>
+#include <array>
+#include <format>
 #include <limits>
+#include <optional>
 #include <span>
-#include <sstream>
 #include <string_view>
-#include <thread>
+#include <utility>
 
 namespace librats::bittorrent {
 
+namespace async = degitx::async;
+namespace http = degitx::http;
+namespace net = degitx::net;
+
 namespace {
 
-// UDP BEP 15 constants.
-constexpr std::int64_t  kUdpMagic       = 0x41727101980LL;
-constexpr std::uint32_t kActionConnect  = 0;
-constexpr std::uint32_t kActionAnnounce = 1;
-constexpr std::uint32_t kActionError    = 3;
+// BEP 15.
+constexpr std::uint64_t kProtocolId = 0x41727101980;
+constexpr std::uint32_t kConnect = 0;
+constexpr std::uint32_t kAnnounce = 1;
+constexpr std::uint32_t kError = 3;
 
-// Transaction ids and the announce key: whoever guesses them can answer for the
-// tracker, so they come from the OS.
-std::uint32_t random_u32() {
+// A datagram that has gone unanswered this long was lost, or its answer was.
+constexpr std::chrono::seconds kAskAgain{3};
+
+// An answer is a few kilobytes; more comes from something that is no tracker.
+constexpr std::size_t kMaxAnswer = std::size_t{1024} * 1024;
+
+// Peers given by name that are looked up, and how long one lookup may take.
+constexpr std::size_t kMaxNamedPeers = 16;
+constexpr std::chrono::seconds kNameTimeout{2};
+
+// Whoever guesses a transaction id can answer for the tracker, so they come from the OS.
+std::uint32_t random_id() {
     return static_cast<std::uint32_t>(degitx::sys::secure_random_u64());
 }
 
-const char* http_event(TrackerEvent e) {
-    switch (e) {
-        case TrackerEvent::Started:   return "started";
-        case TrackerEvent::Stopped:   return "stopped";
-        case TrackerEvent::Completed: return "completed";
-        default:                      return "";
+std::string_view http_event(TrackerEvent event) {
+    switch (event) {
+    case TrackerEvent::Started:
+        return "started";
+    case TrackerEvent::Stopped:
+        return "stopped";
+    case TrackerEvent::Completed:
+        return "completed";
+    case TrackerEvent::None:
+        break;
+    }
+    return "";
+}
+
+std::uint32_t udp_event(TrackerEvent event) {
+    switch (event) {
+    case TrackerEvent::Completed:
+        return 1;
+    case TrackerEvent::Started:
+        return 2;
+    case TrackerEvent::Stopped:
+        return 3;
+    case TrackerEvent::None:
+        break;
+    }
+    return 0;
+}
+
+// What comes back for a request with `transaction`, after its action and its transaction id.
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-reference-coroutine-parameters): ask_udp()'s socket
+async::Task<Result<Bytes>> receive_answer(net::UdpSocket& socket, Address tracker,
+                                          std::uint32_t action, std::uint32_t transaction) {
+    std::array<std::byte, 2048> buffer{};
+    while (true) {
+        DEGITX_CO_TRY_ASSIGN(const net::Datagram datagram, co_await socket.receive_from(buffer));
+        const ByteView answer = to_uint8(std::span<const std::byte>(buffer).first(datagram.size));
+        degitx::ByteReader in(answer.as_bytes());
+        const auto got = in.read_be<std::uint32_t>();
+        const auto id = in.read_be<std::uint32_t>();
+        // Anybody can send to the socket: what is not the answer is not looked at.
+        if (datagram.from != tracker || !got || id != transaction) {
+            continue;
+        }
+        const Bytes rest(answer.begin() + 8, answer.end());
+        if (*got == kError) {
+            co_return Error{Errc::permission_denied, std::string(rest.begin(), rest.end())};
+        }
+        if (*got == action) {
+            co_return rest;
+        }
     }
 }
 
-// UDP event codes differ from our enum order, so map explicitly.
-std::uint32_t udp_event(TrackerEvent e) {
-    switch (e) {
-        case TrackerEvent::Completed: return 1;
-        case TrackerEvent::Started:   return 2;
-        case TrackerEvent::Stopped:   return 3;
-        default:                      return 0;
+// Sends `request` until it is answered: give it a time with with_timeout().
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-reference-coroutine-parameters): as above
+async::Task<Result<Bytes>> ask_tracker(net::UdpSocket& socket, Address tracker, Bytes request,
+                                       std::uint32_t action, std::uint32_t transaction) {
+    while (true) {
+        DEGITX_CO_TRY(co_await socket.send_to(ByteView(request).as_bytes(), tracker));
+        auto answer = co_await async::with_timeout(
+            receive_answer(socket, tracker, action, transaction), kAskAgain);
+        if (answer != Errc::timed_out) {
+            co_return answer;
+        }
     }
 }
 
-std::string url_encode_binary(const std::uint8_t* data, std::size_t len) {
-    std::ostringstream o;
-    o.fill('0');
-    o << std::hex;
-    for (std::size_t i = 0; i < len; ++i) {
-        const std::uint8_t c = data[i];
-        if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') o << char(c);
-        else o << '%' << std::setw(2) << int(c);
+// The dictionary form of "peers": an "ip" that is no address is a host name (BEP 3).
+void read_peer_list(degitx::bencode::Node list, TrackerResponse& out) {
+    for (const degitx::bencode::Node peer : list.elements()) {
+        const auto host = peer.find("ip").get_string();
+        const auto port = peer.find("port").get_integer();
+        if (!host || !port || !std::in_range<std::uint16_t>(*port) || *port == 0) {
+            continue;
+        }
+        const auto number = static_cast<std::uint16_t>(*port);
+        if (const auto ip = IpAddress::parse(*host)) {
+            out.peers.push_back({.ip = *ip, .port = number});
+        } else if (out.named_peers.size() < kMaxNamedPeers) {
+            out.named_peers.push_back({.host = std::string(*host), .port = number});
+        }
     }
-    return o.str();
-}
-
-std::vector<Address> parse_dict_peers(degitx::bencode::Node list) {
-    std::vector<Address> peers;
-    for (const degitx::bencode::Node d : list.elements()) {
-        const auto host = d.find("ip").get_string();
-        const auto port = d.find("port").get_integer();
-        if (!host || !port || *port <= 0 || *port > 65535) continue;
-        // BEP 3 dictionary model: "ip" may be a dotted-quad, an IPv6 literal, OR a
-        // DNS name, resolved here: we already run on a blocking announce worker.
-        const auto ip = resolve_host(*host, {IpFamily::v4, IpFamily::v6});
-        if (ip) peers.push_back({*ip, std::uint16_t(*port)});
-    }
-    return peers;
-}
-
-// Wait for a UDP datagram for up to @p total_timeout_ms, but in short slices so a
-// pending cancellation (e.g. shutdown) aborts the wait within one slice instead
-// of blocking for the whole timeout against an unresponsive tracker. Returns the
-// datagram, or empty on timeout / cancellation.
-Bytes receive_udp_sliced(socket_t sock, std::size_t maxlen, Address& sender, int total_timeout_ms,
-                         const TrackerCancelPredicate& cancelled) {
-    if (!cancelled) {
-        // No cancellation wanted — one plain blocking wait (fast path).
-        return receive_udp_data(sock, maxlen, sender, total_timeout_ms);
-    }
-    constexpr int kSliceMs = 200;
-    int elapsed = 0;
-    while (elapsed < total_timeout_ms) {
-        if (cancelled()) return {};
-        const int slice = (std::min)(kSliceMs, total_timeout_ms - elapsed);
-        Bytes data = receive_udp_data(sock, maxlen, sender, slice);
-        if (!data.empty()) return data;
-        elapsed += slice;
-    }
-    return {};
-}
-
-TrackerResponse announce_http(const std::string& url, const TrackerRequest& req, int timeout_ms,
-                              const TrackerCancelPredicate& cancelled) {
-    TrackerResponse out;
-    if (cancelled && cancelled()) { out.failure_reason = "cancelled"; return out; }
-
-    http::Options opt;
-    opt.connect_timeout_ms = timeout_ms;
-    opt.read_timeout_ms    = timeout_ms;
-    opt.total_timeout_ms   = timeout_ms;
-    // A tracker reply is a short bencoded dict; a "tracker" that streams megabytes
-    // is broken or hostile, and either way must not grow this worker without bound.
-    opt.max_body_bytes     = 1024 * 1024;
-    // Polled during the wait, so shutdown does not have to sit out the timeout —
-    // the UDP path has always honoured this and the HTTP one used to ignore it.
-    opt.cancelled          = cancelled;
-
-    http::Response resp;
-    if (!http::get(tracker_detail::build_http_announce_url(url, req), opt, resp)) {
-        out.failure_reason = "no response";
-        return out;
-    }
-    if (resp.status != 200) {
-        out.failure_reason = "http status " + std::to_string(resp.status);
-        return out;
-    }
-    if (resp.body.empty()) { out.failure_reason = "empty response"; return out; }
-    return tracker_detail::parse_http_response(Bytes(resp.body.begin(), resp.body.end()));
-}
-
-TrackerResponse announce_udp(const std::string& url, const TrackerRequest& req, int timeout_ms,
-                             const TrackerCancelPredicate& cancelled) {
-    TrackerResponse out;
-    if (cancelled && cancelled()) { out.failure_reason = "cancelled"; return out; }
-
-    // Parse udp://host:port[/...]
-    std::string rest = url.substr(6);
-    if (const std::size_t slash = rest.find('/'); slash != std::string::npos) rest = rest.substr(0, slash);
-    // Without exceptions and without guessing: the URL comes from a .torrent or a magnet link.
-    const auto target = HostAddress::parse(rest);
-    if (!target) { out.failure_reason = "bad udp url"; return out; }
-    const std::string&  host = target->host;
-    const std::uint16_t port = target->port;
-
-    socket_t sock = create_udp_socket(0, "", AddressFamily::IPv4);
-    if (!is_valid_socket(sock)) { out.failure_reason = "socket"; return out; }
-    struct Closer { socket_t s; ~Closer() { if (is_valid_socket(s)) close_socket(s); } } closer{sock};
-
-    // 1) connect
-    const std::uint32_t tid1 = random_u32();
-    Bytes creq(16);
-    degitx::write_be<std::uint64_t>(creq.data(), std::uint64_t(kUdpMagic));
-    degitx::write_be<std::uint32_t>(creq.data() + 8, kActionConnect);
-    degitx::write_be<std::uint32_t>(creq.data() + 12, tid1);
-    if (send_udp_data(sock, creq, host, port, AddressFamily::IPv4) <= 0) { out.failure_reason = "send"; return out; }
-
-    Address sender;
-    Bytes cresp = receive_udp_sliced(sock, 2048, sender, timeout_ms, cancelled);
-    if (cresp.size() < 16 || degitx::read_be<std::uint32_t>(cresp.data()) != kActionConnect ||
-        degitx::read_be<std::uint32_t>(cresp.data() + 4) != tid1) {
-        out.failure_reason = (cancelled && cancelled()) ? "cancelled" : "connect failed";
-        return out;
-    }
-    const std::uint64_t conn_id = degitx::read_be<std::uint64_t>(cresp.data() + 8);
-
-    // 2) announce
-    const std::uint32_t tid2 = random_u32();
-    Bytes areq(98);
-    degitx::write_be<std::uint64_t>(areq.data(), conn_id);
-    degitx::write_be<std::uint32_t>(areq.data() + 8, kActionAnnounce);
-    degitx::write_be<std::uint32_t>(areq.data() + 12, tid2);
-    std::memcpy(areq.data() + 16, req.info_hash.data(), 20);
-    std::memcpy(areq.data() + 36, req.peer_id.data(), 20);
-    degitx::write_be<std::uint64_t>(areq.data() + 56, req.downloaded);
-    degitx::write_be<std::uint64_t>(areq.data() + 64, req.left);
-    degitx::write_be<std::uint64_t>(areq.data() + 72, req.uploaded);
-    degitx::write_be<std::uint32_t>(areq.data() + 80, udp_event(req.event));
-    degitx::write_be<std::uint32_t>(areq.data() + 84, 0);                       // our IP — let the tracker use the source
-    degitx::write_be<std::uint32_t>(areq.data() + 88, random_u32());            // key
-    degitx::write_be<std::uint32_t>(areq.data() + 92, std::uint32_t(req.numwant));
-    degitx::write_be<std::uint16_t>(areq.data() + 96, req.port);
-    if (send_udp_data(sock, areq, host, port, AddressFamily::IPv4) <= 0) { out.failure_reason = "send"; return out; }
-
-    Bytes resp = receive_udp_sliced(sock, 2048, sender, timeout_ms, cancelled);
-    if (resp.size() < 8) {
-        out.failure_reason = (cancelled && cancelled()) ? "cancelled" : "no response";
-        return out;
-    }
-    const std::uint32_t action = degitx::read_be<std::uint32_t>(resp.data());
-    if (action == kActionError) {
-        out.failure_reason.assign(resp.begin() + 8, resp.end());
-        return out;
-    }
-    if (action != kActionAnnounce || degitx::read_be<std::uint32_t>(resp.data() + 4) != tid2 || resp.size() < 20) {
-        out.failure_reason = "bad announce response";
-        return out;
-    }
-
-    out.interval   = degitx::read_be<std::uint32_t>(resp.data() + 8);
-    out.incomplete = degitx::read_be<std::uint32_t>(resp.data() + 12);
-    out.complete   = degitx::read_be<std::uint32_t>(resp.data() + 16);
-    out.peers = read_compact_v4_addresses(
-        std::string_view(reinterpret_cast<const char*>(resp.data()) + 20, resp.size() - 20));
-    out.success = true;
-    return out;
 }
 
 } // namespace
 
-namespace tracker_detail {
-
-std::string build_http_announce_url(const std::string& base, const TrackerRequest& req) {
-    std::ostringstream u;
-    u << base << (base.find('?') == std::string::npos ? '?' : '&');
-    u << "info_hash=" << url_encode_binary(req.info_hash.data(), req.info_hash.size());
-    u << "&peer_id="  << url_encode_binary(req.peer_id.data(), req.peer_id.size());
-    u << "&port="       << req.port;
-    u << "&uploaded="   << req.uploaded;
-    u << "&downloaded=" << req.downloaded;
-    u << "&left="       << req.left;
-    u << "&numwant="    << req.numwant;
-    u << "&compact=1";
-    if (req.event != TrackerEvent::None) u << "&event=" << http_event(req.event);
-    return u.str();
+std::chrono::seconds TrackerResponse::next_announce() const noexcept {
+    const std::uint32_t asked = (std::max)(interval, min_interval);
+    return std::chrono::seconds(std::clamp<std::uint32_t>(asked == 0 ? 1800 : asked, 60, 3600));
 }
 
-TrackerResponse parse_http_response(const Bytes& body) {
-    TrackerResponse out;
-    auto doc = degitx::bencode::decode(std::span<const std::uint8_t>(body));
-    if (!doc) { out.failure_reason = doc.error().message(); return out; }
-    const degitx::bencode::Node d = doc->root();
-    if (!d.is_dict()) { out.failure_reason = "not a dict"; return out; }
-    if (const auto failure = d.find("failure reason"); failure) {
-        out.failure_reason = std::string(failure.get_string().value_or("(not a string)"));
-        return out;
+Trackers::Trackers(async::EventLoop& loop, async::ThreadPool& lookups,
+                   std::chrono::milliseconds timeout)
+    : loop_(&loop),
+      lookups_(&lookups),
+      timeout_(timeout),
+      http_(lookups, {.limits = {.max_body_size = kMaxAnswer},
+                      .connect_timeout = timeout,
+                      .io_timeout = timeout,
+                      .user_agent = "librats"}),
+      tasks_(loop) {}
+
+void Trackers::announce(const std::vector<std::string>& urls, const TrackerRequest& request,
+                        const Answered& answered) {
+    for (const std::string& url : urls) {
+        ++running_;
+        tasks_.spawn(announce_one(url, request, answered));
     }
-    // Counts and intervals are 32-bit; a value out of that range is not taken.
-    auto u32 = [&](const char* key, std::uint32_t& field) {
-        const auto v = d.find(key).get_integer();
-        if (v && *v >= 0 && *v <= std::int64_t((std::numeric_limits<std::uint32_t>::max)()))
-            field = std::uint32_t(*v);
+}
+
+void Trackers::finish(std::chrono::milliseconds grace, std::function<void()> idle) {
+    if (running_ == 0) {
+        idle();
+        return;
+    }
+    idle_ = std::move(idle);
+    give_up_ = loop_->add_timer(grace, [this] { tasks_.request_stop(); });
+}
+
+void Trackers::tell_idle() {
+    if (const auto idle = std::exchange(idle_, nullptr)) {
+        idle(); // last: it may destroy this
+    }
+}
+
+async::Task<void> Trackers::announce_one(std::string url, TrackerRequest request,
+                                         Answered answered) {
+    const auto answer = co_await ask(url, request);
+    if (answer) {
+        DEGITX_LOG_DEBUG(kLogBtTracker, "← {}: {} peers, interval {}s", url, answer->peers.size(),
+                         answer->interval);
+        if (answered) {
+            answered(*answer);
+        }
+    } else {
+        DEGITX_LOG_DEBUG(kLogBtTracker, "✗ {}: {}", url, answer.error().message());
+    }
+    if (--running_ == 0) {
+        http_.close_idle(); // the next announce is half an hour away
+        // From the loop, when this task is no longer in the scope that goes with it.
+        loop_->post([this] { tell_idle(); });
+    }
+}
+
+async::Task<Result<TrackerResponse>> Trackers::ask(std::string url, TrackerRequest request) {
+    auto answer = Result<TrackerResponse>(Error{Errc::unsupported, "no such kind of tracker"});
+    if (url.starts_with("udp://")) {
+        answer = co_await async::with_timeout(ask_udp(std::move(url), request), timeout_);
+    } else if (url.starts_with("http://") || url.starts_with("https://")) {
+        answer = co_await async::with_timeout(ask_http(std::move(url), request), timeout_);
+    }
+    if (!answer) {
+        co_return answer;
+    }
+    for (const HostAddress& peer : answer->named_peers) {
+        const auto ips =
+            co_await async::with_timeout(net::resolve(*lookups_, peer.host), kNameTimeout);
+        if (ips) {
+            answer->peers.push_back({.ip = ips->front(), .port = peer.port});
+        }
+    }
+    co_return answer;
+}
+
+async::Task<Result<TrackerResponse>> Trackers::ask_http(std::string url, TrackerRequest request) {
+    DEGITX_CO_TRY_ASSIGN(const http::ClientResponse page,
+                         co_await http_.get(tracker_detail::build_http_announce_url(url, request)));
+    if (page.response.status != 200) {
+        co_return Error{Errc::protocol_error, std::format("HTTP status {}", page.response.status)};
+    }
+    co_return tracker_detail::parse_http_response(ByteView(page.body));
+}
+
+async::Task<Result<TrackerResponse>> Trackers::ask_udp(std::string url, TrackerRequest request) {
+    // udp://host:port[/...]
+    std::string_view authority = std::string_view(url).substr(6);
+    authority = authority.substr(0, authority.find('/'));
+    const auto target = HostAddress::parse(authority);
+    if (!target) {
+        co_return Error{Errc::invalid_argument, "the URL has no host and port"};
+    }
+    DEGITX_CO_TRY_ASSIGN(const std::vector<IpAddress> ips,
+                         co_await net::resolve(*lookups_, target->host, {.family = IpFamily::v4}));
+    const Address tracker{.ip = ips.front(), .port = target->port};
+    DEGITX_CO_TRY_ASSIGN(
+        net::UdpSocket socket,
+        net::UdpSocket::bind(*loop_, {.ip = IpAddress::any(IpFamily::v4), .port = 0}));
+
+    std::uint32_t transaction = random_id();
+    Bytes hello;
+    degitx::append_be<std::uint64_t>(hello, kProtocolId);
+    degitx::append_be<std::uint32_t>(hello, kConnect);
+    degitx::append_be<std::uint32_t>(hello, transaction);
+    DEGITX_CO_TRY_ASSIGN(const Bytes connected,
+                         co_await ask_tracker(socket, tracker, hello, kConnect, transaction));
+    degitx::ByteReader in(ByteView(connected).as_bytes());
+    const auto connection = in.read_be<std::uint64_t>();
+    if (!connection) {
+        co_return Error{Errc::protocol_error, "a connect answer without a connection id"};
+    }
+
+    transaction = random_id();
+    Bytes announce;
+    degitx::append_be<std::uint64_t>(announce, *connection);
+    degitx::append_be<std::uint32_t>(announce, kAnnounce);
+    degitx::append_be<std::uint32_t>(announce, transaction);
+    announce.insert(announce.end(), request.info_hash.begin(), request.info_hash.end());
+    announce.insert(announce.end(), request.peer_id.begin(), request.peer_id.end());
+    degitx::append_be<std::uint64_t>(announce, request.downloaded);
+    degitx::append_be<std::uint64_t>(announce, request.left);
+    degitx::append_be<std::uint64_t>(announce, request.uploaded);
+    degitx::append_be<std::uint32_t>(announce, udp_event(request.event));
+    degitx::append_be<std::uint32_t>(announce, 0);           // our address: the one this came from
+    degitx::append_be<std::uint32_t>(announce, random_id()); // a key, the same if it moves
+    degitx::append_be<std::uint32_t>(announce, request.numwant);
+    degitx::append_be<std::uint16_t>(announce, request.port);
+    DEGITX_CO_TRY_ASSIGN(const Bytes answer,
+                         co_await ask_tracker(socket, tracker, announce, kAnnounce, transaction));
+    degitx::ByteReader body(ByteView(answer).as_bytes());
+    const auto interval = body.read_be<std::uint32_t>();
+    const auto leechers = body.read_be<std::uint32_t>();
+    const auto seeders = body.read_be<std::uint32_t>();
+    if (!interval || !leechers || !seeders) {
+        co_return Error{Errc::protocol_error, "a short announce answer"};
+    }
+    TrackerResponse out;
+    out.interval = *interval;
+    out.complete = *seeders;
+    out.incomplete = *leechers;
+    out.peers = read_compact_v4_addresses(
+        std::string_view(reinterpret_cast<const char*>(answer.data()), answer.size()).substr(12));
+    co_return out;
+}
+
+namespace tracker_detail {
+
+std::string build_http_announce_url(const std::string& base, const TrackerRequest& request) {
+    const auto escape = [](const auto& id) {
+        return degitx::url::percent_encode(
+            std::string_view(reinterpret_cast<const char*>(id.data()), id.size()),
+            degitx::url::EncodeSet::unreserved);
     };
-    u32("interval", out.interval);
-    u32("min interval", out.min_interval);
-    u32("complete", out.complete);
-    u32("incomplete", out.incomplete);
-    const degitx::bencode::Node p = d.find("peers");
-    if (const auto compact = p.get_string()) out.peers = read_compact_v4_addresses(*compact);
-    else if (p.is_list())                     out.peers = parse_dict_peers(p);
-    out.success = true;
+    std::string url =
+        std::format("{}{}info_hash={}&peer_id={}&port={}&uploaded={}&downloaded={}&left={}&numwant="
+                    "{}&compact=1",
+                    base, base.find('?') == std::string::npos ? '?' : '&',
+                    escape(request.info_hash), escape(request.peer_id), request.port,
+                    request.uploaded, request.downloaded, request.left, request.numwant);
+    if (request.event != TrackerEvent::None) {
+        url += std::format("&event={}", http_event(request.event));
+    }
+    return url;
+}
+
+Result<TrackerResponse> parse_http_response(ByteView body) {
+    DEGITX_TRY_ASSIGN(const auto document, degitx::bencode::decode(body.as_bytes()));
+    const degitx::bencode::Node answer = document.root();
+    if (!answer.is_dict()) {
+        return Error{Errc::parse_error, "the answer is not a dictionary"};
+    }
+    if (const auto failure = answer.find("failure reason"); failure) {
+        return Error{Errc::permission_denied,
+                     std::string(failure.get_string().value_or("(not a string)"))};
+    }
+    TrackerResponse out;
+    // A count or an interval out of its 32 bits is not taken.
+    const auto read = [&](std::string_view key, std::uint32_t& field) {
+        const auto value = answer.find(key).get_integer();
+        if (value && std::in_range<std::uint32_t>(*value)) {
+            field = static_cast<std::uint32_t>(*value);
+        }
+    };
+    read("interval", out.interval);
+    read("min interval", out.min_interval);
+    read("complete", out.complete);
+    read("incomplete", out.incomplete);
+    const degitx::bencode::Node peers = answer.find("peers");
+    if (const auto compact = peers.get_string()) {
+        out.peers = read_compact_v4_addresses(*compact);
+    } else if (peers.is_list()) {
+        read_peer_list(peers, out);
+    }
     return out;
 }
 
 } // namespace tracker_detail
-
-TrackerResponse announce_to_tracker(const std::string& url, const TrackerRequest& req, int timeout_ms,
-                                    const TrackerCancelPredicate& cancelled) {
-    if (url.rfind("udp://", 0) == 0)  return announce_udp(url, req, timeout_ms, cancelled);
-    // We have no TLS for trackers yet. Skip https:// rather than speaking cleartext
-    // HTTP to port 443 — that never works and would leak info_hash/peer_id in the
-    // clear (H11). Re-enable once a real TLS stream is wired in.
-    if (url.rfind("https://", 0) == 0) {
-        TrackerResponse out; out.failure_reason = "https trackers not supported (no TLS)";
-        return out;
-    }
-    if (url.rfind("http://", 0) == 0) return announce_http(url, req, timeout_ms, cancelled);
-    TrackerResponse out;
-    out.failure_reason = "unsupported tracker scheme";
-    return out;
-}
-
-// ---- TrackerAnnouncer ----
-
-TrackerAnnouncer::TrackerAnnouncer(std::vector<std::string> trackers, Poster poster, int timeout_ms)
-    : trackers_(std::move(trackers)), poster_(std::move(poster)), timeout_ms_(timeout_ms) {}
-
-TrackerAnnouncer::~TrackerAnnouncer() { stop(); }
-
-void TrackerAnnouncer::announce(const TrackerRequest& req, PeerCallback on_peers) {
-    for (const std::string& url : trackers_) {
-        {
-            std::lock_guard<std::mutex> lk(mutex_);
-            if (stopping_) return;
-            ++inflight_;
-        }
-        std::thread([this, url, req, on_peers] {
-            TrackerResponse resp = announce_to_tracker(url, req, timeout_ms_);
-            if (resp.success)
-                DEGITX_LOG_DEBUG(kLogBtTracker, "← {}: {} peers, interval {}s", url,
-                                 resp.peers.size(), resp.interval);
-            else
-                DEGITX_LOG_DEBUG(kLogBtTracker, "✗ {}: {}", url, resp.failure_reason);
-            {
-                std::lock_guard<std::mutex> lk(mutex_);
-                if (!stopping_ && resp.success && poster_) {
-                    // Honour the tracker's requested re-announce cadence (clamped to a
-                    // sane 1 min..1 h) so we don't get rate-limited/banned (H13).
-                    std::uint32_t interval = (std::max)(resp.interval, resp.min_interval);
-                    if (interval == 0) interval = 1800;
-                    interval = std::min<std::uint32_t>(std::max<std::uint32_t>(interval, 60), 3600);
-                    poster_([on_peers, peers = resp.peers, interval] { on_peers(peers, interval); });
-                }
-                --inflight_;
-                // Notify while still holding the lock: once inflight_ hits zero a waiting
-                // stop() may return and the announcer be destroyed, taking drain_cv_ with it.
-                drain_cv_.notify_all();
-            }
-        }).detach();
-    }
-}
-
-void TrackerAnnouncer::stop() {
-    std::unique_lock<std::mutex> lk(mutex_);
-    stopping_ = true;
-    drain_cv_.wait(lk, [this] { return inflight_ == 0; });
-}
 
 } // namespace librats::bittorrent

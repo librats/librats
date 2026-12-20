@@ -8,7 +8,6 @@
 #include "test_paths.h"
 
 #include "librats/core/io_events.h"
-#include "librats/core/socket.h"
 #include "librats/node/node.h"
 #include "librats/security/noise_security.h"
 #include "librats/transport/udp_connection.h"
@@ -17,6 +16,7 @@
 #include "librats/transport/udp_wire.h"
 #include "test_address.h"
 #include "test_loopback.h"
+#include "test_sockets.h"
 
 #include <algorithm>
 #include <atomic>
@@ -156,13 +156,6 @@ private:
     NoiseSecurity inner_;
 };
 
-socket_t loopback_socket(uint16_t port = 0) {
-    socket_t s = create_udp_socket(port, "127.0.0.1", AddressFamily::IPv4);
-    EXPECT_TRUE(is_valid_socket(s));
-    set_socket_nonblocking(s);
-    return s;
-}
-
 /// A mux served by `loop`, on a loopback socket whose address is `at`.
 std::unique_ptr<UdpMux> make_mux(degitx::async::EventLoop& loop, MuxHost& host,
                                  SecurityProvider& security, Address& at,
@@ -190,7 +183,6 @@ bool run_turn(degitx::async::EventLoop& loop, std::initializer_list<UdpMux*> mux
 struct MuxPair {
     explicit MuxPair(UdpMuxLimits b_limits = {})
         : id_a(Identity::generate()), id_b(Identity::generate()), sec_a(id_a), sec_b(id_b) {
-        init_socket_library();
         a = make_mux(*loop, host_a, sec_a, addr_a);
         b = make_mux(*loop, host_b, sec_b, addr_b, b_limits);
     }
@@ -256,7 +248,6 @@ struct RelayedTrio {
         : id_a(Identity::generate()), id_r(Identity::generate()), id_b(Identity::generate()),
           sec_a(id_a), sec_r(id_r), sec_b(id_b),
           carrier(std::make_shared<RecordingCarrier>()) {
-        init_socket_library();
         a = make_mux(*loop, host_a, sec_a, addr_a);
         r = make_mux(*loop, host_r, sec_r, addr_r);
         b = make_mux(*loop, host_b, sec_b, addr_b);
@@ -319,15 +310,11 @@ Bytes noise_opening(SecurityProvider& security) {
 }
 
 /// Read one datagram from a raw socket, waiting briefly.
-bool read_datagram(socket_t sock, Bytes& out, std::chrono::milliseconds timeout = 2s) {
-    uint8_t buf[2048];
+bool read_datagram(test::UdpEnd& sock, Bytes& out, std::chrono::milliseconds timeout = 2s) {
     Address from;
-    return wait_for([&] {
-        const auto n = recv_udp_from(sock, buf, sizeof(buf), from);
-        if (n < 0) return false;
-        out.assign(buf, buf + n);
-        return true;
-    }, timeout);
+    auto got = sock.try_receive(from, timeout);
+    if (got) out = std::move(*got);
+    return got.has_value();
 }
 
 } // namespace
@@ -401,13 +388,13 @@ TEST(UdpMuxTest, AnUnprovenDialCostsTheResponderNothingUntilItBringsTheToken) {
     UdpMuxLimits validate_everything;
     validate_everything.validate_above = 0;
     MuxPair net(validate_everything);
-    socket_t probe = loopback_socket();
+    test::UdpEnd probe;
 
     const udp::Cid cid = 0x0BADC0DE00;
     const Bytes opening = noise_opening(net.sec_a);
     uint8_t buf[udp::kMaxDatagram];
     size_t n = udp::encode_initial(buf, udp::paired_cid(cid), cid, ByteView{}, ByteView(opening));
-    ASSERT_GT(send_udp_to(probe, buf, n, net.addr_b, AddressFamily::IPv4), 0);
+    ASSERT_TRUE(probe.send(ByteView(buf, n), net.addr_b));
 
     Bytes reply;
     ASSERT_TRUE(wait_for([&] { net.b->on_readable(); return read_datagram(probe, reply, 1ms); }));
@@ -423,22 +410,20 @@ TEST(UdpMuxTest, AnUnprovenDialCostsTheResponderNothingUntilItBringsTheToken) {
     Bytes forged = token;
     forged[0] ^= 1;
     n = udp::encode_initial(buf, udp::paired_cid(cid), cid, ByteView(forged), ByteView(opening));
-    ASSERT_GT(send_udp_to(probe, buf, n, net.addr_b, AddressFamily::IPv4), 0);
+    ASSERT_TRUE(probe.send(ByteView(buf, n), net.addr_b));
     ASSERT_TRUE(wait_for([&] { net.b->on_readable(); return read_datagram(probe, reply, 1ms); }));
     EXPECT_EQ(net.b->stream_count(), 0u);
 
     // The real one does.
     n = udp::encode_initial(buf, udp::paired_cid(cid), cid, ByteView(token), ByteView(opening));
-    ASSERT_GT(send_udp_to(probe, buf, n, net.addr_b, AddressFamily::IPv4), 0);
+    ASSERT_TRUE(probe.send(ByteView(buf, n), net.addr_b));
     ASSERT_TRUE(wait_for([&] { net.b->on_readable(); return net.host_b.adopted == 1; }));
-    close_socket(probe);
 }
 
 // A node at its peer limit refuses a dial before computing the Noise reply. Asked
 // only at adoption, every forged Initial would cost a DH and leave nothing behind
 // — so nothing would ever count towards validate_above either.
 TEST(UdpMuxTest, ADialTheNodeWouldNotAdoptCostsNoHandshake) {
-    init_socket_library();
     const Identity id_a = Identity::generate();
     const Identity id_b = Identity::generate();
     NoiseSecurity    sec_a(id_a);
@@ -448,13 +433,13 @@ TEST(UdpMuxTest, ADialTheNodeWouldNotAdoptCostsNoHandshake) {
     const auto loop = librats_test::make_loop();
     Address addr_b;
     auto b = make_mux(*loop, host_b, sec_b, addr_b);
-    socket_t probe = loopback_socket();
+    test::UdpEnd probe;
 
     const udp::Cid cid = 0x5EED00;
     const Bytes opening = noise_opening(sec_a);
     uint8_t buf[udp::kMaxDatagram];
     const size_t n = udp::encode_initial(buf, udp::paired_cid(cid), cid, ByteView{}, ByteView(opening));
-    ASSERT_GT(send_udp_to(probe, buf, n, addr_b, AddressFamily::IPv4), 0);
+    ASSERT_TRUE(probe.send(ByteView(buf, n), addr_b));
 
     Bytes reply;
     ASSERT_TRUE(wait_for([&] { b->on_readable(); return read_datagram(probe, reply, 1ms); }));
@@ -466,24 +451,22 @@ TEST(UdpMuxTest, ADialTheNodeWouldNotAdoptCostsNoHandshake) {
     EXPECT_EQ(b->stream_count(), 0u);
 
     b.reset();
-    close_socket(probe);
 }
 
 TEST(UdpMuxTest, AFloodOfUnprovenDialsCannotGrowPastTheThreshold) {
     UdpMuxLimits limits;
     limits.validate_above = 4;
     MuxPair net(limits);
-    socket_t probe = loopback_socket();
+    test::UdpEnd probe;
     const Bytes opening = noise_opening(net.sec_a);
     for (udp::Cid i = 0; i < 50; ++i) {
         uint8_t buf[udp::kMaxDatagram];
         const udp::Cid cid = 0x7000 + 2 * i;
         const size_t n = udp::encode_initial(buf, udp::paired_cid(cid), cid, ByteView{}, ByteView(opening));
-        send_udp_to(probe, buf, n, net.addr_b, AddressFamily::IPv4);
+        probe.send(ByteView(buf, n), net.addr_b);
     }
     wait_for([&] { net.b->on_readable(); return false; }, 300ms);
     EXPECT_EQ(net.b->stream_count(), 4u) << "unproven state grew past validate_above";
-    close_socket(probe);
 }
 
 TEST(UdpMuxTest, ValidationIsInvisibleToARealDial) {
@@ -510,12 +493,12 @@ TEST(UdpMuxTest, RefusesDialsAtTheCeiling) {
 // turned into a reflector.
 TEST(UdpMuxTest, RepliesToStrangersAreCapped) {
     MuxPair net;
-    socket_t probe = loopback_socket();
+    test::UdpEnd probe;
     for (int i = 0; i < 400; ++i) {
         uint8_t junk[200];
         std::memset(junk, i, sizeof(junk));
         junk[0] = 0x40;   // shaped like a short packet for an id nobody has
-        send_udp_to(probe, junk, sizeof(junk), net.addr_b, AddressFamily::IPv4);
+        probe.send(ByteView(junk, sizeof(junk)), net.addr_b);
     }
     wait_for([&] { net.b->on_readable(); return false; }, 100ms);
     size_t replies = 0;
@@ -526,7 +509,6 @@ TEST(UdpMuxTest, RepliesToStrangersAreCapped) {
     }
     EXPECT_GT(replies, 0u);
     EXPECT_LE(replies, static_cast<size_t>(UdpMux::kMaxUnsolicitedReplies) * 6);
-    close_socket(probe);
 }
 
 TEST(UdpMuxTest, AMuxWithNoConnectionsAsksForNoWakeups) {
@@ -585,11 +567,10 @@ TEST(UdpMuxTest, ARelayForwardsNothingFromAnotherAddress) {
     for (int i = 0; i < 8; ++i)                    // to B's half of the pair
         packet[1 + i] = static_cast<uint8_t>(udp::paired_cid(RelayedTrio::kCid) >> (56 - 8 * i));
 
-    socket_t stranger = loopback_socket();
-    ASSERT_GT(send_udp_to(stranger, packet, sizeof(packet), net.addr_r, AddressFamily::IPv4), 0);
+    test::UdpEnd stranger;
+    ASSERT_TRUE(stranger.send(ByteView(packet, sizeof(packet)), net.addr_r));
     net.pump_until([] { return false; }, 100ms);
     EXPECT_EQ(net.bytes->load(), 0u) << "the relay passed on a stranger's datagram";
-    close_socket(stranger);
 
     // The same datagram from the address the circuit names goes through.
     net.a->send_foreign(net.addr_r, ByteView(packet, sizeof(packet)));
@@ -601,8 +582,8 @@ TEST(UdpMuxTest, ARelayForwardsNothingFromAnotherAddress) {
 // queue, and only what the queue cannot hold is dropped.
 TEST(UdpMuxTest, ARateHeldForwardQueuesThenDropsLikeABottleneck) {
     RelayedTrio net;
-    socket_t sink = loopback_socket();   // the responder's end: reads nothing, answers nothing
-    const Address sink_addr = make_address("127.0.0.1", static_cast<uint16_t>(get_bound_port(sink)));
+    test::UdpEnd sink;   // the responder's end: reads nothing, answers nothing
+    const Address sink_addr = sink.address();
 
     constexpr uint64_t kRate  = 100 * 1000;   // bytes a second
     constexpr uint64_t kBurst = 10 * 1000;
@@ -630,14 +611,13 @@ TEST(UdpMuxTest, ARateHeldForwardQueuesThenDropsLikeABottleneck) {
     EXPECT_GE(took, 0.8 * static_cast<double>(queued) / kRate) << "the queue left faster than the rate";
     net.pump_until([] { return false; }, 300ms);
     EXPECT_EQ(net.bytes->load(), kBurst + queued) << "more than the burst and the queue got through";
-    close_socket(sink);
 }
 
 // No burst at all is still a rate: one datagram at a time, not none.
 TEST(UdpMuxTest, ARateWithNoBurstStillLetsDatagramsThrough) {
     RelayedTrio net;
-    socket_t sink = loopback_socket();
-    const Address sink_addr = make_address("127.0.0.1", static_cast<uint16_t>(get_bound_port(sink)));
+    test::UdpEnd sink;
+    const Address sink_addr = sink.address();
     ASSERT_TRUE(net.r->forward(RelayedTrio::kCid, net.addr_a, sink_addr, net.bytes, 100 * 1000, 0));
 
     uint8_t packet[1000] = {};
@@ -648,7 +628,6 @@ TEST(UdpMuxTest, ARateWithNoBurstStillLetsDatagramsThrough) {
         net.a->send_foreign(net.addr_r, ByteView(packet, sizeof(packet)));
     EXPECT_TRUE(net.pump_until([&] { return net.bytes->load() == 5 * sizeof(packet); }, 2s))
         << net.bytes->load() << " bytes passed on";
-    close_socket(sink);
 }
 
 // Whichever way a relayed connection ends, the circuit it was ends with it — the
@@ -676,38 +655,29 @@ TEST(UdpMuxTest, ARelayedConnectionThatEndsEndsItsCircuit) {
 /// rebind() is the NAT handing the inside a new mapping: another outside port,
 /// the old one gone.
 struct UserspaceNat {
-    explicit UserspaceNat(const Address& outside_target) : target(outside_target) {
-        inside  = loopback_socket();
-        outside = loopback_socket();
-        inside_addr = make_address("127.0.0.1", static_cast<uint16_t>(get_bound_port(inside)));
-    }
-    ~UserspaceNat() {
-        close_socket(inside);
-        close_socket(outside);
-    }
+    explicit UserspaceNat(const Address& outside_target) : target(outside_target) {}
 
-    Address outside_addr() const { return make_address("127.0.0.1", static_cast<uint16_t>(get_bound_port(outside))); }
+    Address outside_addr() const { return outside->address(); }
 
     void pump() {
-        uint8_t buf[2048];
         Address from;
-        std::ptrdiff_t n;
-        while ((n = recv_udp_from(inside, buf, sizeof(buf), from)) >= 0) {
+        while (const auto out = inside.try_receive(from)) {
             client = from;
-            send_udp_to(outside, buf, static_cast<size_t>(n), target, AddressFamily::IPv4);
+            outside->send(*out, target);
         }
-        while ((n = recv_udp_from(outside, buf, sizeof(buf), from)) >= 0)
-            if (from == target && client.port != 0)
-                send_udp_to(inside, buf, static_cast<size_t>(n), client, AddressFamily::IPv4);
+        while (const auto back = outside->try_receive(from))
+            if (from == target && client.port != 0) inside.send(*back, client);
     }
 
     void rebind() {
-        close_socket(outside);
-        outside = loopback_socket();
+        auto next = std::make_unique<test::UdpEnd>();  // before the old one goes: another port
+        outside = std::move(next);
     }
 
-    Address  target, inside_addr, client;
-    socket_t inside = RATS_INVALID_SOCKET, outside = RATS_INVALID_SOCKET;
+    Address                       target, client;
+    test::UdpEnd                  inside;
+    std::unique_ptr<test::UdpEnd> outside = std::make_unique<test::UdpEnd>();
+    const Address                 inside_addr = inside.address();
 };
 
 // A node that has forgotten a connection — restarted on the same port, say —
@@ -734,7 +704,7 @@ TEST(UdpMuxTest, ARestartedNodeResetsWhatItForgot) {
     net.host_b.side.held.clear();
     net.b.reset();
     Bytes goodbye;
-    EXPECT_TRUE(read_datagram(path.outside, goodbye));
+    EXPECT_TRUE(read_datagram(*path.outside, goodbye));
     // ...and comes back on the same port, with the same key.
     net.b = make_mux(*net.loop, net.host_b, net.sec_b, net.addr_b, keyed, net.addr_b.port);
 

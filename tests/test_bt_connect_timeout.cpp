@@ -5,7 +5,7 @@
 #include "librats/bittorrent/types.h"
 #include "bt_test_torrent.h"
 #include "librats/crypto/digest.h"
-#include "librats/core/socket.h"
+#include "test_sockets.h"
 
 #include <cstring>
 #include <algorithm>
@@ -123,18 +123,14 @@ TEST(BtConnectTimeout, CompletedConnectSurvivesItsDeadline) {
 
     // A listener that accepts once and answers with a valid handshake, so the dial
     // turns into a real peer rather than being dropped as a protocol error.
-    socket_t server = create_tcp_server(0, 4, "127.0.0.1", AddressFamily::IPv4);
-    ASSERT_TRUE(is_valid_socket(server));
-    const int server_port = get_bound_port(server);
-    ASSERT_GT(server_port, 0);
+    librats::test::TcpServer server;
 
     std::atomic<bool> stop{false};
     std::thread peer([&] {
-        socket_t s = accept_client(server);
-        if (!is_valid_socket(s)) return;
-        send_tcp_data(s, make_handshake(ih));
+        librats::test::TcpEnd s = server.accept();
+        if (!s.is_open()) return;
+        s.send(make_handshake(ih));
         while (!stop.load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        close_socket(s);
     });
 
     Client::Config cfg{};
@@ -157,7 +153,7 @@ TEST(BtConnectTimeout, CompletedConnectSurvivesItsDeadline) {
     Torrent* t = c.add_torrent(*info, dir);
     ASSERT_TRUE(t);
 
-    t->add_peer("127.0.0.1", std::uint16_t(server_port));
+    t->add_peer("127.0.0.1", server.port());
     // EXPECT, not ASSERT: an early return here would skip the join below and leave
     // a running std::thread to be destroyed, which terminates the whole binary and
     // buries whatever actually went wrong.
@@ -172,7 +168,6 @@ TEST(BtConnectTimeout, CompletedConnectSurvivesItsDeadline) {
 
     stop.store(true);
     peer.join();
-    close_socket(server);
     c.stop();
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);

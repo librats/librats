@@ -158,7 +158,7 @@ struct RATS_API NodeConfig {
     /// Watch the host for network configuration changes (interface up/down, IP
     /// add/remove, route flip, wake-from-sleep) and publish NetworkChanged on the
     /// node's EventBus so subsystems can renew port mappings, re-run STUN and
-    /// re-announce. Costs one mostly-idle monitor thread. See node/host_events.h.
+    /// re-announce. See node/host_events.h.
     bool enable_network_monitor = true;
 };
 

@@ -19,17 +19,22 @@ Torrent::Torrent(Reactor& reactor, TorrentHost& host, TorrentInfo info, std::str
     , choker_(4) {}
 
 Torrent::~Torrent() {
-    // Invalidate the liveness token before tearing down: stop() joins the disk /
-    // tracker workers, and a completion a worker posts during that join lands in
-    // the reactor queue after `this` is gone — the guard in post() drops it.
+    // Whatever is still to come back from the disk or a tracker finds the token
+    // cleared, and is dropped.
     alive_->store(false, std::memory_order_release);
     stop();
 }
 
-void Torrent::post(std::function<void()> fn) {
-    reactor_.post([alive = alive_, fn = std::move(fn)]() mutable {
-        if (alive->load(std::memory_order_acquire)) fn();
-    });
+CompletionPoster Torrent::poster() const {
+    return [reactor = &reactor_, alive = alive_](std::function<void()> fn) {
+        reactor->post([alive, fn = std::move(fn)] {
+            if (alive->load(std::memory_order_acquire)) fn();
+        });
+    };
+}
+
+std::unique_ptr<DiskIo> Torrent::open_files() {
+    return std::make_unique<ThreadedDiskIo>(host_.disk_pool(), info_, save_path_, poster());
 }
 
 void Torrent::start() {
@@ -39,9 +44,7 @@ void Torrent::start() {
 
     if (has_metadata_) {
         picker_ = std::make_unique<PiecePicker>(info_.num_pieces(), info_.piece_length(), info_.total_size());
-        disk_   = std::make_unique<ThreadedDiskIo>(
-            info_, save_path_,
-            [this](std::function<void()> fn) { post(std::move(fn)); });
+        disk_   = open_files();
         state_ = State::Checking;
         DEGITX_LOG_INFO(kLogBtTorrent, "{} \"{}\" → Checking ({} pieces, {} bytes)",
                         short_hash(info_hash()), info_.name(), info_.num_pieces(),
@@ -58,11 +61,7 @@ void Torrent::start() {
 
     // Trackers come from the .torrent or the magnet link; announce to find peers
     // (which also seeds the metadata fetch for magnets).
-    if (!info_.all_trackers().empty()) {
-        trackers_ = std::make_unique<TrackerAnnouncer>(
-            info_.all_trackers(), [this](std::function<void()> fn) { post(std::move(fn)); });
-        announce_trackers(TrackerEvent::Started);
-    }
+    announce_trackers(TrackerEvent::Started);
 
     schedule_tick();
     try_connect();
@@ -74,11 +73,7 @@ void Torrent::stop() {
     paused_  = false;
     DEGITX_LOG_INFO(kLogBtTorrent, "{} stopped ({} peers)", short_hash(info_hash()), peers_.size());
     if (tick_timer_ != kInvalidTimerId) { reactor_.cancel(tick_timer_); tick_timer_ = kInvalidTimerId; }
-    if (trackers_) {
-        announce_trackers(TrackerEvent::Stopped);  // tell trackers we're leaving (H12)
-        trackers_->stop();                          // drains the in-flight Stopped announce
-        trackers_.reset();
-    }
+    announce_trackers(TrackerEvent::Stopped);  // tell trackers we're leaving (H12)
     // Snapshot + release, for the same two reasons as pause(): close() runs
     // on_closed inline and erases from peers_ mid-loop, and a peer we drop on our
     // own way out has not failed us.
@@ -89,8 +84,7 @@ void Torrent::stop() {
     outstanding_.clear();
     recent_down_.clear();
     seed_peers_.clear();
-    if (disk_) disk_->stop();
-    disk_.reset();
+    disk_.reset();  // what is still to be written is written, without us
     picker_.reset();
     state_ = State::Stopped;
 }
@@ -187,6 +181,10 @@ void Torrent::resume() {
 }
 
 void Torrent::add_peer(const std::string& ip, std::uint16_t port) {
+    if (!IpAddress::parse(ip)) {
+        DEGITX_LOG_WARN(kLogBtTorrent, "{}: \"{}\" is not an IP address", short_hash(info_hash()), ip);
+        return;
+    }
     if (peer_list_.add(ip, port, PeerSource::Tracker) && running_ && !paused_)
         post([this] { try_connect(); });
 }
@@ -738,6 +736,7 @@ void Torrent::try_complete_metadata() {
                         short_hash(info_hash()), info_.name(), info_.num_pieces(),
                         info_.total_size());
         if (on_metadata_) on_metadata_(info_);
+        host_.on_metadata(*this);
         promote_to_downloading();
     } else {
         // Verification failed — discard and re-request from every peer.
@@ -751,8 +750,7 @@ void Torrent::try_complete_metadata() {
 
 void Torrent::promote_to_downloading() {
     picker_ = std::make_unique<PiecePicker>(info_.num_pieces(), info_.piece_length(), info_.total_size());
-    disk_   = std::make_unique<ThreadedDiskIo>(
-        info_, save_path_, [this](std::function<void()> fn) { post(std::move(fn)); });
+    disk_   = open_files();
     state_ = State::Downloading;
 
     // Adopt the bitfields we received while metadata-less and (re)evaluate interest.
@@ -843,19 +841,21 @@ TrackerRequest Torrent::make_tracker_request(TrackerEvent event) const {
 }
 
 void Torrent::announce_trackers(TrackerEvent event) {
-    if (!trackers_) return;
-    trackers_->announce(make_tracker_request(event),
-                        [this](const std::vector<Address>& peers, std::uint32_t interval) {
+    if (info_.all_trackers().empty()) return;
+    const auto answered = [this, alive = alive_](const TrackerResponse& answer) {
+        if (!alive->load(std::memory_order_acquire) || !running_) return;
         // Schedule the next periodic announce off the tracker's requested interval
         // rather than a fixed cadence (H13). tick_count_ advances ~1/s.
-        next_announce_tick_ = tick_count_ + int(interval);
+        const auto next = answer.next_announce();
+        next_announce_tick_ = tick_count_ + int(next.count());
         int added = 0;
-        for (const Address& a : peers)
+        for (const Address& a : answer.peers)
             if (peer_list_.add(a.ip.to_string(), a.port, PeerSource::Tracker)) ++added;
         DEGITX_LOG_INFO(kLogBtTracker, "{} ← {} peers (+{} new), next announce in {}s",
-                        short_hash(info_hash()), peers.size(), added, interval);
+                        short_hash(info_hash()), answer.peers.size(), added, next.count());
         if (added) try_connect();
-    });
+    };
+    host_.announce_to_trackers(info_.all_trackers(), make_tracker_request(event), answered);
 }
 
 // ---- fast resume ----

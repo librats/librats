@@ -1,177 +1,239 @@
-#include <gtest/gtest.h>
+// The DHT over real UDP sockets on the loopback interface: its transport alone, a node on it, and
+// what DhtClient makes of them.
+
+#include "librats/dht/dht.h"
 #include "librats/dht/node.h"
 #include "librats/dht/udp_transport.h"
-#include "librats/dht/dht_runner.h"
-#include "librats/core/socket.h"
-#include "test_address.h"
+
+#include <degitx/async/loop_thread.hpp>
+#include <degitx/net/udp.hpp>
+
+#include <gtest/gtest.h>
 
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <future>
-#include <mutex>
+#include <memory>
+#include <string>
 #include <thread>
 #include <vector>
 
-using namespace librats::dht;
-using librats::Address;
-using librats::AddressFamily;
+#include "test_address.h"
+#include "test_bytes.h"
+#include "test_loopback.h"
+#include "test_status.h"
+
+using namespace librats;
+using namespace std::chrono_literals;
 
 namespace {
 
-NodeId nid(uint8_t v) { NodeId id; id.fill(v); return id; }
-
-// Read Node state from the test thread by hopping onto the runner's loop thread —
-// the Node is single-threaded and must only be touched there.
-std::size_t table_size(DhtRunner& runner, Node& node) {
-    std::promise<std::size_t> p;
-    auto fut = p.get_future();
-    runner.post([&] { p.set_value(node.routing_table().size()); });
-    return fut.get();
+dht::NodeId nid(uint8_t v) {
+    dht::NodeId id;
+    id.fill(v);
+    return id;
 }
+
+dht::TimePoint now() { return std::chrono::steady_clock::now(); }
 
 template <class Pred>
 bool wait_until(Pred pred, std::chrono::milliseconds timeout) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     while (std::chrono::steady_clock::now() < deadline) {
         if (pred()) return true;
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        std::this_thread::sleep_for(5ms);
     }
     return pred();
 }
 
+// Turns `loop` until `done`, for five seconds at most.
+template <class Pred>
+bool run_until(degitx::async::EventLoop& loop, Pred done) {
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (!done() && std::chrono::steady_clock::now() < deadline) EXPECT_OK(loop.run_once(10ms));
+    return done();
+}
+
+std::unique_ptr<dht::UdpTransport> open_loopback(degitx::async::EventLoop& loop, int port = 0) {
+    auto opened = dht::UdpTransport::open(loop, port, "127.0.0.1", AddressFamily::IPv4);
+    EXPECT_OK(opened);
+    return opened ? std::move(*opened) : nullptr;
+}
+
+// A DhtClient on the loopback interface that knows nobody.
+std::unique_ptr<DhtClient> loopback_client() {
+    auto client = std::make_unique<DhtClient>(0, "127.0.0.1", "", AddressFamily::IPv4);
+    EXPECT_OK(client->start());
+    return client;
+}
+
 } // namespace
 
-// Two real nodes on loopback: B bootstraps off A, A announces under an info-hash, and
-// a subsequent lookup finds that announced peer — exercising the whole stack (UDP
-// socket, runner loop, server handlers, tokens, traversal) end to end.
+// ---- UdpTransport ----
+
+TEST(DhtUdpTransport, CarriesDatagramsBothWays) {
+    const auto loop = librats_test::make_loop();
+    const auto a = open_loopback(*loop);
+    const auto b = open_loopback(*loop);
+
+    Bytes at_a, at_b;
+    ASSERT_OK(a->receive([&](ByteView datagram, const Address& from) {
+        EXPECT_EQ(from, make_address("127.0.0.1", b->port()));
+        at_a = datagram.to_bytes();
+    }));
+    ASSERT_OK(b->receive([&](ByteView datagram, const Address& from) {
+        at_b = datagram.to_bytes();
+        b->send(from, {'p', 'o', 'n', 'g'});
+    }));
+    a->send(make_address("127.0.0.1", b->port()), {'p', 'i', 'n', 'g'});
+
+    ASSERT_TRUE(run_until(*loop, [&] { return !at_a.empty(); }));
+    EXPECT_EQ(at_b, Bytes({'p', 'i', 'n', 'g'}));
+    EXPECT_EQ(at_a, Bytes({'p', 'o', 'n', 'g'}));
+}
+
+// A peer that sends to a port nobody has any more gets an ICMP report on some systems: the socket
+// goes on receiving all the same.
+TEST(DhtUdpTransport, OutlivesADestinationThatIsGone) {
+    const auto loop = librats_test::make_loop();
+    const auto a = open_loopback(*loop);
+    uint16_t gone = 0;
+    { gone = open_loopback(*loop)->port(); }
+
+    int received = 0;
+    ASSERT_OK(a->receive([&](ByteView, const Address&) { ++received; }));
+    for (int i = 0; i < 3; ++i) a->send(make_address("127.0.0.1", gone), {1});
+    for (int i = 0; i < 5; ++i) ASSERT_OK(loop->run_once(10ms));
+    open_loopback(*loop)->send(make_address("127.0.0.1", a->port()), {2});
+    EXPECT_TRUE(run_until(*loop, [&] { return received == 1; }));
+}
+
+// No KRPC message is this large; half of one would be read as a broken one.
+TEST(DhtUdpTransport, DropsWhatDoesNotFit) {
+    const auto loop = librats_test::make_loop();
+    const auto a = open_loopback(*loop);
+    const auto b = open_loopback(*loop);
+    std::vector<size_t> sizes;
+    ASSERT_OK(a->receive([&](ByteView d, const Address&) { sizes.push_back(d.size()); }));
+    for (const size_t size : {size_t{5000}, size_t{4096}, size_t{100}})
+        b->send(make_address("127.0.0.1", a->port()), Bytes(size, 7));
+    ASSERT_TRUE(run_until(*loop, [&] { return sizes.size() >= 2; }));
+    EXPECT_EQ(sizes, (std::vector<size_t>{4096, 100}));
+}
+
+// The port of another program is not shared with it: each would hear a part of what is sent there.
+TEST(DhtUdpTransport, TakesAnotherPortWhenItsOwnIsTaken) {
+    const auto loop = librats_test::make_loop();
+    const auto holder = librats_test::loopback_udp(*loop);
+    const uint16_t taken = librats_test::port_of(holder);
+    const auto transport = open_loopback(*loop, taken);
+    ASSERT_TRUE(transport);
+    EXPECT_NE(transport->port(), taken);
+    EXPECT_NE(transport->port(), 0);
+}
+
+TEST(DhtUdpTransport, RefusesWhatIsNoPortOrAddress) {
+    const auto loop = librats_test::make_loop();
+    const auto open = [&](int port, const std::string& ip, AddressFamily family) {
+        return dht::UdpTransport::open(*loop, port, ip, family);
+    };
+    EXPECT_EQ(open(-1, "", AddressFamily::IPv4), Errc::invalid_argument);
+    EXPECT_EQ(open(65536, "", AddressFamily::IPv4), Errc::invalid_argument);
+    EXPECT_EQ(open(0, "here", AddressFamily::IPv4), Errc::invalid_argument);
+    EXPECT_EQ(open(0, "::1", AddressFamily::IPv4), Errc::invalid_argument);
+    EXPECT_EQ(open(0, "127.0.0.1", AddressFamily::IPv6), Errc::invalid_argument);
+}
+
+// ---- Nodes on it ----
+
+// Two real nodes: b bootstraps off a, a announces under an info-hash, and a later lookup finds the
+// peer announced: socket, loop, server handlers, tokens and traversal from end to end.
 TEST(DhtUdp, TwoNodesAnnounceAndFind) {
-    librats::init_socket_library();
+    const auto loop = librats_test::make_loop();
+    const auto ta = open_loopback(*loop);
+    const auto tb = open_loopback(*loop);
+    dht::Node a(*ta, nid(0x11), /*ipv6=*/false);
+    dht::Node b(*tb, nid(0x22), /*ipv6=*/false);
+    ASSERT_OK(ta->receive([&](ByteView d, const Address& from) { a.on_datagram(d, from, now()); }));
+    ASSERT_OK(tb->receive([&](ByteView d, const Address& from) { b.on_datagram(d, from, now()); }));
 
-    UdpTransport ta(0, "127.0.0.1", AddressFamily::IPv4);
-    UdpTransport tb(0, "127.0.0.1", AddressFamily::IPv4);
-    ASSERT_TRUE(ta.is_open());
-    ASSERT_TRUE(tb.is_open());
+    b.bootstrap({make_address("127.0.0.1", ta->port())}, now());
+    ASSERT_TRUE(run_until(*loop, [&] {
+        return a.routing_table().size() >= 1 && b.routing_table().size() >= 1;
+    })) << "nodes did not discover each other";
 
-    Node a(ta, nid(0x11), /*ipv6=*/false);
-    Node b(tb, nid(0x22), false);
-    DhtRunner ra(a, ta), rb(b, tb);
-    ra.start();
-    rb.start();
-
-    const Address a_addr = make_address("127.0.0.1", ta.port());
-    const auto now = [] { return std::chrono::steady_clock::now(); };
-
-    // B bootstraps off A; after the round trip each should know the other.
-    rb.post([&] { b.bootstrap({a_addr}, now()); });
-    ASSERT_TRUE(wait_until([&] { return table_size(ra, a) >= 1 && table_size(rb, b) >= 1; },
-                           std::chrono::seconds(5)))
-        << "nodes did not discover each other";
-
-    const InfoHash info_hash = nid(0x55);
-
-    std::mutex m;
-    std::condition_variable cv;
+    const dht::InfoHash info_hash = nid(0x55);
     bool announced = false;
-    ra.post([&] {
-        a.announce_peer(info_hash, ta.port(), /*implied_port=*/false,
-                        /*on_peers=*/{},
-                        [&](const std::vector<Address>&) {
-                            std::lock_guard<std::mutex> lk(m);
-                            announced = true;
-                            cv.notify_all();
-                        },
-                        now());
-    });
-    {
-        std::unique_lock<std::mutex> lk(m);
-        ASSERT_TRUE(cv.wait_for(lk, std::chrono::seconds(5), [&] { return announced; }));
-    }
+    a.announce_peer(info_hash, ta->port(), /*implied_port=*/false, {},
+                    [&](const std::vector<Address>&) { announced = true; }, now());
+    ASSERT_TRUE(run_until(*loop, [&] { return announced; }));
 
-    // Give B a beat to process the announce_peer datagram before we look it up.
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
-
+    // The announce itself may still be on its way to b as the lookup before it ends.
     std::vector<Address> found;
-    bool find_done = false;
-    ra.post([&] {
-        a.find_peers(info_hash, {},
-                     [&](const std::vector<Address>& peers) {
-                         std::lock_guard<std::mutex> lk(m);
-                         found = peers;
-                         find_done = true;
-                         cv.notify_all();
-                     },
-                     now());
-    });
-    {
-        std::unique_lock<std::mutex> lk(m);
-        ASSERT_TRUE(cv.wait_for(lk, std::chrono::seconds(5), [&] { return find_done; }));
-    }
-
-    ra.stop();
-    rb.stop();
-
-    bool has_announced_peer = false;
-    for (const auto& p : found)
-        if (p.ip.to_string() == "127.0.0.1" && p.port == ta.port()) has_announced_peer = true;
-    EXPECT_TRUE(has_announced_peer) << "lookup did not return the announced peer";
+    const Address expected = make_address("127.0.0.1", ta->port());
+    EXPECT_TRUE(run_until(*loop, [&] {
+        if (!a.lookup_active(info_hash, /*announce=*/false))
+            a.find_peers(info_hash, {}, [&](const std::vector<Address>& p) { found = p; }, now());
+        return std::find(found.begin(), found.end(), expected) != found.end();
+    })) << "the lookup did not return the announced peer";
 }
 
-// set_periodic must invoke its callback on the loop thread at roughly the configured
-// cadence — this is the mechanism the routing-table autosave rides on. A short interval
-// keeps the test fast; the loop's recv timeout bounds how often it can actually fire.
-TEST(DhtUdp, RunnerFiresPeriodicHookOnLoopThread) {
-    librats::init_socket_library();
+// ---- DhtClient ----
 
-    UdpTransport t(0, "127.0.0.1", AddressFamily::IPv4);
-    ASSERT_TRUE(t.is_open());
+TEST(DhtUdp, ClientsFindWhatAnotherAnnounced) {
+    const auto hub = loopback_client();
+    const auto a = loopback_client();
+    const auto b = loopback_client();
+    const std::vector<HostAddress> seed{{"127.0.0.1", hub->get_port()}};
+    EXPECT_TRUE(a->bootstrap(seed));
+    EXPECT_TRUE(b->bootstrap(seed));
+    ASSERT_TRUE(wait_until([&] {
+        return a->get_routing_table_size() > 0 && b->get_routing_table_size() > 0;
+    }, 5s));
 
-    Node node(t, nid(0x33), /*ipv6=*/false);
-    DhtRunner runner(node, t);
-
-    std::atomic<int> ticks{0};
-    std::thread::id cb_thread{};
-    runner.set_periodic(std::chrono::milliseconds(50), [&] {
-        cb_thread = std::this_thread::get_id();  // read after join() — no data race
-        ticks.fetch_add(1);
-    });
-
-    const std::thread::id main_thread = std::this_thread::get_id();
-    runner.start();
-    const bool fired = wait_until([&] { return ticks.load() >= 3; }, std::chrono::seconds(3));
-    runner.stop();  // joins the loop thread
-
-    EXPECT_TRUE(fired) << "periodic hook fired " << ticks.load() << " times, expected >= 3";
-    EXPECT_NE(cb_thread, main_thread) << "periodic hook must run on the loop thread";
+    const InfoHash hash = nid(0x77);
+    ASSERT_TRUE(a->announce_peer(hash, 7777));
+    std::atomic<bool> found{false};
+    EXPECT_TRUE(wait_until([&] {
+        b->find_peers(hash, [&](const std::vector<Address>& peers, const InfoHash&) {
+            for (const Address& peer : peers)
+                if (peer == make_address("127.0.0.1", 7777)) found = true;
+        });
+        std::this_thread::sleep_for(20ms);
+        return found.load();
+    }, 10s));
 }
 
-// A posted task must run almost immediately, not after the recv() timeout. The runner
-// wires its WakeupPipe into recv() so post() interrupts the wait at once; without that
-// wiring this delay would be ~kRecvTimeoutMs (100ms). We first let the loop settle into
-// a fresh recv(), then measure how long a posted task takes to execute.
-TEST(DhtUdp, PostedTaskWakesLoopPromptly) {
-    librats::init_socket_library();
+// Nothing but the clock ends a lookup whose only contact never answers.
+TEST(DhtUdp, ALookupOfASilentContactEnds) {
+    const auto loop = librats_test::make_loop();
+    const auto silent = librats_test::loopback_udp(*loop);
+    const auto client = loopback_client();
+    EXPECT_TRUE(client->bootstrap({{"127.0.0.1", librats_test::port_of(silent)}}));
+    const auto hub = loopback_client();
+    // Known through the hub's table as well as asked: the lookup has somebody to wait for.
+    EXPECT_TRUE(client->bootstrap({{"127.0.0.1", hub->get_port()}}));
+    ASSERT_TRUE(wait_until([&] { return client->get_routing_table_size() > 0; }, 5s));
+    hub->stop(); // silent from now on
 
-    UdpTransport t(0, "127.0.0.1", AddressFamily::IPv4);
-    ASSERT_TRUE(t.is_open());
+    std::atomic<bool> done{false};
+    ASSERT_TRUE(client->find_peers(nid(0x66), [&](const std::vector<Address>&, const InfoHash&) {
+        done = true;
+    }));
+    EXPECT_TRUE(wait_until([&] { return client->is_search_active(nid(0x66)) || done; }, 1s));
+    EXPECT_TRUE(wait_until([&] { return done.load(); }, 20s));
+    EXPECT_FALSE(client->is_search_active(nid(0x66)));
+}
 
-    Node node(t, nid(0x44), /*ipv6=*/false);
-    DhtRunner runner(node, t);
-    runner.start();
-
-    // Let the loop park in a fresh recv() so a broken wakeup would cost the full timeout.
-    std::this_thread::sleep_for(std::chrono::milliseconds(150));
-
-    std::promise<std::chrono::steady_clock::time_point> ran;
-    auto fut = ran.get_future();
-    const auto posted_at = std::chrono::steady_clock::now();
-    runner.post([&] { ran.set_value(std::chrono::steady_clock::now()); });
-
-    ASSERT_EQ(fut.wait_for(std::chrono::seconds(2)), std::future_status::ready);
-    const auto delay = std::chrono::duration_cast<std::chrono::milliseconds>(fut.get() - posted_at);
-    runner.stop();
-
-    // Instant wakeup is sub-millisecond; allow generous slack for scheduling jitter but
-    // stay well under the 100ms recv timeout a missing wakeup would incur.
-    EXPECT_LT(delay.count(), 50) << "posted task waited " << delay.count() << "ms (wakeup not firing?)";
+// The node id that an external address gave it (BEP 42) is kept by a client started again.
+TEST(DhtUdp, KeepsItsIdWhenStartedAgain) {
+    const auto client = loopback_client();
+    const NodeId before = client->get_node_id();
+    client->set_external_ip("8.8.4.4");
+    ASSERT_TRUE(wait_until([&] { return client->get_node_id() != before; }, 5s));
+    const NodeId derived = client->get_node_id();
+    client->stop();
+    EXPECT_EQ(client->get_node_id(), derived);
+    ASSERT_OK(client->start());
+    EXPECT_EQ(client->get_node_id(), derived);
 }

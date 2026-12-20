@@ -332,13 +332,6 @@ degitx::async::Task<Result<Address>> ask_stun(Address server);
 // ============================================================================
 
 /**
- * Compute long-term credential key: MD5(username:realm:password)
- */
-std::vector<uint8_t> stun_compute_long_term_key(const std::string& username,
-                                                 const std::string& realm,
-                                                 const std::string& password);
-
-/**
  * XOR an address with the magic cookie and transaction ID
  * Used for XOR-MAPPED-ADDRESS encoding/decoding
  */

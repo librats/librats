@@ -3,29 +3,21 @@
 #include "librats/bittorrent/peer_connection.h"
 #include "librats/bittorrent/reactor.h"
 #include "librats/bittorrent/types.h"
-#include "librats/core/socket.h"
 #include "test_bytes.h"
+#include "test_loopback.h"
 
+#include <array>
 #include <functional>
+#include <memory>
+#include <span>
+#include <utility>
 
 using namespace librats;
 using namespace librats::bittorrent;
 
 namespace {
 
-bool make_socket_pair(socket_t& a, socket_t& b) {
-    socket_t listener = create_tcp_server(0, 1, "127.0.0.1", AddressFamily::IPv4);
-    if (!is_valid_socket(listener)) return false;
-    const int port = get_bound_port(listener);
-    a = tcp_connect_start("127.0.0.1", port);
-    if (!is_valid_socket(a)) { close_socket(listener); return false; }
-    b = accept_client(listener);
-    close_socket(listener);
-    if (!is_valid_socket(b)) { close_socket(a); return false; }
-    set_socket_nonblocking(a);
-    set_socket_nonblocking(b);
-    return true;
-}
+using librats_test::tcp_pair;
 
 // Records everything that arrives so tests can assert on it.
 struct Recorder : PeerConnection::Observer {
@@ -74,13 +66,13 @@ struct Recorder : PeerConnection::Observer {
 class BtPeerConnection : public ::testing::Test {
 protected:
     void SetUp() override {
-        ASSERT_TRUE(make_socket_pair(sa_, sb_));
+        auto [a, b] = tcp_pair(r_.loop());
         for (std::size_t i = 0; i < 20; ++i) info_[i] = std::uint8_t(i + 1);
         pa_ = generate_peer_id("-LR0001-");
         pb_ = generate_peer_id("-LR0002-");
-        a_ = std::make_unique<PeerConnection>(r_, std::make_unique<TcpPeerLink>(r_, sa_),
+        a_ = std::make_unique<PeerConnection>(r_, std::make_unique<TcpPeerLink>(std::move(a)),
                                               /*outgoing=*/true,  info_, pa_, num_pieces_, &obs_a_);
-        b_ = std::make_unique<PeerConnection>(r_, std::make_unique<TcpPeerLink>(r_, sb_),
+        b_ = std::make_unique<PeerConnection>(r_, std::make_unique<TcpPeerLink>(std::move(b)),
                                               /*outgoing=*/false, info_, pb_, num_pieces_, &obs_b_);
         a_->start();
         b_->start();
@@ -92,7 +84,6 @@ protected:
     }
 
     Reactor       r_;
-    socket_t      sa_ = RATS_INVALID_SOCKET, sb_ = RATS_INVALID_SOCKET;
     InfoHash      info_{};
     PeerId        pa_{}, pb_{};
     std::uint32_t num_pieces_ = 4;
@@ -251,18 +242,16 @@ TEST_F(BtPeerConnection, BitfieldAfterHaveRejected) {
 
 // Standalone (own sockets): a peer whose info-hash differs rejects the handshake.
 TEST(BtPeerConnectionStandalone, MismatchedInfoHashCloses) {
-    socket_t sa, sb;
-    ASSERT_TRUE(make_socket_pair(sa, sb));
-
     Reactor r;
+    auto [sa, sb] = tcp_pair(r.loop());
     InfoHash mine{};  mine[0]  = 0x01;
     InfoHash other{}; other[0] = 0xFF;
     PeerId pa = generate_peer_id("-LR0001-");
     PeerId pb = generate_peer_id("-LR0002-");
     Recorder oa, ob;
 
-    PeerConnection a(r, std::make_unique<TcpPeerLink>(r, sa), /*outgoing=*/true,  mine,  pa, 4, &oa);
-    PeerConnection b(r, std::make_unique<TcpPeerLink>(r, sb), /*outgoing=*/false, other, pb, 4, &ob);
+    PeerConnection a(r, std::make_unique<TcpPeerLink>(std::move(sa)), /*outgoing=*/true,  mine,  pa, 4, &oa);
+    PeerConnection b(r, std::make_unique<TcpPeerLink>(std::move(sb)), /*outgoing=*/false, other, pb, 4, &ob);
     a.start();
     b.start();
 
@@ -274,24 +263,25 @@ TEST(BtPeerConnectionStandalone, MismatchedInfoHashCloses) {
 TEST(BtPeerConnectionStandalone, MessagesAreTheBytesOfBep3) {
     using librats::test::hex;
     using librats::test::operator+;
-    socket_t ours = RATS_INVALID_SOCKET, theirs = RATS_INVALID_SOCKET;
-    ASSERT_TRUE(make_socket_pair(ours, theirs));
-    Reactor  r;
+    Reactor r;
+    auto [ours, theirs] = tcp_pair(r.loop());
     InfoHash info{};
     info.fill(0x11);
     PeerId id{};
     id.fill(0x22);
     Recorder       seen;
-    PeerConnection conn(r, std::make_unique<TcpPeerLink>(r, ours), /*outgoing=*/true, info, id, 64, &seen);
+    PeerConnection conn(r, std::make_unique<TcpPeerLink>(std::move(ours)), /*outgoing=*/true, info, id, 64, &seen);
     conn.start();
 
     Bytes      received;
     const auto pump = [&](std::size_t size) {
         for (int i = 0; i < 4000 && received.size() < size; ++i) {
             r.run_one(2);
-            std::uint8_t buf[256];
-            const auto   n = recv(theirs, reinterpret_cast<char*>(buf), socket_io_length(sizeof(buf)), 0);
-            if (n > 0) received.insert(received.end(), buf, buf + n);
+            std::array<std::byte, 256> buf;
+            const auto got = theirs.try_read_some(buf);
+            if (!got) break;
+            const ByteView part = to_uint8(std::span<const std::byte>(buf).first(got->bytes));
+            received.insert(received.end(), part.begin(), part.end());
         }
     };
     pump(68);
@@ -304,8 +294,7 @@ TEST(BtPeerConnectionStandalone, MessagesAreTheBytesOfBep3) {
                            "0000000d 06 00000001 00004000 00000800"      // request
                            "0000000b 07 00000002 00008000") + librats::test::ascii("ab") +   // piece
                        hex("00000003 09 1ae1");                          // port
-    ASSERT_EQ(send(theirs, reinterpret_cast<const char*>(sent.data()), socket_io_length(sent.size()), 0),
-              static_cast<std::ptrdiff_t>(sent.size()));
+    ASSERT_EQ(theirs.try_write_some(ByteView(sent).as_bytes()).value().bytes, sent.size());
     for (int i = 0; i < 4000 && !seen.got_port; ++i) r.run_one(2);
     EXPECT_EQ(seen.have_piece, 7u);
     EXPECT_EQ(seen.rq_piece, 1u);
@@ -331,5 +320,4 @@ TEST(BtPeerConnectionStandalone, MessagesAreTheBytesOfBep3) {
                                "00000004 14 03 7879");
     pump(expected.size());
     EXPECT_EQ(received, expected);
-    close_socket(theirs);
 }

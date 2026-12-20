@@ -44,8 +44,7 @@ using librats::ByteView;
 using librats::Bytes;
 namespace framer = librats::framer;
 
-/// Mirrors librats::kMaxSendSlices (core/socket.h). Declared here rather than
-/// included, so the bench does not have to drag winsock2 in next to bench.h.
+/// As many slices as a connection hands to the kernel in one call.
 constexpr std::size_t kMaxSendSlices = 256;
 
 /// Mirrors Connection::kInlineBlockLimit (transport/connection.cpp).

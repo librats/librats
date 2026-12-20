@@ -400,24 +400,6 @@ TEST_F(StunTest, IntegrityAndFingerprintMatchTheRfc) {
 }
 
 // ============================================================================
-// Long-term Credential Tests
-// ============================================================================
-
-TEST_F(StunTest, LongTermCredentialKey) {
-    // The key should be MD5(username:realm:password)
-    auto key = stun_compute_long_term_key("user", "realm.example.com", "password");
-    
-    EXPECT_EQ(key.size(), 16u);  // MD5 produces 16 bytes
-    // Just verify it doesn't crash and produces consistent output
-    auto key2 = stun_compute_long_term_key("user", "realm.example.com", "password");
-    EXPECT_EQ(key, key2);
-    
-    // Different input should produce different key
-    auto key3 = stun_compute_long_term_key("user2", "realm.example.com", "password");
-    EXPECT_NE(key, key3);
-}
-
-// ============================================================================
 // Asking a server
 // ============================================================================
 

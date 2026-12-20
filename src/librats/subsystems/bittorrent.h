@@ -29,12 +29,11 @@
 #include "librats/bittorrent/client.h"          // bittorrent::Client, TorrentInfo, InfoHash
 #include "librats/dht/dht.h"                     // DhtClient, SpiderAnnounceCallback
 
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
-#include <mutex>
+#include <optional>
 #include <string>
 
 namespace librats {
@@ -96,13 +95,12 @@ public:
 #endif
 
     //=========================================================================
-    // Metadata-only fetch (BEP 9). Adds a temporary metadata-only magnet torrent,
-    // waits up to timeout_ms for its info dict to arrive, removes the temporary
-    // torrent, then invokes `callback` with the result (success=false on timeout).
-    // `callback` runs on an internal worker thread; it is invoked exactly once.
+    // Metadata-only fetch (BEP 9): a torrent's info dict and nothing else (see
+    // bittorrent::Client::fetch_metadata()). `callback` is called exactly once, on
+    // the BitTorrent thread, with success == false when it has not arrived within
+    // timeout_ms: it must not block, nor stop the node.
     //=========================================================================
-    using MetadataCallback = std::function<void(const bittorrent::TorrentInfo& info, bool success,
-                                                const std::string& error)>;
+    using MetadataCallback = bittorrent::Client::MetadataCallback;
 
     /// Fetch metadata by searching the DHT/trackers for peers that have it.
     void get_torrent_metadata(const std::string& info_hash_hex,
@@ -118,20 +116,13 @@ private:
     /// The DHT the client is actually using (the shared node DHT), or nullptr.
     DhtClient* active_dht() const;
 
-    void fetch_metadata_impl(const std::string& info_hash_hex, const std::string& ip,
-                             uint16_t port, bool direct, MetadataCallback callback, int timeout_ms);
+    void fetch_metadata(const std::string& info_hash_hex, std::optional<Address> peer,
+                        MetadataCallback callback, int timeout_ms);
 
     Config                              config_;
     ServiceRegistry*                    services_ = nullptr;
     std::unique_ptr<bittorrent::Client> client_;
     bool                                shared_dht_ = false;
-
-    // In-flight metadata watchers; stop() drains them before tearing down client_.
-    std::mutex              meta_mutex_;
-    std::condition_variable meta_cv_;        ///< metadata arrived OR stopping
-    std::condition_variable meta_drain_cv_;  ///< a watcher finished
-    bool                    meta_stopping_ = false;
-    int                     meta_inflight_ = 0;
 };
 
 } // namespace librats

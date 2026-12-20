@@ -14,12 +14,12 @@
  */
 
 #include "librats/core/address.h"
-#include "librats/core/socket.h"
-#include "test_address.h"
+#include "test_sockets.h"
 
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -29,30 +29,26 @@ namespace librats_test {
 class UdpForwarder {
 public:
     explicit UdpForwarder(uint16_t to)
-        : to_(make_address("127.0.0.1", to)), front_(open()), back_(open()), thread_([this] { run(); }) {}
+        : to_(librats::test::on_loopback(to)), thread_([this] { run(); }) {}
     ~UdpForwarder() {
         running_ = false;
         thread_.join();
-        librats::close_socket(front_);
-        std::lock_guard<std::mutex> lock(mutex_);
-        librats::close_socket(back_);
     }
     UdpForwarder(const UdpForwarder&) = delete;
     UdpForwarder& operator=(const UdpForwarder&) = delete;
 
     /// Where to dial through it.
-    uint16_t port() const { return static_cast<uint16_t>(librats::get_bound_port(front_)); }
+    uint16_t port() const { return front_.port(); }
     /// Where the far end sees whoever dialed through it.
     librats::Address seen_at() const {
         std::lock_guard<std::mutex> lock(mutex_);
-        return make_address("127.0.0.1", static_cast<uint16_t>(librats::get_bound_port(back_)));
+        return back_->address();
     }
 
     /// Go on from another port: the far end hears the dialer from somewhere new.
     void move() {
         std::lock_guard<std::mutex> lock(mutex_);
-        librats::close_socket(back_);
-        back_ = open();
+        back_ = std::make_unique<librats::test::UdpEnd>();
     }
     /// Nothing passes on toward `to` / back from it.
     std::atomic<bool> drop_out{false};
@@ -60,45 +56,34 @@ public:
     void cut() { drop_out = drop_back = true; }
 
 private:
-    static librats::socket_t open() {
-        librats::socket_t s = librats::create_udp_socket(0, "127.0.0.1", librats::AddressFamily::IPv4,
-                                                         librats::UdpPortMode::Exclusive);
-        librats::set_socket_nonblocking(s);
-        return s;
-    }
-
     void run() {
-        uint8_t buf[2048];
         librats::Address client, from;
         while (running_) {
             bool busy = false;
-            std::ptrdiff_t n;
-            while ((n = librats::recv_udp_from(front_, buf, sizeof buf, from)) >= 0) {
+            while (const auto out = front_.try_receive(from)) {
                 busy = true;
                 client = from;
                 if (drop_out) continue;
                 std::lock_guard<std::mutex> lock(mutex_);
-                librats::send_udp_to(back_, buf, static_cast<size_t>(n), to_, librats::AddressFamily::IPv4);
+                back_->send(*out, to_);
             }
             {
                 std::lock_guard<std::mutex> lock(mutex_);
-                while ((n = librats::recv_udp_from(back_, buf, sizeof buf, from)) >= 0) {
+                while (const auto back = back_->try_receive(from)) {
                     busy = true;
-                    if (drop_back || client.port == 0) continue;
-                    librats::send_udp_to(front_, buf, static_cast<size_t>(n), client,
-                                         librats::AddressFamily::IPv4);
+                    if (!drop_back && client.port != 0) front_.send(*back, client);
                 }
             }
             if (!busy) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     }
 
-    const librats::Address  to_;
-    const librats::socket_t front_;
-    mutable std::mutex      mutex_;  ///< back_, which move() replaces
-    librats::socket_t       back_;
-    std::atomic<bool>       running_{true};
-    std::thread             thread_;
+    const librats::Address                 to_;
+    librats::test::UdpEnd                  front_;
+    mutable std::mutex                     mutex_;  ///< back_, which move() replaces
+    std::unique_ptr<librats::test::UdpEnd> back_ = std::make_unique<librats::test::UdpEnd>();
+    std::atomic<bool>                      running_{true};
+    std::thread                            thread_;
 };
 
 } // namespace librats_test

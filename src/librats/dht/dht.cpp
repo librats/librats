@@ -1,12 +1,13 @@
 #include "librats/dht/dht.h"
 #include "librats/dht/node.h"
 #include "librats/dht/udp_transport.h"
-#include "librats/dht/dht_runner.h"
 #include "librats/dht/persistence.h"
 #include "librats/dht/bep42.h"
 #include "librats/core/log.h"
 #include "librats/core/network.h"
 
+#include <degitx/async/event_loop.hpp>
+#include <degitx/async/loop_thread.hpp>
 #include <degitx/sys/file.hpp>
 #include <degitx/sys/random.hpp>
 
@@ -18,10 +19,15 @@
 
 namespace librats {
 
+namespace async = degitx::async;
+
 namespace {
 // How often the running node flushes its routing table to disk, so a crash loses at
 // most this much of the warm contact set (matches the old maintenance-loop cadence).
 constexpr std::chrono::minutes kAutosaveInterval{5};
+
+// How often the node looks after its queries in flight, its lookups and its table.
+constexpr std::chrono::seconds kTickInterval{1};
 
 // Serialize a routing-table snapshot to `path`, creating the data dir first. Shared by
 // the explicit save_routing_table() call and the periodic autosave. A failure is logged here:
@@ -46,16 +52,11 @@ bool read_routing_table(const std::string& path, NodeId& self,
         DEGITX_LOG_WARN(kLogDht, "ignoring the saved table: {}", loaded.error().message());
     return static_cast<bool>(loaded);
 }
-
-// Marks a DHT loop thread with the Impl it belongs to (null on every other thread).
-// Planted from *inside* the thread at start(), so it needs no synchronisation to read
-// and nothing to clear: it dies with the thread it lives on.
-thread_local const void* tls_loop_owner = nullptr;
 }  // namespace
 
 // ---------------------------------------------------------------------------
-// The facade owns the engine trio (transport + node + runner) and marshals every
-// public call onto the runner's loop thread, where the lock-free Node lives.
+// The facade owns the engine (a loop with its thread, the socket and the node on it) and
+// marshals every public call onto that thread, where the lock-free Node lives.
 // ---------------------------------------------------------------------------
 struct DhtClient::Impl {
     int           port = 0;
@@ -67,38 +68,58 @@ struct DhtClient::Impl {
     NodeId        self{};               // authoritative once the node exists; cached otherwise
     std::string   external_address;     // cached pre-start; node owns it once running
     std::atomic<bool> running{false};
+    std::atomic<std::size_t> table_size{0};  // as the loop thread left it, 0 when not running
 
-    std::unique_ptr<dht::UdpTransport> transport;
-    std::unique_ptr<dht::Node>         node;
-    std::unique_ptr<dht::DhtRunner>    runner;
+    // What start() makes and stop() destroys. Its thread has it to itself in between.
+    struct Engine {
+        std::unique_ptr<async::LoopThread> thread;
+        std::unique_ptr<dht::UdpTransport> transport;
+        std::unique_ptr<dht::Node>         node;
+        async::Timer                       tick;
+        async::Timer                       autosave;
+    };
+    std::unique_ptr<Engine> engine;
+    std::atomic<const async::EventLoop*> loop{nullptr};  // the engine's
 
-    /// Guards the *existence* of the engine trio above, which start()/stop() create and
+    /// Guards the *existence* of the engine above, which start()/stop() create and
     /// destroy while other threads are calling in. `running` alone cannot do that job: a
     /// caller that reads it as true can be descheduled and resume after stop() has already
-    /// freed the runner, so the very next `runner->post()` touches a dead object (and a
-    /// getter blocked on its promise would never be woken). start()/stop() take it
-    /// exclusively for the whole teardown; every public call takes it shared for its whole
-    /// duration — via lock_lifetime(), never directly. Teardown therefore cannot begin
-    /// while a call is in flight, which is what lets on_loop() below assume the loop
-    /// thread is alive and will answer it.
+    /// freed the engine, so the very next post() touches a dead object (and a getter
+    /// blocked on its promise would never be woken). start()/stop() take it exclusively
+    /// for the whole teardown; every public call takes it shared for its whole duration —
+    /// via lock_lifetime(), never directly. Teardown therefore cannot begin while a call
+    /// is in flight, which is what lets on_loop() below assume the loop thread is alive
+    /// and will answer it.
     mutable std::shared_mutex lifetime;
 
-    /// True when the caller is our own runner's loop thread — see lock_lifetime(). Reads
-    /// the marker start() planted on that thread rather than anything hanging off
-    /// `runner`, which is precisely what stop() destroys underneath a caller that has
-    /// not taken `lifetime` yet.
-    bool on_loop_thread() const { return tls_loop_owner == this; }
+    /// True when the caller is our own loop thread — see lock_lifetime(). Asks which loop
+    /// runs on this thread, and compares it with a pointer stop() clears before the loop
+    /// goes: nothing here is destroyed underneath a caller that has not taken `lifetime` yet.
+    bool on_loop_thread() const {
+        const async::EventLoop* const current = async::EventLoop::current();
+        return current != nullptr && current == loop.load();
+    }
 
     /// `lifetime` held shared for the caller's whole call — except on the loop thread,
-    /// where it is deliberately *not* taken. A user callback runs there (peer discovery,
-    /// the periodic autosave) and may legitimately call back into the facade; since
-    /// stop() takes the lock exclusively and only then joins that very thread, waiting
-    /// for it here would deadlock the two against each other forever. Skipping it is
-    /// safe for exactly the same reason: if we are executing on the loop, the loop is
-    /// alive, so stop() cannot have got past its join() to the resets below it.
+    /// where it is deliberately *not* taken. A user callback runs there (peer discovery)
+    /// and may legitimately call back into the facade; since stop() takes the lock
+    /// exclusively and only then joins that very thread, waiting for it here would
+    /// deadlock the two against each other forever. Skipping it is safe for exactly the
+    /// same reason: if we are executing on the loop, the loop is alive, so stop() cannot
+    /// have got past its join to what it destroys after it.
     std::shared_lock<std::shared_mutex> lock_lifetime() const {
         if (on_loop_thread()) return {};
         return std::shared_lock<std::shared_mutex>(lifetime);
+    }
+
+    // Run `f` on the loop thread. Callers hold `lifetime`, or are on that thread.
+    void post(std::function<void()> f) {
+        // Held by pointer: a std::function is more than the loop takes in place.
+        engine->thread->loop().post(
+            [this, task = std::make_unique<std::function<void()>>(std::move(f))] {
+                (*task)();
+                table_changed();
+            });
     }
 
     // Run `f` on the loop thread and return its result (used by getters). Safe to block on
@@ -115,9 +136,12 @@ struct DhtClient::Impl {
         using R = decltype(f());
         std::promise<R> p;
         auto fut = p.get_future();
-        runner->post([&] { p.set_value(f()); });  // cannot fail: `lifetime` is held shared
+        post([&] { p.set_value(f()); });
         return fut.get();
     }
+
+    // After whatever may have changed the table. Loop thread.
+    void table_changed() { table_size.store(engine->node->routing_table().size()); }
 
     static dht::TimePoint now() { return std::chrono::steady_clock::now(); }
 };
@@ -143,17 +167,17 @@ Status DhtClient::start() {
     std::unique_lock<std::shared_mutex> lock(impl_->lifetime);
     if (impl_->running.load()) return {};
 
-    const int requested_port = impl_->port;
-    impl_->transport = std::make_unique<dht::UdpTransport>(impl_->port, impl_->bind_address, impl_->family);
-    if (!impl_->transport->is_open()) {
-        impl_->transport.reset();
-        return last_socket_error().with_context("opening the {} UDP socket on port {}",
-                                                impl_->ipv6 ? "IPv6" : "IPv4", requested_port);
-    }
-    impl_->port = impl_->transport->port();  // record the actual bound port
-    if (requested_port > 0 && impl_->port != requested_port)
-        DEGITX_LOG_WARN(kLogDht, "port {} unavailable, bound ephemeral port {}", requested_port,
-                        impl_->port);
+    auto engine = std::make_unique<Impl::Engine>();
+    auto thread = async::LoopThread::create({.name = impl_->ipv6 ? "rats-dht6" : "rats-dht"});
+    if (!thread) return std::move(thread).error();
+    engine->thread = std::move(*thread);
+
+    auto transport = dht::UdpTransport::open(engine->thread->loop(), impl_->port,
+                                             impl_->bind_address, impl_->family);
+    if (!transport)
+        return std::move(transport).error().with_context(
+            "opening the {} UDP socket on port {}", impl_->ipv6 ? "IPv6" : "IPv4", impl_->port);
+    engine->transport = std::move(*transport);
 
     // Restore our identity + a warm contact set if we've run here before. Only when a
     // data dir is configured: without one nothing is persisted (stop() saves under the
@@ -179,29 +203,47 @@ Status DhtClient::start() {
         }
     }
 
-    impl_->node = std::make_unique<dht::Node>(*impl_->transport, impl_->self, impl_->ipv6);
-    if (!contacts.empty()) impl_->node->routing_table().load_contacts(contacts);
+    engine->node = std::make_unique<dht::Node>(*engine->transport, impl_->self, impl_->ipv6);
+    if (!contacts.empty()) engine->node->routing_table().load_contacts(contacts);
 
-    impl_->runner = std::make_unique<dht::DhtRunner>(*impl_->node, *impl_->transport);
+    if (Status receiving = engine->transport->receive([this](ByteView datagram, const Address& from) {
+            impl_->engine->node->on_datagram(datagram, from, Impl::now());
+            impl_->table_changed();
+        });
+        !receiving)
+        return receiving;
+
+    engine->tick = engine->thread->loop().add_timer(kTickInterval, [this] {
+        impl_->engine->node->tick(Impl::now());
+        impl_->table_changed();
+        impl_->engine->tick.reset(kTickInterval);
+    });
 
     // Periodically persist the warm contact set so a crash doesn't lose it (we otherwise
-    // only save on a clean stop()). Runs on the loop thread, so it reads the lock-free
-    // Node directly — no on_loop() round-trip and no lock needed (see lock_lifetime()):
-    // stop() joins the loop before it resets the node, so the node is alive for as long
-    // as this can run. Only when a data dir is configured, to avoid littering the CWD.
+    // only save on a clean stop()). Only when a data dir is configured, to avoid littering
+    // the CWD.
     if (!impl_->data_directory.empty() && impl_->data_directory != ".") {
-        impl_->runner->set_periodic(kAutosaveInterval, [this] {
-            if (!impl_->node) return;
-            const auto snapshot = impl_->node->routing_table().good_contacts();
-            if (write_routing_table(routing_table_file_path(), impl_->data_directory,
-                                    impl_->node->self(), snapshot))
+        engine->autosave = engine->thread->loop().add_timer(kAutosaveInterval, [this] {
+            const dht::Node& node = *impl_->engine->node;
+            const auto snapshot = node.routing_table().good_contacts();
+            if (write_routing_table(routing_table_file_path(), impl_->data_directory, node.self(),
+                                    snapshot))
                 DEGITX_LOG_DEBUG(kLogDht, "autosaved {} contact(s)", snapshot.size());
+            impl_->engine->autosave.reset(kAutosaveInterval);
         });
     }
 
-    // Mark the loop thread before anything runs on it, so a callback that calls back
-    // into the facade is recognised from its very first invocation.
-    impl_->runner->start([impl = impl_.get()] { tls_loop_owner = impl; });
+    // In place before the thread runs: what it runs finds the engine there.
+    impl_->engine = std::move(engine);
+    impl_->loop.store(&impl_->engine->thread->loop());
+    impl_->table_changed();
+    if (Status started = impl_->engine->thread->start(); !started) {
+        impl_->loop.store(nullptr);
+        impl_->table_size.store(0);
+        impl_->engine.reset();
+        return started;
+    }
+    impl_->port = impl_->engine->transport->port();  // the one it has, for the next start too
     impl_->running.store(true);
     DEGITX_LOG_INFO(kLogDht, "started, node {}, {} on port {}", dht::short_hex(impl_->self),
                     (impl_->ipv6 ? "IPv6" : "IPv4"), impl_->port);
@@ -209,28 +251,31 @@ Status DhtClient::start() {
 }
 
 void DhtClient::stop() {
-    // Exclusive for the whole teardown: no public call may be mid-flight while the trio
-    // below is destroyed, and none may start until it is done. See Impl::lifetime. This
+    // Exclusive for the whole teardown: no public call may be mid-flight while the engine
+    // is destroyed, and none may start until it is done. See Impl::lifetime. This
     // one method still may not be called *from* the loop thread — it joins that thread,
     // so it would be waiting on itself no matter how the lock behaved.
     std::unique_lock<std::shared_mutex> lock(impl_->lifetime);
     if (!impl_->running.exchange(false)) return;
     DEGITX_LOG_INFO(kLogDht, "stopping");
-    if (impl_->runner) impl_->runner->stop();  // join the loop thread first
+    Impl::Engine& engine = *impl_->engine;
+    if (const Status ended = engine.thread->stop(); !ended)  // joins the loop thread first
+        DEGITX_LOG_WARN(kLogDht, "{}", ended.error().message());
 
     // Single-threaded again: persist (only when a data dir is configured, to avoid
     // littering) directly from the idle node. Written inline rather than through
     // save_routing_table(), which would take `lifetime` a second time and deadlock.
-    if (impl_->node && !impl_->data_directory.empty()) {
-        const auto contacts = impl_->node->routing_table().good_contacts();
-        if (write_routing_table(routing_table_file_path(), impl_->data_directory,
-                                impl_->node->self(), contacts))
+    impl_->self = engine.node->self();  // BEP 42 may have given it another
+    if (!impl_->data_directory.empty()) {
+        const auto contacts = engine.node->routing_table().good_contacts();
+        if (write_routing_table(routing_table_file_path(), impl_->data_directory, impl_->self,
+                                contacts))
             DEGITX_LOG_INFO(kLogDht, "saved {} contact(s) to disk", contacts.size());
     }
 
-    impl_->runner.reset();
-    impl_->node.reset();
-    impl_->transport.reset();
+    impl_->loop.store(nullptr);
+    impl_->table_size.store(0);
+    impl_->engine.reset();
     DEGITX_LOG_INFO(kLogDht, "stopped");
 }
 
@@ -240,7 +285,7 @@ bool DhtClient::is_running() const { return impl_->running.load(); }
 
 uint16_t DhtClient::get_port() const {
     const auto lock = impl_->lock_lifetime();
-    return impl_->transport ? impl_->transport->port() : 0;
+    return impl_->engine ? impl_->engine->transport->port() : 0;
 }
 
 bool DhtClient::bootstrap(const std::vector<HostAddress>& bootstrap_nodes) {
@@ -260,9 +305,9 @@ bool DhtClient::bootstrap(const std::vector<HostAddress>& bootstrap_nodes) {
         return false;  // nothing usable for our family
     }
     DEGITX_LOG_INFO(kLogDht, "bootstrapping via {} seed(s)", resolved.size());
-    impl_->runner->post([this, resolved] {
-        impl_->node->set_bootstrap_nodes(resolved);  // reused by spider reseed
-        impl_->node->bootstrap(resolved, Impl::now());
+    impl_->post([this, resolved] {
+        impl_->engine->node->set_bootstrap_nodes(resolved);  // reused by spider reseed
+        impl_->engine->node->bootstrap(resolved, Impl::now());
     });
     return true;
 }
@@ -276,18 +321,18 @@ bool DhtClient::find_peers(const InfoHash& info_hash, PeerDiscoveryCallback call
         if (!cb) return;
         try { cb(p, h); } catch (...) {}
     };
-    impl_->runner->post([this, info_hash, callback, safe] {
+    impl_->post([this, info_hash, callback, safe] {
         // Dedup: callers (dht_discovery / bt_client) re-issue find_peers on a refresh
         // timer that fires far faster than a lookup completes (~25s in the wild), so
         // without this they pile up into many concurrent identical traversals hammering
         // the same nodes. If a search for this hash is already running, drop the
         // duplicate — the in-flight lookup keeps delivering peers to its subscriber.
-        if (impl_->node->lookup_active(info_hash, /*announce=*/false)) {
+        if (impl_->engine->node->lookup_active(info_hash, /*announce=*/false)) {
             DEGITX_LOG_DEBUG(kLogDht, "find_peers {} skipped — search already active",
                              dht::short_hex(info_hash));
             return;
         }
-        impl_->node->find_peers(
+        impl_->engine->node->find_peers(
             info_hash,
             [callback, info_hash, safe](const std::vector<Address>& p) { safe(callback, p, info_hash); },
             [callback, info_hash, safe](const std::vector<Address>& all) { safe(callback, all, info_hash); },
@@ -299,7 +344,7 @@ bool DhtClient::find_peers(const InfoHash& info_hash, PeerDiscoveryCallback call
 bool DhtClient::announce_peer(const InfoHash& info_hash, uint16_t port, PeerDiscoveryCallback callback) {
     const auto lock = impl_->lock_lifetime();
     if (!impl_->running.load()) return false;
-    const uint16_t dht_port = impl_->transport->port();
+    const uint16_t dht_port = impl_->engine->transport->port();
     const uint16_t announce_port = port == 0 ? dht_port : port;
     const bool implied = (announce_port == dht_port);
     // A user callback runs on the loop thread, so a throw would take the whole DHT down —
@@ -308,15 +353,15 @@ bool DhtClient::announce_peer(const InfoHash& info_hash, uint16_t port, PeerDisc
         if (!cb) return;
         try { cb(p, h); } catch (...) {}
     };
-    impl_->runner->post([this, info_hash, announce_port, implied, callback, safe] {
+    impl_->post([this, info_hash, announce_port, implied, callback, safe] {
         // Dedup, same rationale as find_peers: don't stack a second announce traversal
         // for a hash that's still announcing (one announce ran ~28s in the wild).
-        if (impl_->node->lookup_active(info_hash, /*announce=*/true)) {
+        if (impl_->engine->node->lookup_active(info_hash, /*announce=*/true)) {
             DEGITX_LOG_DEBUG(kLogDht, "announce {} skipped — announce already active",
                              dht::short_hex(info_hash));
             return;
         }
-        impl_->node->announce_peer(
+        impl_->engine->node->announce_peer(
             info_hash, announce_port, implied,
             // Peers stream in as the announce traversal discovers them, then once more in
             // full on completion — so a caller that announces also gets peer discovery for
@@ -331,12 +376,12 @@ bool DhtClient::announce_peer(const InfoHash& info_hash, uint16_t port, PeerDisc
 void DhtClient::cancel_search(const InfoHash& info_hash) {
     const auto lock = impl_->lock_lifetime();
     if (!impl_->running.load()) return;
-    impl_->runner->post([this, info_hash] { impl_->node->cancel_lookup(info_hash); });
+    impl_->post([this, info_hash] { impl_->engine->node->cancel_lookup(info_hash); });
 }
 
 NodeId DhtClient::get_node_id() const {
     const auto lock = impl_->lock_lifetime();
-    if (impl_->running.load()) return impl_->on_loop([this] { return impl_->node->self(); });
+    if (impl_->running.load()) return impl_->on_loop([this] { return impl_->engine->node->self(); });
     return impl_->self;
 }
 
@@ -348,7 +393,7 @@ void DhtClient::set_external_ip(const std::string& ip_str) {
     if (!ip) return;
 
     if (impl_->running.load()) {
-        impl_->runner->post([this, addr = *ip] { impl_->node->set_external_ip(addr); });
+        impl_->post([this, addr = *ip] { impl_->engine->node->set_external_ip(addr); });
         return;
     }
     // Before start: apply BEP 42 to the cached identity so get_node_id() reflects it
@@ -366,7 +411,7 @@ std::string DhtClient::get_external_address() const {
     const auto lock = impl_->lock_lifetime();
     if (impl_->running.load())
         return impl_->on_loop([this] {
-            const auto& address = impl_->node->external_address();
+            const auto& address = impl_->engine->node->external_address();
             return address ? address->to_string() : std::string();
         });
     return impl_->external_address;
@@ -381,34 +426,31 @@ std::vector<HostAddress> DhtClient::get_default_bootstrap_nodes() {
 }
 
 size_t DhtClient::get_routing_table_size() const {
-    const auto lock = impl_->lock_lifetime();
-    if (!impl_->running.load()) return 0;
-    return impl_->on_loop([this] { return impl_->node->routing_table().size(); });
+    return impl_->table_size.load();
 }
-
 
 bool DhtClient::is_search_active(const InfoHash& info_hash) const {
     const auto lock = impl_->lock_lifetime();
     if (!impl_->running.load()) return false;
-    return impl_->on_loop([this, info_hash] { return impl_->node->lookup_active(info_hash, false); });
+    return impl_->on_loop([this, info_hash] { return impl_->engine->node->lookup_active(info_hash, false); });
 }
 
 bool DhtClient::is_announce_active(const InfoHash& info_hash) const {
     const auto lock = impl_->lock_lifetime();
     if (!impl_->running.load()) return false;
-    return impl_->on_loop([this, info_hash] { return impl_->node->lookup_active(info_hash, true); });
+    return impl_->on_loop([this, info_hash] { return impl_->engine->node->lookup_active(info_hash, true); });
 }
 
 size_t DhtClient::get_active_searches_count() const {
     const auto lock = impl_->lock_lifetime();
     if (!impl_->running.load()) return 0;
-    return impl_->on_loop([this] { return impl_->node->lookup_count(false); });
+    return impl_->on_loop([this] { return impl_->engine->node->lookup_count(false); });
 }
 
 size_t DhtClient::get_active_announces_count() const {
     const auto lock = impl_->lock_lifetime();
     if (!impl_->running.load()) return 0;
-    return impl_->on_loop([this] { return impl_->node->lookup_count(true); });
+    return impl_->on_loop([this] { return impl_->engine->node->lookup_count(true); });
 }
 
 AddressFamily DhtClient::address_family() const { return impl_->family; }
@@ -433,15 +475,13 @@ bool DhtClient::save_routing_table() {
     const auto lock = impl_->lock_lifetime();
     NodeId self = impl_->self;
     std::vector<dht::NodeEntry> contacts;
-    if (impl_->running.load() && impl_->node) {
+    if (impl_->running.load()) {
         auto snap = impl_->on_loop([this] {
-            return std::make_pair(impl_->node->self(), impl_->node->routing_table().good_contacts());
+            const dht::Node& node = *impl_->engine->node;
+            return std::make_pair(node.self(), node.routing_table().good_contacts());
         });
         self = snap.first;
         contacts = std::move(snap.second);
-    } else if (impl_->node) {
-        self = impl_->node->self();
-        contacts = impl_->node->routing_table().good_contacts();
     }
     return write_routing_table(routing_table_file_path(), impl_->data_directory, self, contacts);
 }
@@ -452,8 +492,8 @@ bool DhtClient::load_routing_table() {
     std::vector<dht::NodeEntry> contacts;
     if (!read_routing_table(routing_table_file_path(), loaded, contacts)) return false;
     impl_->self = loaded;
-    if (impl_->running.load() && impl_->node)
-        impl_->on_loop([this, &contacts] { impl_->node->routing_table().load_contacts(contacts); return 0; });
+    if (impl_->running.load())
+        impl_->on_loop([this, &contacts] { impl_->engine->node->routing_table().load_contacts(contacts); return 0; });
     DEGITX_LOG_DEBUG(kLogDht, "loaded {} contact(s) from disk", contacts.size());
     return true;
 }
@@ -464,42 +504,42 @@ void DhtClient::set_seed_directory(const std::string& directory) { impl_->seed_d
 #ifdef RATS_DHT_SPIDER
 void DhtClient::set_spider_mode(bool enable) {
     const auto lock = impl_->lock_lifetime();
-    if (impl_->running.load()) impl_->node->set_spider_mode(enable);  // atomic flag, loop-safe
+    if (impl_->running.load()) impl_->engine->node->set_spider_mode(enable);  // atomic flag, loop-safe
 }
 bool DhtClient::is_spider_mode() const {
     const auto lock = impl_->lock_lifetime();
-    return impl_->running.load() && impl_->node->is_spider_mode();  // atomic read, loop-safe
+    return impl_->running.load() && impl_->engine->node->is_spider_mode();  // atomic read, loop-safe
 }
 void DhtClient::set_spider_announce_callback(SpiderAnnounceCallback callback) {
     const auto lock = impl_->lock_lifetime();
     if (impl_->running.load())
-        impl_->runner->post([this, callback]() mutable { impl_->node->set_spider_announce_callback(std::move(callback)); });
+        impl_->post([this, callback]() mutable { impl_->engine->node->set_spider_announce_callback(std::move(callback)); });
 }
 void DhtClient::set_spider_ignore(bool ignore) {
     const auto lock = impl_->lock_lifetime();
-    if (impl_->running.load()) impl_->node->set_spider_ignore(ignore);  // atomic
+    if (impl_->running.load()) impl_->engine->node->set_spider_ignore(ignore);  // atomic
 }
 bool DhtClient::is_spider_ignoring() const {
     const auto lock = impl_->lock_lifetime();
-    return impl_->running.load() && impl_->node->is_spider_ignoring();
+    return impl_->running.load() && impl_->engine->node->is_spider_ignoring();
 }
 void DhtClient::spider_walk() {
     const auto lock = impl_->lock_lifetime();
-    if (impl_->running.load()) impl_->runner->post([this] { impl_->node->spider_walk(Impl::now()); });
+    if (impl_->running.load()) impl_->post([this] { impl_->engine->node->spider_walk(Impl::now()); });
 }
 size_t DhtClient::get_spider_pool_size() const {
     const auto lock = impl_->lock_lifetime();
     if (!impl_->running.load()) return 0;
-    return impl_->on_loop([this] { return impl_->node->spider_pool_size(); });
+    return impl_->on_loop([this] { return impl_->engine->node->spider_pool_size(); });
 }
 size_t DhtClient::get_spider_visited_count() const {
     const auto lock = impl_->lock_lifetime();
     if (!impl_->running.load()) return 0;
-    return impl_->on_loop([this] { return impl_->node->spider_visited_count(); });
+    return impl_->on_loop([this] { return impl_->engine->node->spider_visited_count(); });
 }
 void DhtClient::clear_spider_state() {
     const auto lock = impl_->lock_lifetime();
-    if (impl_->running.load()) impl_->runner->post([this] { impl_->node->clear_spider_state(); });
+    if (impl_->running.load()) impl_->post([this] { impl_->engine->node->clear_spider_state(); });
 }
 #endif // RATS_DHT_SPIDER
 

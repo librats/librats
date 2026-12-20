@@ -1,12 +1,21 @@
 #include "librats/bittorrent/client.h"
 #include "librats/core/log.h"
 
+#include <degitx/core/assert.hpp>
+
 #include <algorithm>
 #include <chrono>
 #include <mutex>
 #include <utility>
 
 namespace librats::bittorrent {
+
+namespace {
+
+/// What stop() gives the trackers to hear that our torrents have stopped.
+constexpr std::chrono::seconds kFarewell{2};
+
+} // namespace
 
 Client::Client() : Client(Config{}) {}
 
@@ -32,17 +41,46 @@ void Client::start() {
 }
 
 void Client::stop() {
-    if (!opened_) return;
-    // Disarm the DHT callbacks BEFORE the reactor goes away: the shared DHT keeps
-    // running after us (node teardown is reverse-attach order) and a get_peers reply
-    // for a torrent we are about to drop would otherwise post to a destroyed reactor.
+    if (!opened_ && !trackers_ && !disk_pool_) return;
+    DEGITX_CHECK_MSG(!reactor_.on_reactor_thread(),
+                     "BitTorrent stopped from one of its own callbacks");
+    // Disarm the DHT callbacks first: the shared DHT keeps running after us (node
+    // teardown is reverse-attach order) and a get_peers reply for a torrent we are
+    // about to drop would otherwise post to a destroyed reactor.
     {
         std::lock_guard<std::mutex> lock(dht_guard_->mutex);
         dht_guard_->alive = false;
     }
-    reactor_.stop();  // join the loop thread first so nothing touches state concurrently
-    opened_ = false;
-    if (reap_timer_ != kInvalidTimerId) { reactor_.cancel(reap_timer_); reap_timer_ = kInvalidTimerId; }
+    std::promise<void> idle;
+    std::future<void>  told = idle.get_future();
+    const auto close = [&] { close_all([&idle] { idle.set_value(); }); };
+    if (reactor_.running()) {
+        reactor_.post(close);
+        told.wait();
+        reactor_.stop();
+    } else {
+        close();
+        while (told.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+            reactor_.run_one(20);
+    }
+    trackers_.reset();
+    disk_pool_.reset();  // once everything is written
+    lookups_.reset();
+    opened_  = false;
+    closing_ = false;
+    // Fresh token, so a Client that is start()ed again gets DHT peers delivered.
+    // Safe to swap unsynchronised: the reactor thread is joined and the old token is
+    // kept alive by whatever callbacks still hold it.
+    dht_guard_ = std::make_shared<DhtCallbackGuard>();
+}
+
+void Client::close_all(std::function<void()> idle) {
+    closing_ = true;
+    for (TimerId* timer : {&reap_timer_, &accept_again_}) {
+        if (*timer != kInvalidTimerId) reactor_.cancel(*timer);
+        *timer = kInvalidTimerId;
+    }
+    while (!fetches_.empty()) end_fetch(fetches_.begin()->first, TorrentInfo{}, "shutting down");
     for (auto& [hash, t] : torrents_) {
         // Drop the traversal too: nothing consumes its result any more, and it would
         // keep hammering the DHT for a torrent that no longer exists.
@@ -51,21 +89,32 @@ void Client::stop() {
     }
     torrents_.clear();
     connections_.clear();
-    // Reclaim any outbound sockets still mid-connect (their completion lambda will
-    // never run now that the reactor is stopped).
-    for (const auto& [s, deadline] : pending_connects_) {
-        reactor_.cancel(deadline);
-        reactor_.remove(s);
-        close_socket(s);
-    }
-    pending_connects_.clear();
-    if (is_valid_socket(listener_)) { reactor_.remove(listener_); close_socket(listener_); listener_ = RATS_INVALID_SOCKET; }
+    for (const auto& [id, dial] : dials_) reactor_.cancel(dial.deadline);
+    dials_.clear();
+    listener_.close();
     // After connections_, so every UtpPeerLink has already handed its stream back.
     utp_.close();
-    // Fresh token, so a Client that is start()ed again gets DHT peers delivered.
-    // Safe to swap unsynchronised: the reactor thread is joined and the old token is
-    // kept alive by whatever callbacks still hold it.
-    dht_guard_ = std::make_shared<DhtCallbackGuard>();
+    if (trackers_) trackers_->finish(kFarewell, std::move(idle));
+    else idle();
+}
+
+Trackers& Client::trackers() {
+    if (!trackers_) {
+        lookups_  = degitx::async::ThreadPool::create({.workers = 1, .name = "rats-bt-dns"}).value();
+        trackers_ = std::make_unique<Trackers>(reactor_.loop(), *lookups_);
+    }
+    return *trackers_;
+}
+
+degitx::async::ThreadPool& Client::disk_pool() {
+    if (!disk_pool_)
+        disk_pool_ = degitx::async::ThreadPool::create({.workers = 2, .name = "rats-bt-disk"}).value();
+    return *disk_pool_;
+}
+
+void Client::announce_to_trackers(const std::vector<std::string>& trackers,
+                                  const TrackerRequest& request, const Trackers::Answered& answered) {
+    this->trackers().announce(trackers, request, answered);
 }
 
 void Client::open_listener() {
@@ -90,9 +139,12 @@ void Client::open_listener() {
         // A mux that cannot open at all must not cost us the TCP listener too, so
         // it falls back to TCP picking — where there is nothing left to pair with.
         const bool     udp_first = want_utp && config_.listen_port == 0 && utp_.open(0);
-        const int      want      = udp_first ? int(utp_.port()) : config_.listen_port;
-        const socket_t tcp       = create_tcp_server(want, 16, "", AddressFamily::IPv4);
-        if (!is_valid_socket(tcp)) {
+        const std::uint16_t want = udp_first ? utp_.port() : config_.listen_port;
+        auto tcp = degitx::net::TcpListener::listen(
+            reactor_.loop(), Address{.ip = IpAddress::any(IpFamily::v4), .port = want});
+        const auto bound = tcp ? tcp->local_address() : Result<Address>(tcp.error());
+        if (!bound) {
+            DEGITX_LOG_DEBUG(kLogBtClient, "{}", bound.error().message());
             // Only the UDP-first path has anywhere to go: drop this number and let
             // the next bind choose another. On the last go keep the mux anyway —
             // dialling out still works without a listener.
@@ -100,18 +152,17 @@ void Client::open_listener() {
             utp_.close();
             continue;
         }
-        const std::uint16_t port = std::uint16_t(get_bound_port(tcp));
+        const std::uint16_t port = bound->port;
         // Keep this TCP socket when the pair came up, when a fixed port leaves us
         // nowhere to move, or when this was the last go — running out of attempts
         // must not cost us a listener we already hold. Only a retry that is really
         // going to happen may throw one away.
         if (udp_first || !want_utp || utp_.open(port) || config_.listen_port != 0
             || attempt + 1 == kPairAttempts) {
-            listener_    = tcp;
+            listener_    = std::move(*tcp);
             actual_port_ = port;
             break;
         }
-        close_socket(tcp);
     }
 
     // The matching UDP port was taken — most often by our own DHT, which by mainline
@@ -142,47 +193,54 @@ void Client::open_listener() {
         utp_.set_accept_handler([this](utp::Stream& s) { on_utp_accept(s); });
     }
 
-    if (!is_valid_socket(listener_)) {
+    if (!listener_.is_open()) {
         // Outgoing uTP may well be up, so this is not the end of the session — but
         // nobody can reach us, which is worth an error either way.
         DEGITX_LOG_ERROR(kLogBtClient, "failed to bind listen port {} — inbound peers disabled",
                          config_.listen_port);
         return;
     }
-    set_socket_nonblocking(listener_);
-    reactor_.add(listener_, Interest::read, [this](IoEvents) { on_accept(); });
+    if (const auto watched = listener_.watch(degitx::async::Interest::read,
+                                             [this](IoEvents) { on_accept(); });
+        !watched)
+        DEGITX_LOG_ERROR(kLogBtClient, "{}", watched.error().message());
 
     DEGITX_LOG_INFO(kLogBtClient, "listening on port {}{}", actual_port_,
                     (utp_inbound ? " (TCP + uTP)" : utp_.is_open() ? " (TCP, uTP outgoing only)" : " (TCP)"));
 }
 
 void Client::on_accept() {
+    using degitx::async::Interest;
     for (;;) {
-        // Raw accept so a non-blocking EWOULDBLOCK drain is quiet (accept_client
-        // logs it as an error). nullptr addr: we read the peer address elsewhere.
-        socket_t s = ::accept(listener_, nullptr, nullptr);
-        if (!is_valid_socket(s)) break;  // drained (non-blocking listener)
-        suppress_sigpipe(s);  // not inherited from the listener; raw accept()
+        auto accepted = listener_.try_accept();
+        if (!accepted) {
+            // Out of descriptors, most likely. The listener stays ready, and the loop
+            // would do nothing but try: let it rest.
+            DEGITX_LOG_WARN(kLogBtClient, "{}", accepted.error().message());
+            if (listener_.set_interest(Interest::none))
+                accept_again_ = reactor_.schedule(std::chrono::milliseconds(100), [this] {
+                    static_cast<void>(listener_.set_interest(Interest::read));
+                });
+            return;
+        }
+        if (!*accepted) break;  // no more for now
+        degitx::net::TcpSocket socket = std::move(**accepted);
         // Cap total connections so an inbound flood can't exhaust memory / fds (H3).
         // Keep draining the accept queue, but immediately drop anything over the cap.
         if (connections_.size() >= kMaxConnections) {
             DEGITX_LOG_DEBUG(kLogBtClient, "connection cap {} reached, dropping inbound",
                              kMaxConnections);
-            close_socket(s);
             continue;
         }
-        set_socket_nonblocking(s);
-
         // Remote source endpoint (for logging / PEX). The peer's *listen* port is
         // learned later from its extended handshake; this is the ephemeral source.
         std::string ip;
         std::uint16_t port = 0;
-        if (const auto from = get_peer_address(s)) {
+        if (const auto from = socket.peer_address()) {
             ip   = from->ip.to_string();
             port = from->port;
         }
-
-        adopt_inbound(std::make_unique<TcpPeerLink>(reactor_, s), std::move(ip), port);
+        adopt_inbound(std::make_unique<TcpPeerLink>(std::move(socket)), std::move(ip), port);
     }
 }
 
@@ -292,53 +350,49 @@ bool Client::connect_peer_utp(Torrent& torrent, const PeerList::Address& peer, D
     return true;
 }
 
-void Client::connect_peer_tcp(Torrent& torrent, const PeerList::Address& endpoint, DialOptions enc) {
-    const std::string   ip   = endpoint.ip;
-    const std::uint16_t port = endpoint.port;
-    socket_t s = tcp_connect_start(ip, int(port));
-    if (!is_valid_socket(s)) { torrent.on_connect_failed(ip, port); return; }
-
-    // Capture the info-hash, not a raw Torrent*: the torrent may be removed before
-    // the connect completes, so we re-resolve it (and bail if it's gone) rather
-    // than dereference a dangling pointer (H10). The socket is tracked so a
-    // mid-connect stop() can reclaim it.
-    const InfoHash ih = torrent.info_hash();
-
-    // The connect deadline. Whichever of the two fires first takes the socket out
-    // of pending_connects_; the other then finds it gone and does nothing, so the
-    // fd is closed exactly once and the peer is reported to the torrent once.
-    const TimerId deadline = reactor_.schedule(config_.connect_timeout, [this, s, ih, ip, port] {
-        if (pending_connects_.erase(s) == 0) return;  // the connect already completed
-        reactor_.remove(s);
-        close_socket(s);
-        DEGITX_LOG_DEBUG(kLogBtClient, "connect to {}:{} timed out after {} ms", ip, port,
+void Client::connect_peer_tcp(Torrent& torrent, const PeerList::Address& peer, DialOptions options) {
+    const auto ip = IpAddress::parse(peer.ip);
+    auto socket = ip ? degitx::net::TcpSocket::start_connect(reactor_.loop(), Address{*ip, peer.port})
+                     : Result<degitx::net::TcpSocket>(ip.error());
+    const std::uint64_t id = ++last_dial_;
+    if (!socket || !socket->watch(degitx::async::Interest::write,
+                                  [this, id](IoEvents events) { on_connected(id, events); })) {
+        torrent.on_connect_failed(peer.ip, peer.port);
+        return;
+    }
+    // Whichever of the two comes first, the deadline or the end of the connect, takes
+    // the dial out of dials_, and the other finds it gone.
+    const TimerId deadline = reactor_.schedule(config_.connect_timeout, [this, id] {
+        const auto dial = dials_.extract(id);
+        if (!dial) return;
+        const Dial& late = dial.mapped();
+        DEGITX_LOG_DEBUG(kLogBtClient, "connect to {}:{} timed out after {} ms", late.ip, late.port,
                          config_.connect_timeout.count());
-        auto it = torrents_.find(ih);
-        if (it != torrents_.end()) it->second->on_connect_failed(ip, port);
+        if (Torrent* t = get_torrent(late.info_hash)) t->on_connect_failed(late.ip, late.port);
     });
-    pending_connects_.emplace(s, deadline);
+    dials_.emplace(id, Dial{std::move(*socket), deadline, torrent.info_hash(), peer.ip, peer.port,
+                            options});
+}
 
-    reactor_.add(s, Interest::write, [this, ih, s, ip, port, enc](IoEvents) {
-        auto pending = pending_connects_.find(s);
-        if (pending == pending_connects_.end()) return;  // the deadline already reclaimed it
-        reactor_.cancel(pending->second);
-        pending_connects_.erase(pending);
-        reactor_.remove(s);  // done watching for connect completion
-        auto it = torrents_.find(ih);
-        Torrent* t = (it != torrents_.end()) ? it->second.get() : nullptr;
-        if (tcp_connect_result(s) != 0 || !t) {
-            close_socket(s);
-            if (t) t->on_connect_failed(ip, port);
-            return;
-        }
-        auto pc = std::make_unique<PeerConnection>(reactor_,
-                                                   std::make_unique<TcpPeerLink>(reactor_, s),
-                                                   /*outgoing=*/true, t->info_hash(), peer_id_,
-                                                   t->num_pieces(), t, ip, port, enc);
-        PeerConnection* raw = pc.get();
-        connections_.push_back(std::move(pc));
-        raw->start();
-    });
+void Client::on_connected(std::uint64_t id, IoEvents events) {
+    auto node = dials_.extract(id);
+    if (!node) return;
+    Dial& dial = node.mapped();
+    reactor_.cancel(dial.deadline);
+    Torrent* const t = get_torrent(dial.info_hash);
+    if (t == nullptr) return;  // removed meanwhile
+    if (const auto connected = dial.socket.finish_connect(events); !connected) {
+        DEGITX_LOG_DEBUG(kLogBtClient, "{}:{}: {}", dial.ip, dial.port, connected.error().message());
+        t->on_connect_failed(dial.ip, dial.port);
+        return;
+    }
+    auto pc = std::make_unique<PeerConnection>(reactor_,
+                                               std::make_unique<TcpPeerLink>(std::move(dial.socket)),
+                                               /*outgoing=*/true, t->info_hash(), peer_id_,
+                                               t->num_pieces(), t, dial.ip, dial.port, dial.options);
+    PeerConnection* raw = pc.get();
+    connections_.push_back(std::move(pc));
+    raw->start();
 }
 
 void Client::find_peers_via_dht(const InfoHash& info_hash,
@@ -396,7 +450,8 @@ Torrent* Client::add_torrent_impl(const TorrentInfo& info, const std::string& sa
         return nullptr;
     }
     const InfoHash ih = info.info_hash();
-    if (torrents_.count(ih)) return torrents_[ih].get();
+    if (closing_) return nullptr;
+    if (Torrent* held = held_torrent(ih)) return held;
 
     const std::string path = save_path.empty() ? config_.download_path : save_path;
     auto t = std::make_unique<Torrent>(reactor_, *this, info, path);
@@ -404,8 +459,7 @@ Torrent* Client::add_torrent_impl(const TorrentInfo& info, const std::string& sa
     torrents_.emplace(ih, std::move(t));
     DEGITX_LOG_INFO(kLogBtClient, "added torrent {} \"{}\" → {}", short_hash(ih), info.name(),
                     path);
-    raw->start();
-    return raw;
+    return launch(*raw);
 }
 
 Torrent* Client::add_magnet(const std::string& magnet_uri, const std::string& save_path) {
@@ -423,7 +477,8 @@ Torrent* Client::add_magnet_impl(const std::string& magnet_uri, const std::strin
         return nullptr;
     }
     const InfoHash ih = info->info_hash();
-    if (torrents_.count(ih)) return torrents_[ih].get();
+    if (closing_) return nullptr;
+    if (Torrent* held = held_torrent(ih)) return held;
 
     const std::string path = save_path.empty() ? config_.download_path : save_path;
     auto t = std::make_unique<Torrent>(reactor_, *this, *info, path);
@@ -435,8 +490,7 @@ Torrent* Client::add_magnet_impl(const std::string& magnet_uri, const std::strin
         DEGITX_LOG_INFO(kLogBtClient, "restored resume data for {}", short_hash(ih));
     DEGITX_LOG_INFO(kLogBtClient, "added magnet{}{} → {}", (resume ? " (resumed) " : " "),
                     short_hash(ih), path);
-    raw->start();
-    return raw;
+    return launch(*raw);
 }
 
 Torrent* Client::add_torrent_with_resume(const TorrentInfo& info, const ResumeData& resume,
@@ -448,15 +502,15 @@ Torrent* Client::add_torrent_with_resume_impl(const TorrentInfo& info, const Res
                                               const std::string& save_path) {
     if (!info.is_valid()) return nullptr;
     const InfoHash ih = info.info_hash();
-    if (torrents_.count(ih)) return torrents_[ih].get();
+    if (closing_) return nullptr;
+    if (Torrent* held = held_torrent(ih)) return held;
 
     const std::string path = save_path.empty() ? config_.download_path : save_path;
     auto t = std::make_unique<Torrent>(reactor_, *this, info, path);
     Torrent* raw = t.get();
     torrents_.emplace(ih, std::move(t));
     raw->load_resume_data(resume);  // must precede start()
-    raw->start();
-    return raw;
+    return launch(*raw);
 }
 
 Torrent* Client::add_torrent_for_seeding(const TorrentInfo& info, const std::string& save_path) {
@@ -483,6 +537,25 @@ void Client::remove_torrent(const InfoHash& info_hash, bool /*delete_files*/) {
 }
 
 void Client::remove_torrent_impl(const InfoHash& info_hash) {
+    only_fetched_.erase(info_hash);
+    drop_torrent(info_hash);
+    end_fetches(info_hash, TorrentInfo{}, "the torrent was removed");
+}
+
+Torrent* Client::held_torrent(const InfoHash& info_hash) {
+    Torrent* const held = get_torrent(info_hash);
+    if (held == nullptr || only_fetched_.erase(info_hash) == 0) return held;
+    drop_torrent(info_hash);  // its fetches wait for the one that follows
+    return nullptr;
+}
+
+Torrent* Client::launch(Torrent& torrent) {
+    torrent.start();
+    if (torrent.has_metadata()) on_metadata(torrent);
+    return &torrent;
+}
+
+void Client::drop_torrent(const InfoHash& info_hash) {
     auto it = torrents_.find(info_hash);
     if (it == torrents_.end()) return;
     DEGITX_LOG_INFO(kLogBtClient, "removed torrent {}", short_hash(info_hash));
@@ -502,6 +575,62 @@ void Client::remove_torrent_impl(const InfoHash& info_hash) {
     // left, and letting it run keeps a lookup alive for a hash we no longer hold.
     if (dht_) dht_->cancel_search(info_hash);
     // File deletion is not yet implemented; the torrent's data is left on disk.
+}
+
+// ---- metadata alone ----
+
+void Client::fetch_metadata(const InfoHash& info_hash, std::optional<Address> peer,
+                            std::chrono::milliseconds timeout, MetadataCallback callback) {
+    reactor_.post([=, this] { start_fetch(info_hash, peer, timeout, callback); });
+}
+
+void Client::start_fetch(const InfoHash& info_hash, std::optional<Address> peer,
+                         std::chrono::milliseconds timeout, MetadataCallback callback) {
+    if (!callback) return;
+    if (closing_) return callback(TorrentInfo{}, false, "shutting down");
+    Torrent* t = get_torrent(info_hash);
+    if (t == nullptr) {
+        t = add_magnet_impl("magnet:?xt=urn:btih:" + to_hex(info_hash), "", /*resume=*/false);
+        if (t == nullptr) return callback(TorrentInfo{}, false, "invalid info hash");
+        only_fetched_.insert(info_hash);
+    }
+    if (t->has_metadata()) {
+        const TorrentInfo info = t->torrent_info();  // its own: the callback may remove the torrent
+        return callback(info, true, "");
+    }
+    const std::uint64_t id = ++last_fetch_;
+    const TimerId       late = reactor_.schedule(
+        timeout, [this, id] { end_fetch(id, TorrentInfo{}, "metadata timeout"); });
+    fetches_.emplace(id, Fetch{info_hash, std::move(callback), late});
+    if (peer) t->add_peer(peer->ip.to_string(), peer->port);
+}
+
+void Client::on_metadata(Torrent& torrent) {
+    const InfoHash ih = torrent.info_hash();
+    if (std::none_of(fetches_.begin(), fetches_.end(),
+                     [&](const auto& fetch) { return fetch.second.info_hash == ih; }))
+        return;
+    // Not from here: the torrent may go with its last fetch, and is what is calling.
+    reactor_.post([this, info = torrent.torrent_info()] { end_fetches(info.info_hash(), info, ""); });
+}
+
+void Client::end_fetches(const InfoHash& info_hash, const TorrentInfo& info, const std::string& error) {
+    std::vector<std::uint64_t> ended;
+    for (const auto& [id, fetch] : fetches_)
+        if (fetch.info_hash == info_hash) ended.push_back(id);
+    for (const std::uint64_t id : ended) end_fetch(id, info, error);
+}
+
+void Client::end_fetch(std::uint64_t id, const TorrentInfo& info, const std::string& error) {
+    const auto node = fetches_.extract(id);
+    if (!node) return;
+    const Fetch& fetch = node.mapped();
+    reactor_.cancel(fetch.timeout);
+    const bool last = std::none_of(fetches_.begin(), fetches_.end(), [&](const auto& other) {
+        return other.second.info_hash == fetch.info_hash;
+    });
+    if (last && only_fetched_.erase(fetch.info_hash) != 0) drop_torrent(fetch.info_hash);
+    fetch.callback(info, error.empty(), error);
 }
 
 TorrentStatus Client::torrent_status(const InfoHash& info_hash) {

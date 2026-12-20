@@ -70,6 +70,16 @@ public:
     /// are, rather than being thrown away. Default no-op (no DHT attached).
     virtual void announce_to_dht(const InfoHash& /*info_hash*/, std::uint16_t /*port*/,
                                  std::function<void(const std::string& ip, std::uint16_t port)> /*on_peer*/ = {}) {}
+    /// Announce to each of @p trackers. @p answered runs on the reactor thread for
+    /// every one that answers — possibly after the torrent that asked is gone.
+    virtual void announce_to_trackers(const std::vector<std::string>& /*trackers*/,
+                                      const TrackerRequest& /*request*/,
+                                      const Trackers::Answered& /*answered*/) {}
+    /// Where the torrents' files are read and written.
+    virtual degitx::async::ThreadPool& disk_pool() = 0;
+    /// @p torrent has got its metadata from a peer. It must not be removed before
+    /// this returns.
+    virtual void on_metadata(Torrent& /*torrent*/) {}
 };
 
 class RATS_API Torrent final : public PeerConnection::Observer {
@@ -95,6 +105,7 @@ public:
     bool is_paused() const noexcept { return paused_; }
 
     /// Queue a peer to connect to (deduplicated). Connects promptly if running.
+    /// @p ip is numeric; a host name is refused, with a warning in the log.
     void add_peer(const std::string& ip, std::uint16_t port);
 
     // ---- info / progress ----
@@ -159,13 +170,13 @@ private:
     /// reactor thread — the host marshals it there.
     std::function<void(const std::string&, std::uint16_t)> dht_peer_sink();
 
-    /// Post @p fn to the reactor, guarded by alive_ so it is dropped if this
-    /// torrent has since been destroyed. Disk and tracker completions run on their
-    /// own worker threads and marshal back through here; a completion that a worker
-    /// posts while stop() is joining it can land in the reactor queue *after* the
-    /// torrent is erased, so the raw `this` those callbacks capture would dangle
-    /// (use-after-free). The guard is the only thing keeping that pointer live-safe.
-    void post(std::function<void()> fn);
+    /// What posts to the reactor, guarded by alive_ so that the task is dropped if
+    /// this torrent has since been destroyed. Disk completions come from the pool's
+    /// threads through here, and stop() does not wait for them, so one may come long
+    /// after the torrent is erased: the poster refers to nothing of it but the token.
+    CompletionPoster poster() const;
+    void post(std::function<void()> fn) const { poster()(std::move(fn)); }
+    std::unique_ptr<DiskIo> open_files();
 
     void on_check_complete(Bitfield have);
 
@@ -219,7 +230,7 @@ private:
     static constexpr std::size_t kDiskWriteHighWater = 32 * 1024 * 1024;
 
     /// Liveness token shared with every reactor task this torrent posts (directly
-    /// or via a disk/tracker completion poster). Cleared in the destructor; the
+    /// or via the disk's completion poster). Cleared in the destructor; the
     /// shared_ptr keeps the flag readable after the torrent is gone, so a task
     /// still queued on the reactor drops itself instead of touching freed memory.
     std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
@@ -230,7 +241,6 @@ private:
     std::string                  save_path_;
     std::unique_ptr<PiecePicker>     picker_;
     std::unique_ptr<DiskIo>          disk_;
-    std::unique_ptr<TrackerAnnouncer> trackers_;
     Choker                           choker_;
     State                        state_   = State::Stopped;
     bool                         running_ = false;

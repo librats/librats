@@ -66,7 +66,7 @@ private:
 Node::Node(Transport& transport, const NodeId& self, bool ipv6)
     : transport_(transport), self_(self), ipv6_(ipv6), table_(self), rpc_(transport) {}
 
-void Node::on_datagram(const std::vector<uint8_t>& data, const Address& from, TimePoint now) {
+void Node::on_datagram(ByteView data, const Address& from, TimePoint now) {
     now_ = now;
     if (!dos_.allow(from.ip, now)) return;  // flooding source — ignore
 

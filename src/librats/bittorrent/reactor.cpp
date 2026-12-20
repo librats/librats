@@ -63,28 +63,6 @@ void Reactor::post(Task task) {
     thread_->loop().post([task = std::make_unique<Task>(std::move(task))] { (*task)(); });
 }
 
-bool Reactor::add(socket_t socket, Interest interest, IoCallback callback) {
-    auto watch =
-        thread_->loop().watch(static_cast<async::SocketHandle>(socket), interest,
-                              [callback = std::make_unique<IoCallback>(std::move(callback))](
-                                  IoEvents events) { (*callback)(events); });
-    if (!watch) {
-        DEGITX_LOG_WARN(kLogBtClient, "{}", watch.error().message());
-        return false;
-    }
-    watches_[socket] = *std::move(watch);
-    return true;
-}
-
-bool Reactor::modify(socket_t socket, Interest interest) {
-    const auto it = watches_.find(socket);
-    return it != watches_.end() && it->second.set_interest(interest).has_value();
-}
-
-void Reactor::remove(socket_t socket) {
-    watches_.erase(socket); // a callback that does this itself is kept until it returns
-}
-
 TimerId Reactor::schedule(std::chrono::milliseconds delay, Task callback) {
     const TimerId id = ++last_timer_;
     timers_[id] = thread_->loop().add_timer(

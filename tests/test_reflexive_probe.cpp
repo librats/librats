@@ -2,7 +2,6 @@
 #include "test_status.h"
 #include "test_paths.h"
 
-#include "librats/core/socket.h"
 #include "librats/nat/stun.h"
 #include "librats/node/node.h"
 #include "librats/node/node_context.h"
@@ -10,6 +9,7 @@
 #include "librats/node/runtime.h"
 #include "librats/node/tasks.h"
 #include "test_address.h"
+#include "test_sockets.h"
 
 #include <degitx/async/event_loop.hpp>
 #include <degitx/async/timeout.hpp>
@@ -130,18 +130,16 @@ TEST(ReflexiveProbe, WithoutASocketThereIsNoAnswer) {
 // A node asks a STUN server from its shared datagram socket: on loopback, with
 // no NAT, the server sees it at its own listen port.
 TEST(ReflexiveProbe, ANodeAsksFromItsSharedSocket) {
-    ASSERT_TRUE(init_socket_library());
-    socket_t server = create_udp_socket(0, "127.0.0.1", AddressFamily::IPv4);
-    ASSERT_TRUE(is_valid_socket(server));
-    const Address at = make_address("127.0.0.1", static_cast<uint16_t>(get_bound_port(server)));
+    test::UdpEnd server;
+    const Address at = server.address();
     std::atomic<bool> running{true};
     std::thread serving([&] {
         while (running) {
             Address from;
-            const Bytes request = receive_udp_data(server, 1500, from, 50);
+            const Bytes request = server.receive(from, 50ms);
             if (request.empty()) continue;
             const Bytes reply = answer(request, from);
-            send_udp_data(server, reply, from, AddressFamily::IPv4);
+            server.send(reply, from);
         }
     });
 
@@ -162,5 +160,4 @@ TEST(ReflexiveProbe, ANodeAsksFromItsSharedSocket) {
     }
     running = false;
     serving.join();
-    close_socket(server);
 }

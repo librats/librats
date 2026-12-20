@@ -4,7 +4,7 @@
  * @file transport.h
  * @brief The outbound datagram sink the DHT sends through.
  *
- * The real implementation (Phase 5) owns a UDP socket; tests substitute a mock that
+ * The real implementation (UdpTransport) owns a UDP socket; tests substitute a mock that
  * just records what was sent. Sending is fire-and-forget and must never block — the
  * whole DHT runs on one actor thread.
  */

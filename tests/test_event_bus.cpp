@@ -82,7 +82,7 @@ TEST(ServiceRegistryTest, ProvideResolveReplace) {
 }
 
 // The Node exposes its EventBus; a NetworkChanged emitted on it reaches subscribers
-// (this is the path the NetworkMonitor drives, and that subsystems subscribe to).
+// (this is the path the node drives when the network changes, and that subsystems subscribe to).
 TEST(NodeCoordinationTest, EventsAccessorDeliversNetworkChanged) {
     NodeConfig cfg;
     cfg.enable_listen = false;

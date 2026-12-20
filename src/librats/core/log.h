@@ -31,7 +31,6 @@ DEGITX_LOG_CATEGORY(kLogNoise, "rats.noise");
 // Platform: sockets, interfaces, files, HTTP.
 DEGITX_LOG_CATEGORY(kLogSocket, "rats.socket");
 DEGITX_LOG_CATEGORY(kLogNetwork, "rats.network");
-DEGITX_LOG_CATEGORY(kLogNetmon, "rats.netmon");
 DEGITX_LOG_CATEGORY(kLogFiles, "rats.files");
 DEGITX_LOG_CATEGORY(kLogHttp, "rats.http");
 

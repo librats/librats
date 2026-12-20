@@ -1,10 +1,10 @@
 #include <gtest/gtest.h>
 #include "test_status.h"
 #include "test_paths.h"
+#include "test_sockets.h"
 
 #include "librats/node/node.h"
 #include "librats/core/address.h"
-#include "librats/core/socket.h"
 
 #include <algorithm>
 #include <atomic>
@@ -762,10 +762,8 @@ TEST(NodeTest, RobustAgainstBadInputs) {
 // would succeed and leave the node deaf: on Windows the more specific bind, here another
 // program's 127.0.0.1, gets every datagram that comes over loopback.
 TEST(NodeTest, MovesOffAUdpPortSomebodyElseServes) {
-    ASSERT_TRUE(init_socket_library());
-    socket_t other = create_udp_socket(0, "127.0.0.1", AddressFamily::IPv4);
-    ASSERT_TRUE(is_valid_socket(other));
-    const auto taken = static_cast<uint16_t>(get_bound_port(other));
+    const test::UdpEnd other;
+    const uint16_t taken = other.port();
 
     NodeConfig config = client_config();
     config.enable_listen = true;
@@ -778,7 +776,6 @@ TEST(NodeTest, MovesOffAUdpPortSomebodyElseServes) {
     EXPECT_NE(node.listen_port(), taken);
 
     node.stop();
-    close_socket(other);
 }
 
 // A dual-stack listener ("::") is reachable over BOTH IPv4 and IPv6 loopback on
@@ -803,12 +800,9 @@ TEST(NodeTest, DualStackListenerAcceptsV4AndV6) {
 
     // IPv6 dial reaches the same socket natively. Skip only if the host has no
     // IPv6 loopback at all (rare; then the IPv4 path above already proved dual-stack).
-    const bool have_v6 = [] {
-        socket_t s = create_tcp_server(0, 1, "::1", AddressFamily::IPv6);
-        if (!is_valid_socket(s)) return false;
-        close_socket(s);
-        return true;
-    }();
+    const auto loop = degitx::async::EventLoop::create().value();
+    const bool have_v6 = degitx::net::TcpListener::listen(
+                             *loop, {.ip = IpAddress::loopback(IpFamily::v6), .port = 0}).has_value();
     if (!have_v6) {
         clientV4.stop();
         server.stop();

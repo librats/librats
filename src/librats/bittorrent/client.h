@@ -21,10 +21,13 @@
 #include "librats/bittorrent/utp_manager.h"
 #include "librats/bittorrent/torrent.h"
 #include "librats/bittorrent/torrent_info.h"
+#include "librats/bittorrent/tracker.h"
 #include "librats/bittorrent/types.h"
-#include "librats/core/socket.h"
 #include "librats/core/types.h"
 #include "librats/dht/dht.h"
+
+#include <degitx/async/thread_pool.hpp>
+#include <degitx/net/tcp.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -34,6 +37,8 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <set>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
@@ -114,7 +119,9 @@ public:
     void open();
     /// open() + run the reactor on a background thread.
     void start();
-    /// Stop the reactor (joining its thread) and tear everything down.
+    /// Stop every torrent and the reactor (joining its thread). Returns once what
+    /// was downloaded is on the disk and the trackers know that we are gone, which
+    /// they get two seconds for. Not from a callback of this client's.
     void stop();
 
     bool          is_running()  const noexcept { return opened_; }
@@ -144,6 +151,18 @@ public:
     /// cannot be read or parsed. Convenience over TorrentInfo::from_file + add_torrent.
     Torrent* add_torrent_file(const std::string& path, const std::string& save_path = "");
     Torrent* get_torrent(const InfoHash& info_hash);
+
+    /// Called once with the metadata of a torrent, or with an empty one and why not.
+    /// On the reactor thread: it must neither block nor stop the client.
+    using MetadataCallback =
+        std::function<void(const TorrentInfo& info, bool success, const std::string& error)>;
+    /// Get the info dict of a torrent (BEP 9) from its peers: from @p peer if given,
+    /// and from those the DHT knows. A torrent that is not here is only here for as
+    /// long as this takes, and is not downloaded; one that is here stays. Adding the
+    /// torrent meanwhile is fine, and the callback still comes. Any thread.
+    void     fetch_metadata(const InfoHash& info_hash, std::optional<Address> peer,
+                            std::chrono::milliseconds timeout, MetadataCallback callback);
+
     void     remove_torrent(const InfoHash& info_hash, bool delete_files = false);
     std::vector<Torrent*> torrents();
     /// Persist resume data for every torrent to its default path.
@@ -172,7 +191,7 @@ public:
     /// Outbound connects still waiting on the TCP handshake. Reactor-thread only;
     /// exposed so a caller (and the tests for the connect deadline) can see that a
     /// dead address is actually being reclaimed rather than held forever.
-    std::size_t   num_pending_connects() const noexcept { return pending_connects_.size(); }
+    std::size_t   num_pending_connects() const noexcept { return dials_.size(); }
     std::size_t   total_peers()  const;
     /// Swarm-wide transfer rates in bytes/sec, sampled once per second by the
     /// housekeeping timer. Atomic so they can be read from another thread.
@@ -191,6 +210,10 @@ public:
                                      std::function<void(const std::string& ip, std::uint16_t port)> on_peer) override;
     void          announce_to_dht(const InfoHash& info_hash, std::uint16_t port,
                                   std::function<void(const std::string& ip, std::uint16_t port)> on_peer = {}) override;
+    void          announce_to_trackers(const std::vector<std::string>& trackers, const TrackerRequest& request,
+                                       const Trackers::Answered& answered) override;
+    degitx::async::ThreadPool& disk_pool() override;
+    void          on_metadata(Torrent& torrent) override;
 
     /// Largest number of peer connections (in + out) the session will hold at once.
     /// Beyond this, inbound sockets are accepted and immediately closed so a flood
@@ -210,6 +233,11 @@ private:
     /// falls back to TCP.
     bool connect_peer_utp(Torrent& torrent, const PeerList::Address& peer, DialOptions opts);
     void connect_peer_tcp(Torrent& torrent, const PeerList::Address& peer, DialOptions opts);
+    void on_connected(std::uint64_t dial, IoEvents events);
+    /// Everything stop() undoes on the reactor. @p idle is called once the trackers
+    /// have been told, which may be at once.
+    void close_all(std::function<void()> idle);
+    Trackers& trackers();
     /// Should this dial be obfuscated? Policy decides outright unless it is
     /// Enabled, in which case the peer's own alternation does.
     bool dial_encrypted(bool prefer_encrypted) const noexcept;
@@ -245,17 +273,36 @@ private:
     Torrent* add_torrent_with_resume_impl(const TorrentInfo& info, const ResumeData& resume,
                                           const std::string& save_path);
     void     remove_torrent_impl(const InfoHash& info_hash);
+    void     drop_torrent(const InfoHash& info_hash);
+    /// The torrent of that hash, if it is here to stay. One that only a
+    /// fetch_metadata() brought here makes room for the one about to be added.
+    Torrent* held_torrent(const InfoHash& info_hash);
+    /// Start a torrent just put into torrents_.
+    Torrent* launch(Torrent& torrent);
+
+    void start_fetch(const InfoHash& info_hash, std::optional<Address> peer,
+                     std::chrono::milliseconds timeout, MetadataCallback callback);
+    /// End the fetches of a hash: with @p info, or with @p error where it is empty.
+    void end_fetches(const InfoHash& info_hash, const TorrentInfo& info, const std::string& error);
+    void end_fetch(std::uint64_t id, const TorrentInfo& info, const std::string& error);
 
     Reactor       reactor_;
+    /// For the files of all torrents, and for the names of trackers. Started when
+    /// first needed; they go before the reactor, which their work reports to.
+    std::unique_ptr<degitx::async::ThreadPool> disk_pool_;
+    std::unique_ptr<degitx::async::ThreadPool> lookups_;
+    std::unique_ptr<Trackers>                  trackers_;
     Config        config_;
     /// The one shared UDP socket every uTP peer rides, bound to the same port as
     /// the TCP listener (see open_listener). Empty of streams — and cheap — when
     /// uTP is switched off on both sides.
     utp::Manager  utp_;
     PeerId        peer_id_;
-    socket_t      listener_     = RATS_INVALID_SOCKET;
+    degitx::net::TcpListener listener_;
     std::uint16_t actual_port_  = 0;
     bool          opened_       = false;
+    bool          closing_      = false;  ///< stop() is under way: nothing is added any more
+    TimerId       accept_again_ = kInvalidTimerId;
     TimerId       reap_timer_   = kInvalidTimerId;
 
     DhtClient*    dht_ = nullptr;   ///< external, non-owning
@@ -276,12 +323,27 @@ private:
 
     std::map<InfoHash, std::unique_ptr<Torrent>>      torrents_;
     std::vector<std::unique_ptr<PeerConnection>>      connections_;
-    /// Outbound sockets still waiting for connect() to complete, each mapped to the
-    /// timer that abandons it at Config::connect_timeout. Tracked so a mid-connect
-    /// stop() can close them, so the completion looks the torrent up by info-hash
-    /// rather than holding a raw Torrent* that may have been removed, and so the
-    /// deadline and the completion can each tell whether the other got there first.
-    std::unordered_map<socket_t, TimerId>             pending_connects_;
+    /// An outbound TCP connect that has not ended yet. The torrent is named by its
+    /// hash: it may be removed meanwhile.
+    struct Dial {
+        degitx::net::TcpSocket socket;
+        TimerId                deadline = kInvalidTimerId;  ///< Config::connect_timeout
+        InfoHash               info_hash{};
+        std::string            ip;
+        std::uint16_t          port = 0;
+        DialOptions            options;
+    };
+    std::unordered_map<std::uint64_t, Dial> dials_;
+    std::uint64_t                           last_dial_ = 0;
+
+    struct Fetch {
+        InfoHash         info_hash{};
+        MetadataCallback callback;
+        TimerId          timeout = kInvalidTimerId;
+    };
+    std::map<std::uint64_t, Fetch> fetches_;       ///< in the order they were asked for
+    std::uint64_t                  last_fetch_ = 0;
+    std::set<InfoHash>             only_fetched_;  ///< torrents here for their metadata alone
 
     // Rate sampling (updated on the reactor thread once per second).
     std::atomic<std::uint64_t>            down_rate_{0};

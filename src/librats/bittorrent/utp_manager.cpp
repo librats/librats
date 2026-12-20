@@ -3,6 +3,8 @@
 #include "librats/core/log.h"
 
 #include <algorithm>
+#include <array>
+#include <span>
 #include <degitx/core/random.hpp>
 #include <degitx/sys/random.hpp>
 
@@ -32,26 +34,30 @@ Manager::~Manager() {
 
 bool Manager::open(std::uint16_t port, const std::string& bind_address) {
     if (is_open()) return true;
-    // Exclusive, and this is the one place in the library where that matters. The
-    // port we want by protocol is the torrent port, which the DHT is very often
-    // already serving on UDP — mainline BitTorrent puts them on one number. A
-    // Shared bind succeeds there and then the two sockets split the datagrams
-    // between them: every uTP answer that lands on the DHT socket is a dial that
-    // times out for no visible reason, and every KRPC reply that lands here is a
-    // DHT query that goes unanswered. Failing instead lets the caller take a port
-    // that is really ours.
-    socket_ = create_udp_socket(int(port), bind_address, AddressFamily::IPv4,
-                                UdpPortMode::Exclusive);
-    if (!is_valid_socket(socket_)) return false;
-    set_socket_nonblocking(socket_);
-    port_ = std::uint16_t(get_bound_port(socket_));
-    if (!reactor_.add(socket_, Interest::read, [this](IoEvents) { on_readable(); })) {
-        close_socket(socket_);
-        socket_ = RATS_INVALID_SOCKET;
-        port_   = 0;
+    // The socket has the port to itself. The one we want by protocol is the torrent
+    // port, which the DHT is very often already serving on UDP — mainline BitTorrent
+    // puts them on one number. Sharing it would split the datagrams between the two:
+    // every uTP answer that lands on the DHT socket is a dial that times out for no
+    // visible reason, and every KRPC reply that lands here is a DHT query that goes
+    // unanswered. Failing instead lets the caller take a port that is really ours.
+    Address address{.ip = IpAddress::any(IpFamily::v4), .port = port};
+    if (!bind_address.empty()) {
+        const auto ip = IpAddress::parse(bind_address);
+        if (!ip) return false;
+        address.ip = *ip;
+    }
+    auto socket = degitx::net::UdpSocket::bind(reactor_.loop(), address);
+    if (!socket) return false;
+    const auto bound = socket->local_address();
+    if (!bound) return false;
+    if (const auto watched = socket->watch(degitx::async::Interest::read,
+                                           [this](IoEvents) { on_readable(); });
+        !watched) {
+        DEGITX_LOG_WARN(kLogBtUtp, "{}", watched.error().message());
         return false;
     }
-    tick_timer_ = reactor_.schedule(kTickInterval, [this] { tick(); });
+    socket_ = std::move(*socket);
+    port_   = bound->port;
     DEGITX_LOG_INFO(kLogBtUtp, "uTP listening on UDP port {}", port_);
     return true;
 }
@@ -61,11 +67,7 @@ void Manager::close() {
         reactor_.cancel(tick_timer_);
         tick_timer_ = kInvalidTimerId;
     }
-    if (is_valid_socket(socket_)) {
-        reactor_.remove(socket_);
-        close_socket(socket_);
-        socket_ = RATS_INVALID_SOCKET;
-    }
+    socket_.close();
     port_ = 0;
     deferred_.clear();
     streams_.clear();
@@ -74,11 +76,11 @@ void Manager::close() {
 // ---- Host --------------------------------------------------------------------
 
 void Manager::utp_send(const Address& to, const std::uint8_t* data, std::size_t len) {
-    if (!is_valid_socket(socket_)) return;
+    if (!socket_.is_open()) return;
     // A datagram that will not fit in the socket's send buffer is simply dropped:
     // that is exactly what a congested link does to it a hop later, and the stream's
     // retransmission timer is already the recovery path for it.
-    send_udp_to(socket_, data, len, to, AddressFamily::IPv4);
+    static_cast<void>(socket_.try_send_to(ByteView(data, len).as_bytes(), to));
 }
 
 void Manager::utp_defer_ack(Stream& s) {
@@ -112,6 +114,7 @@ Stream* Manager::connect(const Address& to) {
     auto    s   = std::make_unique<Stream>(*this, recv_id, std::uint16_t(recv_id + 1));
     Stream* raw = s.get();
     streams_.emplace(recv_id, std::move(s));
+    keep_ticking();
     raw->connect(to, Stream::Clock::now());
     return raw;
 }
@@ -126,19 +129,20 @@ void Manager::release(Stream& s) {
 // ---- I/O ---------------------------------------------------------------------
 
 void Manager::on_readable() {
-    std::uint8_t buf[kMaxRecvDatagram];
-    const auto   now = Stream::Clock::now();
+    std::array<std::byte, kMaxRecvDatagram> buffer;
+    const auto now = Stream::Clock::now();
 
     for (int i = 0; i < kMaxRecvPerWakeup; ++i) {
-        Address              from;
-        const std::ptrdiff_t n = recv_udp_from(socket_, buf, sizeof(buf), from);
-        if (n == kUdpRecvWouldBlock) break;
-        // kUdpRecvError covers an ICMP unreachable for some *other* destination,
-        // reported against the shared socket. It says nothing about this socket, so
-        // keep draining rather than dropping every peer over one dead address.
-        if (n == kUdpRecvError) continue;
-        if (n < std::ptrdiff_t(kHeaderSize)) continue;
-        handle_datagram(buf, std::size_t(n), from, now);
+        const auto datagram = socket_.try_receive_from(buffer);
+        if (!datagram) {
+            DEGITX_LOG_DEBUG(kLogBtUtp, "{}", datagram.error().message());
+            break;
+        }
+        if (!*datagram) break;  // no more for now
+        if ((*datagram)->size < kHeaderSize) continue;
+        const ByteView packet = to_uint8(std::span<const std::byte>(buffer).first((*datagram)->size));
+        handle_datagram(packet.data(), packet.size(), (*datagram)->from, now);
+        if (!socket_.is_open()) return;  // closed by what it brought
     }
 
     flush_deferred_acks(now);
@@ -177,6 +181,7 @@ void Manager::handle_datagram(const std::uint8_t* data, std::size_t len, const A
     auto                s       = std::make_unique<Stream>(*this, recv_id, send_id);
     Stream*             raw     = s.get();
     streams_.emplace(recv_id, std::move(s));
+    keep_ticking();
 
     if (!raw->on_packet(data, len, from, now)) {
         // The SYN did not survive the stream's own checks; drop the stream again
@@ -203,6 +208,7 @@ void Manager::flush_deferred_acks(Stream::Clock::time_point now) {
 }
 
 void Manager::tick() {
+    tick_timer_ = kInvalidTimerId;
     const auto now = Stream::Clock::now();
 
     // Snapshot first: a stream's timeout fires its observer, which may close a
@@ -215,8 +221,12 @@ void Manager::tick() {
 
     flush_deferred_acks(now);
     reap(now);
+    keep_ticking();
+}
 
-    tick_timer_ = reactor_.schedule(kTickInterval, [this] { tick(); });
+void Manager::keep_ticking() {
+    if (tick_timer_ == kInvalidTimerId && !streams_.empty())
+        tick_timer_ = reactor_.schedule(kTickInterval, [this] { tick(); });
 }
 
 void Manager::reap(Stream::Clock::time_point now) {

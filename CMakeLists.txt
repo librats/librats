@@ -268,8 +268,6 @@ endif()
 # Define library sources, grouped by subsystem (mirrors the src/librats/ layout)
 set(LIBRARY_SOURCES
 # core/ — sockets, platform I/O multiplexing, reactor primitives
-    src/librats/core/socket.h
-    src/librats/core/socket.cpp
     src/librats/core/io_events.h
     src/librats/core/bytes.h
     src/librats/core/address.h
@@ -286,10 +284,6 @@ set(LIBRARY_SOURCES
     src/librats/core/network.cpp
 
 # util/ — HTTP, network change detection, directory walks, version
-    src/librats/util/http.h
-    src/librats/util/http.cpp
-    src/librats/util/network_monitor.h
-    src/librats/util/network_monitor.cpp
     src/librats/util/file_tree.h
     src/librats/util/file_tree.cpp
     src/librats/util/version.cpp
@@ -447,8 +441,6 @@ set(LIBRARY_SOURCES
     src/librats/dht/node.cpp
     src/librats/dht/udp_transport.h
     src/librats/dht/udp_transport.cpp
-    src/librats/dht/dht_runner.h
-    src/librats/dht/dht_runner.cpp
     src/librats/dht/persistence.h
     src/librats/dht/persistence.cpp
 
@@ -642,11 +634,6 @@ if(NOT HAVE_BUILTIN_ATOMIC64)
     target_link_libraries(rats PUBLIC atomic)
 endif()
 
-# Link networking libraries
-if(WIN32)
-    target_link_libraries(rats PUBLIC ws2_32 iphlpapi bcrypt advapi32)
-endif()
-
 # Android can be built two ways, and only one of them sets CMake's ANDROID variable:
 # through the NDK's android.toolchain.cmake (sets ANDROID / ANDROID_PLATFORM), or by
 # simply pointing CC/CXX at the NDK's <triple><api>-clang wrappers, which is what the
@@ -804,12 +791,10 @@ if(RATS_BUILD_TESTS)
     
     # Create test source list
     set(TEST_SOURCES
-        tests/test_socket.cpp
         tests/test_address.cpp
         tests/test_address_codec.cpp
         tests/test_dns_message.cpp
         tests/test_network.cpp
-        tests/test_http.cpp
         tests/test_dht.cpp
         tests/test_dht_krpc.cpp
         tests/test_dht_id.cpp
@@ -835,7 +820,6 @@ if(RATS_BUILD_TESTS)
         tests/test_portmap.cpp
         tests/test_port_mapping_service.cpp
 # Network change detection tests
-        tests/test_network_monitor.cpp
 # Buffer utilities for file transfer and bittorrent
 # Wire framing, reactor transport, node + subsystems
         tests/test_frame.cpp

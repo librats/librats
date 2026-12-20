@@ -3,7 +3,6 @@
 #include <gmock/gmock.h>
 #include "librats/dht/dht.h"
 #include "librats/dht/persistence.h"
-#include "librats/core/socket.h"
 #include "test_files.h"
 #include "test_address.h"
 #include <thread>
@@ -21,14 +20,6 @@ using namespace librats;
 
 class DhtTest : public ::testing::Test {
 protected:
-    void SetUp() override {
-        init_socket_library();
-    }
-
-    void TearDown() override {
-        cleanup_socket_library();
-    }
-
     NodeId create_test_node_id(uint8_t value) {
         NodeId id;
         id.fill(value);

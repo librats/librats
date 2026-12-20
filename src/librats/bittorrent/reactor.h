@@ -8,12 +8,10 @@
 // Other threads reach in only through post(); everything else belongs to the loop's thread, or to
 // the owner while the loop is not running.
 //
-// A thin layer over degitx::async::EventLoop, for code that names sockets by descriptor and timers
-// by id.
+// A thin layer over degitx::async::EventLoop, for code that names timers by id. Sockets and tasks
+// use loop() itself.
 
-#include "librats/core/io_events.h"
 #include "librats/core/result.h"
-#include "librats/core/socket.h"
 #include "librats/core/types.h"
 #include "librats/util/rats_export.h"
 
@@ -28,12 +26,9 @@
 
 namespace librats::bittorrent {
 
-using degitx::async::Interest;
-
 class RATS_API Reactor {
 public:
     using Task = std::function<void()>;
-    using IoCallback = std::function<void(IoEvents events)>;
 
     Reactor();
     Reactor(const Reactor&) = delete;
@@ -54,17 +49,13 @@ public:
     // tests, instead of start().
     void run_one(int timeout_ms);
 
+    [[nodiscard]] degitx::async::EventLoop& loop() const noexcept { return thread_->loop(); }
+
     [[nodiscard]] bool running() const noexcept { return running_.load(); }
     [[nodiscard]] bool on_reactor_thread() const noexcept;
 
     // Runs `task` on the loop's thread. From any thread.
     void post(Task task);
-
-    // Calls `callback` while `socket` is ready for `interest`. remove() it before closing it, also
-    // from inside the callback. False if the system refuses.
-    bool add(socket_t socket, Interest interest, IoCallback callback);
-    bool modify(socket_t socket, Interest interest);
-    void remove(socket_t socket);
 
     // Runs `callback` once, after `delay`. cancel() is safe for a timer that has run.
     TimerId schedule(std::chrono::milliseconds delay, Task callback);
@@ -73,7 +64,6 @@ public:
 private:
     Status status_;
     std::unique_ptr<degitx::async::LoopThread> thread_; // before what is registered with its loop
-    std::unordered_map<socket_t, degitx::async::Watch> watches_;
     std::unordered_map<TimerId, degitx::async::Timer> timers_;
     TimerId last_timer_ = kInvalidTimerId;
     std::atomic<bool> running_{false};

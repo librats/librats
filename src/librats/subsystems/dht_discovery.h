@@ -4,9 +4,8 @@
  * @file dht_discovery.h
  * @brief Peer discovery via the Kademlia DHT — a thin adapter, not a rewrite.
  *
- * Wraps the existing, well-tested DhtClient (src/dht.h) as a Subsystem WITHOUT
- * modifying it. On start it brings up DhtClients (their own UDP sockets + threads),
- * then periodically announces our TCP listen port under a discovery hash and
+ * Wraps DhtClient (dht/dht.h) as a Subsystem. On start it brings up DhtClients (a UDP
+ * socket and a thread each), then, as a task of the node's control loop, periodically announces our TCP listen port under a discovery hash and
  * searches that hash, dialing any peers it finds through the node. The discovery
  * hash namespaces peers of the same application (same key → same hash).
  *
@@ -67,13 +66,11 @@
 
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <cstdint>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
-#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -105,7 +102,7 @@ public:
         /// Re-announce cadence. Kept at ~⅓ of the peer TTL (librats stores announced peers
         /// for 30 min, libtorrent ~45 min) so we stay findable with a comfortable margin
         /// even if an announce or two is lost — libtorrent's own default is 15 min. A fresh
-        /// node still announces immediately at startup regardless of this value (see loop()).
+        /// node still announces immediately at startup regardless of this value (see discover()).
         std::chrono::milliseconds announce_interval{600000};  // 10 min
 
         /// Ask STUN where we are: the public IP seeds the DHT node id per BEP 42
@@ -237,15 +234,16 @@ public:
     static InfoHash hash_for_key(const std::string& key);
 
 private:
-    void loop();
+    /// Announces and searches the keys, and punches whom that found. A task of
+    /// the node's control loop, as the next two are.
+    degitx::async::Task<void> discover();
     /// Asks STUN at start, every so often, and at once when the network changed.
-    /// A task of the node's control loop.
     degitx::async::Task<void> watch_public_address();
     /// Asks once: → set_external_ip on each client, and the shared socket's
     /// port. Whether a server answered.
     degitx::async::Task<bool> ask_where_we_are();
-    /// Holds the loop thread while STUN is asked where we are now.
-    void wait_for_public_address();
+    /// Waits while STUN is asked where we are now; an error once cancelled.
+    degitx::async::Task<Status> public_address_known();
     void on_peers(const std::vector<Address>& peers, const InfoHash& info_hash);
     /// Whether `hash` is a key's that is searched now: who its lookups hand
     /// back is dialed.
@@ -254,7 +252,7 @@ private:
     /// where their packets come from — over UDP the endpoint a peer behind a
     /// NAT announces, which those addresses need not hold.
     std::vector<Address> connected_addresses() const;
-    /// Punch what is due in its first stretch (Redials::due()). Loop thread.
+    /// Punch what is due in its first stretch (Redials::due()).
     void punch_due(std::chrono::steady_clock::time_point now);
     /// The port peers are to dial us at over IPv4, or IPv6.
     uint16_t announced_port(bool v6 = false) const;
@@ -262,13 +260,13 @@ private:
     /// Bring up one family's DhtClient (bind only). Returns nullptr if it
     /// could not bind/start, so the caller can run on whatever family did come up.
     Result<std::unique_ptr<DhtClient>> make_client(AddressFamily family);
-    /// Hand each client its seeds. Loop thread: a seed named by its host is
-    /// resolved there, and a resolver can take seconds — on the thread that
-    /// called start() (an application's UI thread) that was an ANR on Android.
-    void bootstrap_clients();
+    /// Hand a client its seeds. Their names are looked up on the pool: a resolver
+    /// can take seconds.
+    degitx::async::Task<void> bootstrap(DhtClient& client);
+    /// The same for each client, or for those that know no node.
+    degitx::async::Task<void> bootstrap_clients(bool only_lost);
 
-    /// Wake the loop for a flag just set: under wait_mutex_, so that the wake
-    /// cannot fall between the loop's check of its flags and its sleep.
+    /// Wake discover() for a flag just set. Any thread.
     void wake();
 
     /// This host's interfaces' addresses, read anew (start, a network changed).
@@ -300,7 +298,6 @@ private:
     std::unique_ptr<DhtClient> dht_;    ///< IPv4 Kademlia network
     std::unique_ptr<DhtClient> dht6_;   ///< IPv6 Kademlia network (BEP 32)
 
-    std::thread             thread_;
     std::atomic<bool>       running_{false};
     std::atomic<bool>       recover_pending_{false};  ///< network changed: announce anew
     std::atomic<bool>       announce_pending_{false}; ///< the port to announce changed
@@ -314,8 +311,6 @@ private:
     std::vector<IpAddress>  own_local_;   ///< this host's, loopback too (under own_mutex_)
     std::optional<IpAddress> own_seen_;   ///< where STUN sees us (under own_mutex_)
     std::optional<IpAddress> own_mapped_; ///< the router's that forwards a port (under own_mutex_)
-    std::mutex              wait_mutex_;
-    std::condition_variable wake_;
 
     std::mutex dialed_mutex_;
     Redials    dialed_;  ///< under dialed_mutex_
@@ -323,6 +318,7 @@ private:
     // The control loop's.
     Runtime*                runtime_ = nullptr;
     degitx::async::Event    ask_again_;
+    degitx::async::Event    changed_;                 ///< one of the flags above
     bool                    mapping_checked_ = false; ///< a second STUN server asked
     std::optional<Address>  last_seen_;               ///< STUN's last answer
     std::optional<Tasks>    tasks_;                   ///< while running

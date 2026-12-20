@@ -1,6 +1,5 @@
 // ReconnectionService and its PeerBook.
 
-#include "librats/core/socket.h"
 #include "librats/node/host_events.h"
 #include "librats/node/node.h"
 #include "librats/node/node_context.h"
@@ -28,6 +27,7 @@
 #include "test_manual_loop.h"
 #include "test_meddled_network.h"
 #include "test_paths.h"
+#include "test_sockets.h"
 #include "test_status.h"
 
 using namespace librats;
@@ -547,21 +547,13 @@ namespace {
 /// way — the network gone, with neither end told.
 class UdpPath {
 public:
-    explicit UdpPath(uint16_t to)
-        : to_(*Address::parse("127.0.0.1:" + std::to_string(to))),
-          front_(create_udp_socket(0, "127.0.0.1", AddressFamily::IPv4, UdpPortMode::Exclusive)),
-          back_(create_udp_socket(0, "127.0.0.1", AddressFamily::IPv4, UdpPortMode::Exclusive)),
-          thread_([this] { run(); }) {}
+    explicit UdpPath(uint16_t to) : to_(test::on_loopback(to)), thread_([this] { run(); }) {}
     ~UdpPath() {
         running_ = false;
         thread_.join();
-        close_socket(front_);
-        close_socket(back_);
     }
 
-    Address address() const {
-        return *Address::parse("127.0.0.1:" + std::to_string(get_bound_port(front_)));
-    }
+    Address address() const { return front_.address(); }
 
     std::atomic<bool> dead{false};
 
@@ -571,19 +563,19 @@ private:
         while (running_) {
             bool moved = false;
             Address from;
-            std::vector<uint8_t> out = receive_udp_data(front_, 65536, from, 0);
+            const Bytes out = front_.receive(from, 0ms);
             if (!out.empty()) {
                 moved = true;
                 client = from;
                 if (!dead) {
-                    send_udp_data(back_, out, to_, AddressFamily::IPv4);
+                    back_.send(out, to_);
                 }
             }
-            std::vector<uint8_t> in = receive_udp_data(back_, 65536, from, 0);
+            const Bytes in = back_.receive(from, 0ms);
             if (!in.empty()) {
                 moved = true;
                 if (!dead && client.port != 0) {
-                    send_udp_data(front_, in, client, AddressFamily::IPv4);
+                    front_.send(in, client);
                 }
             }
             if (!moved) {
@@ -593,8 +585,8 @@ private:
     }
 
     const Address to_;
-    const socket_t front_;
-    const socket_t back_;
+    test::UdpEnd front_;
+    test::UdpEnd back_;
     std::atomic<bool> running_{true};
     std::thread thread_;
 };

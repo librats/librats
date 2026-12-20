@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include <degitx/async/thread_pool.hpp>
+
 #include "librats/bittorrent/disk_io.h"
 #include "librats/bittorrent/torrent_info.h"
 #include "bt_test_torrent.h"
@@ -95,6 +97,8 @@ protected:
     }
 
     std::string dir_;
+    std::unique_ptr<degitx::async::ThreadPool> pool_ =
+        degitx::async::ThreadPool::create({.workers = 2}).value();
 };
 
 } // namespace
@@ -102,7 +106,7 @@ protected:
 TEST_F(BtDiskIo, SingleFileWriteReadHashCheck) {
     Bytes data = make_data(32768 * 2 + 5000);  // 3 pieces (2 full + short)
     TorrentInfo info = single_file_info("payload.bin", data, 32768);
-    ThreadedDiskIo disk(info, dir_, /*poster=*/{}, {/*num_threads=*/3});
+    ThreadedDiskIo disk(*pool_, info, dir_);
 
     write_all(disk, info, data);
 
@@ -138,7 +142,7 @@ TEST_F(BtDiskIo, MultiFileWritesToCorrectFiles) {
     Bytes data = make_data(35000);
     TorrentInfo info = multi_file_info(
         "mydir", {{"a.bin", 10000}, {"b.bin", 20000}, {"c.bin", 5000}}, data, 16384);
-    ThreadedDiskIo disk(info, dir_, {}, {2});
+    ThreadedDiskIo disk(*pool_, info, dir_);
 
     write_all(disk, info, data);
 
@@ -166,7 +170,7 @@ TEST_F(BtDiskIo, MultiFileWritesToCorrectFiles) {
 TEST_F(BtDiskIo, CheckFilesDetectsMissingPieces) {
     Bytes data = make_data(16384 * 4);  // 4 pieces
     TorrentInfo info = single_file_info("f.bin", data, 16384);
-    ThreadedDiskIo disk(info, dir_, {}, {2});
+    ThreadedDiskIo disk(*pool_, info, dir_);
 
     // Write only pieces 0 and 2.
     for (std::uint32_t p : {0u, 2u}) {
@@ -191,7 +195,7 @@ TEST_F(BtDiskIo, CheckFilesDetectsMissingPieces) {
 TEST_F(BtDiskIo, CheckFilesTrustsResumeBitsWithoutHashing) {
     Bytes data = make_data(16384 * 3);
     TorrentInfo info = single_file_info("f.bin", data, 16384);
-    ThreadedDiskIo disk(info, dir_, {}, {1});
+    ThreadedDiskIo disk(*pool_, info, dir_);
 
     // Nothing is on disk, but a trusted-have with all bits set is taken at face
     // value (fast resume) — no read, no hash.
@@ -204,7 +208,7 @@ TEST_F(BtDiskIo, CheckFilesTrustsResumeBitsWithoutHashing) {
 TEST_F(BtDiskIo, ProgressReportsEveryPiece) {
     Bytes data = make_data(16384 * 3);
     TorrentInfo info = single_file_info("f.bin", data, 16384);
-    ThreadedDiskIo disk(info, dir_, {}, {1});
+    ThreadedDiskIo disk(*pool_, info, dir_);
 
     std::atomic<std::uint32_t> last{0};
     std::promise<Bitfield> pr;
@@ -239,7 +243,7 @@ TEST_F(BtDiskIo, KeepsWhatIsThereOfAFilePastTwoGiB) {
         ASSERT_OK(file->write_at(0, std::as_bytes(std::span(first))));
     }
 
-    ThreadedDiskIo disk(info, dir_, /*poster=*/{}, {/*num_threads=*/1});
+    ThreadedDiskIo disk(*pool_, info, dir_);
     std::promise<bool> written;
     disk.async_write(1, 0, make_data(kBlockSize), [&](bool ok) { written.set_value(ok); });
     ASSERT_TRUE(written.get_future().get());
@@ -257,7 +261,7 @@ TEST_F(BtDiskIo, ExtendsAShortFileAndKeepsItsStart) {
     const std::string path = dir_ + "/payload.bin";
     ASSERT_OK(librats::test::write_file(path, {data.data(), 16384}));
 
-    ThreadedDiskIo disk(info, dir_, /*poster=*/{}, {/*num_threads=*/1});
+    ThreadedDiskIo disk(*pool_, info, dir_);
     std::promise<bool> written;
     disk.async_write(2, 0, Bytes(data.begin() + 32768, data.end()), [&](bool ok) { written.set_value(ok); });
     ASSERT_TRUE(written.get_future().get());
@@ -266,4 +270,59 @@ TEST_F(BtDiskIo, ExtendsAShortFileAndKeepsItsStart) {
     expected.resize(32768, 0);
     expected.insert(expected.end(), data.begin() + 32768, data.end());
     EXPECT_EQ(librats::test::read_file(path), expected);
+}
+
+// A torrent removed is not waited for: what it had asked to be written is written all the same, and
+// nobody is called.
+TEST_F(BtDiskIo, FinishesItsWritesWithoutItsOwner) {
+    const Bytes data = make_data(16384 * 8);
+    const TorrentInfo info = single_file_info("f.bin", data, 16384);
+    std::atomic<int> told{0};
+    std::promise<void> go;
+    std::shared_future<void> started = go.get_future().share();
+    for (int i = 0; i < 2; ++i) pool_->submit([started] { started.wait(); });  // both workers
+    {
+        ThreadedDiskIo disk(*pool_, info, dir_);
+        for (std::uint32_t p = 0; p < 8; ++p)
+            disk.async_write(p, 0, Bytes(data.data() + p * 16384, data.data() + (p + 1) * 16384),
+                             [&](bool) { ++told; });
+        EXPECT_EQ(disk.queued_write_bytes(), data.size());
+    }
+    go.set_value();
+    pool_.reset();  // does what it was given first
+    EXPECT_EQ(librats::test::read_file(dir_ + "/f.bin"), data);
+    EXPECT_EQ(told.load(), 0);
+}
+
+// A check of a large torrent takes the pool in steps, and ends with its torrent.
+TEST_F(BtDiskIo, ACheckLetsOthersInAndEndsWithItsOwner) {
+    constexpr std::uint32_t kPiece = 1u << 20;
+    const Bytes data = make_data(kPiece * 32);
+    const TorrentInfo info = single_file_info("f.bin", data, kPiece);
+    ASSERT_OK(librats::test::write_file(dir_ + "/f.bin", data));
+    const auto one = degitx::async::ThreadPool::create({.workers = 1}).value();
+    std::atomic<std::uint32_t> checked{0};
+    std::promise<void> done;
+    auto held = std::make_shared<int>(0);  // for as long as there is work for this torrent
+    const std::weak_ptr<int> working = held;
+    {
+        ThreadedDiskIo disk(*one, info, dir_,
+                            [held = std::move(held)](std::function<void()> tell) { tell(); });
+        std::promise<void> stepped;
+        std::shared_future<void> first = stepped.get_future().share();
+        disk.async_check_files(Bitfield{},
+                               [&, first](std::uint32_t piece, std::uint32_t) {
+                                   first.wait();
+                                   checked = piece;
+                               },
+                               nullptr);
+        one->submit([&] { done.set_value(); });  // after the first step
+        stepped.set_value();
+        done.get_future().wait();
+        EXPECT_LE(checked.load(), 8u) << "the whole torrent went first";
+    }
+    std::promise<void> left;
+    one->submit([&] { left.set_value(); });  // after the step that was next
+    left.get_future().wait();
+    EXPECT_TRUE(working.expired()) << "checked to the end for nobody";
 }

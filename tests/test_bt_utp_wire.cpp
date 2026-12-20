@@ -5,6 +5,7 @@
 #include "bt_test_torrent.h"
 #include "librats/crypto/digest.h"
 #include "test_address.h"
+#include "test_sockets.h"
 
 #include <chrono>
 #include <filesystem>
@@ -62,37 +63,17 @@ TorrentInfo build_and_seed(const std::string& name, const Bytes& data, std::uint
     return *TorrentInfo::from_info_dict(info, InfoHash{});
 }
 
-/// Hold the UDP half of a port while leaving its TCP half free — the shape a DHT
-/// leaves behind when it is serving the torrent port, which mainline BitTorrent
-/// says it should be. Shared, exactly as every other UDP socket in the library
-/// asks for it. Returns RATS_INVALID_SOCKET if no such port turned up.
-librats::socket_t squat_udp_port(std::uint16_t& port) {
-    for (int i = 0; i < 32; ++i) {
-        // Find a free number, then take it *by number* — which is what makes the
-        // squatter a faithful stand-in. A port asked for by number is bound with
-        // SO_REUSEADDR, and it is that option on both sides that lets a second
-        // socket land on top; an ephemeral bind sets nothing and would refuse the
-        // second bind for the wrong reason, quietly making the test prove nothing.
-        librats::socket_t probe_udp =
-            librats::create_udp_socket(0, "", librats::AddressFamily::IPv4);
-        if (!librats::is_valid_socket(probe_udp)) break;
-        const int p = librats::get_bound_port(probe_udp);
-        librats::close_socket(probe_udp);
-
+/// Holds the UDP half of a port whose TCP half is free: the shape a DHT leaves behind
+/// when it is serving the torrent port, which mainline BitTorrent says it should be.
+librats::test::UdpEnd squat_udp_port() {
+    const auto loop = degitx::async::EventLoop::create().value();
+    const librats::IpAddress any = librats::IpAddress::any(librats::IpFamily::v4);
+    while (true) {
+        librats::test::UdpEnd udp({.ip = any, .port = 0});
         // The client needs the TCP half of this number, or the test would be
         // watching a listener fail rather than a mux move aside.
-        librats::socket_t probe_tcp =
-            librats::create_tcp_server(p, 4, "", librats::AddressFamily::IPv4);
-        if (!librats::is_valid_socket(probe_tcp)) continue;
-        librats::close_socket(probe_tcp);
-
-        librats::socket_t udp = librats::create_udp_socket(p, "", librats::AddressFamily::IPv4);
-        if (librats::is_valid_socket(udp)) {
-            port = std::uint16_t(p);
-            return udp;
-        }
+        if (degitx::net::TcpListener::listen(*loop, {.ip = any, .port = udp.port()})) return udp;
     }
-    return RATS_INVALID_SOCKET;
 }
 
 class BtUtpWire : public ::testing::Test {
@@ -381,9 +362,8 @@ TEST_F(BtUtpWire, TcpAndUtpShareOneListenPort) {
 // to the DHT, and DHT queries go unanswered because their replies came here. The
 // mux must decline that port and take one that is really its own.
 TEST_F(BtUtpWire, TheUtpMuxMovesAsideWhenTheTorrentPortsUdpHalfIsTaken) {
-    std::uint16_t     port = 0;
-    librats::socket_t dht_like = squat_udp_port(port);
-    ASSERT_TRUE(librats::is_valid_socket(dht_like)) << "could not stage a contested port";
+    const librats::test::UdpEnd dht_like = squat_udp_port();
+    const std::uint16_t         port     = dht_like.port();
 
     Client::Config lc      = config(dl_dir(), "-LR0010-");
     lc.listen_port         = port;
@@ -418,7 +398,6 @@ TEST_F(BtUtpWire, TheUtpMuxMovesAsideWhenTheTorrentPortsUdpHalfIsTaken) {
 
     seeder.stop();
     leecher.stop();
-    librats::close_socket(dht_like);
 }
 
 // The other side of the same bug, and the one that was doing the real damage: the
@@ -427,10 +406,8 @@ TEST_F(BtUtpWire, TheUtpMuxMovesAsideWhenTheTorrentPortsUdpHalfIsTaken) {
 // to the mux, which does not know a KRPC message from a hole in the ground and drops
 // it — a DHT that looks like it is on a lossy link, with nothing logged anywhere.
 TEST_F(BtUtpWire, OpeningAClientDoesNotStealDatagramsFromThePortsOwner) {
-    std::uint16_t     port     = 0;
-    librats::socket_t incumbent = squat_udp_port(port);
-    ASSERT_TRUE(librats::is_valid_socket(incumbent)) << "could not stage a contested port";
-    librats::set_socket_nonblocking(incumbent);
+    librats::test::UdpEnd incumbent = squat_udp_port();
+    const std::uint16_t   port      = incumbent.port();
 
     Client::Config lc = config(dl_dir(), "-LR0012-");
     lc.listen_port    = port;
@@ -442,23 +419,18 @@ TEST_F(BtUtpWire, OpeningAClientDoesNotStealDatagramsFromThePortsOwner) {
 
     // Send from a third socket so nothing about the delivery depends on which of
     // the two ends opened first.
-    librats::socket_t sender = librats::create_udp_socket(0, "", librats::AddressFamily::IPv4);
-    ASSERT_TRUE(librats::is_valid_socket(sender));
+    librats::test::UdpEnd sender;
     const librats::Address dest = make_address("127.0.0.1", port);
 
     constexpr int kDatagrams = 32;
     for (int i = 0; i < kDatagrams; ++i) {
-        const std::uint8_t body[4] = {'d', 'h', 't', std::uint8_t(i)};
-        ASSERT_GT(librats::send_udp_to(sender, body, sizeof(body), dest,
-                                       librats::AddressFamily::IPv4), 0);
+        ASSERT_TRUE(sender.send(Bytes{'d', 'h', 't', std::uint8_t(i)}, dest));
     }
 
     int received = 0;
     for (int spin = 0; spin < 400 && received < kDatagrams; ++spin) {
-        std::uint8_t     buf[64];
         librats::Address from;
-        const std::ptrdiff_t n = librats::recv_udp_from(incumbent, buf, sizeof(buf), from);
-        if (n > 0) { ++received; continue; }
+        if (incumbent.try_receive(from)) { ++received; continue; }
         // Give the loopback a moment; a would-block here is timing, not loss.
         leecher.reactor().run_one(2);
     }
@@ -466,6 +438,4 @@ TEST_F(BtUtpWire, OpeningAClientDoesNotStealDatagramsFromThePortsOwner) {
         << "the client's uTP mux is eating datagrams addressed to the port's owner";
 
     leecher.stop();
-    librats::close_socket(sender);
-    librats::close_socket(incumbent);
 }
