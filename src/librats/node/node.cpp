@@ -267,18 +267,6 @@ Result<BindTarget> bind_target(const std::string& address) {
     return BindTarget{*ip, ip->is_unspecified() ? AddressFamily::DualStack : AddressFamily::IPv6};
 }
 
-/// Whether a bind failed over the port itself, so that another one may do.
-bool is_port_unavailable(const Error& error) {
-#ifdef _WIN32
-    // Not "denied" in the POSIX sense: how Windows refuses a port inside a reserved
-    // range (the blocks Hyper-V, WinNAT and WSL2 carve out of the ephemeral one) or
-    // held exclusively by another process. The ranges differ between TCP and UDP, so
-    // a port one of them was given can be refused to the other.
-    if (error == Errc::permission_denied) return true;
-#endif
-    return error == Errc::address_in_use;
-}
-
 std::unique_ptr<SecurityProvider> make_security(const NodeConfig& cfg, const Identity& id) {
     if (cfg.security == NodeConfig::Security::Noise)
         return std::make_unique<NoiseSecurity>(id, cfg.protocol);
@@ -494,7 +482,7 @@ Status Node::Impl::open_listeners() {
         // not on this host, IPv6 switched off — is the same on all 65535 of them, and
         // walking the range would only bury it under four more copies of itself.
         const auto retry = [&](const Error& error) {
-            return is_port_unavailable(error) && attempt + 1 < kBindAttempts;
+            return error == Errc::address_in_use && attempt + 1 < kBindAttempts;
         };
 
         if (listen_tcp) {

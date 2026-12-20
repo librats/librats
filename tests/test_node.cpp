@@ -924,3 +924,41 @@ TEST_P(NodeLiveOutcomeTest, AHandlerHearsWhenALiveMessageIsDue) {
     client.stop();
     server.stop();
 }
+
+// Over TCP the figures of a path are the kernel's, which only Linux gives; elsewhere a sample says
+// that nothing was measured.
+TEST(NodeTest, PathStatsOverTcpAreTheKernels) {
+    NodeConfig config = server_config();
+    config.enable_udp = false;
+    Node server(config);
+    config.enable_listen = false;
+    config.path_sample_ms = 20;
+    Node client(config);
+    std::atomic<size_t> received{0};
+    server.on("bulk", [&](const Peer&, ByteView data) { received += data.size(); });
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
+    client.connect("127.0.0.1", server.listen_port());
+    ASSERT_TRUE(wait_for([&] { return client.peer_count() == 1; }));
+
+    const Bytes data(256 * 1024, 7);
+    client.send(server.local_id(), "bulk", ByteView(data));
+    ASSERT_TRUE(wait_for([&] { return received == data.size(); }));
+#if defined(__linux__)
+    ASSERT_TRUE(wait_for([&] {
+        const auto path = client.path_stats(server.local_id());
+        return path && path->bytes_delivered >= data.size() && path->bytes_in_flight == 0;
+    }));
+    const PathStats path = *client.path_stats(server.local_id());
+    EXPECT_TRUE(path.valid);
+    EXPECT_LT(path.bytes_delivered, data.size() + 64 * 1024); // the handshake and the framing
+    EXPECT_EQ(path.queued_bytes, 0u);
+    EXPECT_GT(path.srtt_us, 0u);
+    EXPECT_LE(path.min_rtt_us, 10'000'000u);
+    // The loopback carries more than 8 Mbit/s: bits, not bytes or kilobits.
+    EXPECT_GT(path.bandwidth_bps, 8'000'000u);
+#else
+    ASSERT_TRUE(wait_for([&] { return client.path_stats(server.local_id()).has_value(); }));
+    EXPECT_EQ(client.path_stats(server.local_id())->srtt_us, 0u);
+#endif
+}

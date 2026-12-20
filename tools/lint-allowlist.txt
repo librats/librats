@@ -63,8 +63,6 @@ src/librats/transport/reactor.h
 src/librats/transport/reactor_pool.h
 src/librats/transport/tcp_link.cpp
 src/librats/transport/tcp_link.h
-src/librats/util/file_tree.cpp
-src/librats/util/file_tree.h
 src/librats/wire
 tests/bt_test_torrent.h
 tests/test_address.cpp
@@ -74,7 +72,6 @@ tests/test_bytes.h
 tests/test_dht_krpc.cpp
 tests/test_dns_message.cpp
 tests/test_fake_router.h
-tests/test_file_tree.cpp
 tests/test_files.h
 tests/test_frame.cpp
 tests/test_handshake.cpp

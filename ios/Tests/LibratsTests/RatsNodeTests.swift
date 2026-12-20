@@ -126,9 +126,7 @@ final class RatsNodeTests: XCTestCase {
     }
 
     func testPubSub() throws {
-        // Not registered with the test case: it is polled with XCTWaiter below.
-        let got = XCTestExpectation(description: "published")
-        got.assertForOverFulfill = false
+        let delivered = Locked(false)
         let (server, client) = try connectedPair { server, client in
             try server.enablePubSub()
             try client.enablePubSub()
@@ -137,7 +135,7 @@ final class RatsNodeTests: XCTestCase {
                 guard peer != serverID else { return }
                 XCTAssertEqual(topic, "rooms/test")
                 XCTAssertEqual(data, Data("ping".utf8))
-                got.fulfill()
+                delivered.value = true
             }
             try client.subscribe("rooms/test") { _, _, _ in }
         }
@@ -145,9 +143,10 @@ final class RatsNodeTests: XCTestCase {
         // Subscriptions are announced asynchronously and the mesh forms on the
         // heartbeat, so the first publishes may reach nobody: repeat until one does.
         let deadline = Date().addingTimeInterval(timeout)
-        while XCTWaiter().wait(for: [got], timeout: 0.25) != .completed {
+        while !delivered.value {
             guard Date() < deadline else { return XCTFail("no pub/sub delivery in \(timeout)s") }
             try client.publish(Data("ping".utf8), to: "rooms/test")
+            Thread.sleep(forTimeInterval: 0.1)
         }
     }
 

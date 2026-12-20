@@ -4,7 +4,6 @@
 #include "librats/crypto/digest.h"
 #include "librats/node/node_context.h"
 #include "librats/peer/peer.h"
-#include "librats/util/file_tree.h"
 
 #include <degitx/async/sleep.hpp>
 #include <degitx/async/thread_pool.hpp>
@@ -624,12 +623,16 @@ Result<std::uint64_t> FileTransfer::send_directory(const PeerId& to, const std::
     if (info.type != FileType::directory) {
         return Error{Errc::not_found, std::format("'{}' is not a directory", path)};
     }
-    DEGITX_TRY_ASSIGN(std::vector<TreeFile> files, list_files(path));
+    DEGITX_TRY_ASSIGN(degitx::sys::FileTree tree, degitx::sys::list_files(path));
+    for (const std::string& skipped : tree.skipped) {
+        DEGITX_LOG_WARN(kLogFileTransfer, "Not sending '{}': neither a file nor a link to one",
+                        skipped);
+    }
     auto transfer = std::make_shared<Outgoing>();
     transfer->name = degitx::sys::file_name(path);
     transfer->path = path;
     transfer->is_directory = true;
-    for (TreeFile& file : files) {
+    for (degitx::sys::TreeFile& file : tree.files) {
         transfer->files.push_back(
             {.relative_path = std::move(file.relative_path), .size = file.size});
     }

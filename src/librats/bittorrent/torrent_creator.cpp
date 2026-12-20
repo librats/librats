@@ -1,8 +1,8 @@
 #include "librats/bittorrent/torrent_creator.h"
 
 #include "librats/bittorrent/file_storage.h"
+#include "librats/core/log.h"
 #include "librats/crypto/digest.h"
-#include "librats/util/file_tree.h"
 
 #include <degitx/bencode/bencode.hpp>
 #include <degitx/sys/file.hpp>
@@ -19,6 +19,7 @@ namespace librats::bittorrent {
 
 using degitx::sys::File;
 using degitx::sys::FileType;
+using degitx::sys::TreeFile;
 
 std::optional<TorrentInfo> TorrentCreator::create_from_path(const std::string& path, std::string* error,
                                                             const PieceHashProgress& on_progress) {
@@ -35,9 +36,11 @@ std::optional<TorrentInfo> TorrentCreator::create_from_path(const std::string& p
     if (single_file) {
         sources.push_back(TreeFile{root_name, path, info->size});
     } else if (info->type == FileType::directory) {
-        auto files = list_files(path);
-        if (!files) return fail(files.error().message());
-        sources = *std::move(files);
+        auto tree = degitx::sys::list_files(path);
+        if (!tree) return fail(tree.error().message());
+        for (const std::string& skipped : tree->skipped)
+            DEGITX_LOG_WARN(kLogBtMeta, "leaving '{}' out of the torrent: neither a file nor a link to one", skipped);
+        sources = std::move(tree->files);
     } else {
         return fail("path is neither a file nor a directory");
     }

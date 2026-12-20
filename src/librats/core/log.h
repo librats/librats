@@ -28,11 +28,8 @@ DEGITX_LOG_CATEGORY(kLogUdp, "rats.udp");
 DEGITX_LOG_CATEGORY(kLogRouter, "rats.router");
 DEGITX_LOG_CATEGORY(kLogNoise, "rats.noise");
 
-// Platform: sockets, interfaces, files, HTTP.
-DEGITX_LOG_CATEGORY(kLogSocket, "rats.socket");
+// The addresses of this host and name lookups.
 DEGITX_LOG_CATEGORY(kLogNetwork, "rats.network");
-DEGITX_LOG_CATEGORY(kLogFiles, "rats.files");
-DEGITX_LOG_CATEGORY(kLogHttp, "rats.http");
 
 // NAT traversal.
 DEGITX_LOG_CATEGORY(kLogStun, "rats.stun");

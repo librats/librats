@@ -284,8 +284,6 @@ set(LIBRARY_SOURCES
     src/librats/core/network.cpp
 
 # util/ — HTTP, network change detection, directory walks, version
-    src/librats/util/file_tree.h
-    src/librats/util/file_tree.cpp
     src/librats/util/version.cpp
     src/librats/util/rats_export.h
     ${PROJECT_BINARY_DIR}/src/librats/util/version.h
@@ -810,7 +808,6 @@ if(RATS_BUILD_TESTS)
         tests/test_dht_persistence_v2.cpp
         tests/test_dht_udp.cpp
         tests/test_dht_shutdown.cpp
-        tests/test_file_tree.cpp
         tests/test_main.cpp
 # Noise Protocol tests (the primitives are tested in libdegitx)
         tests/test_noise.cpp
