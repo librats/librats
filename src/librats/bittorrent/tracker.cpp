@@ -3,6 +3,7 @@
 #include "librats/core/log.h"
 #include "librats/wire/address_codec.h"
 
+#include <degitx/async/sync.hpp>
 #include <degitx/async/timeout.hpp>
 #include <degitx/bencode/bencode.hpp>
 #include <degitx/core/byte_io.hpp>
@@ -11,6 +12,7 @@
 #include <degitx/net/udp.hpp>
 #include <degitx/sys/random.hpp>
 #include <degitx/url/percent.hpp>
+#include <degitx/url/url.hpp>
 
 #include <algorithm>
 #include <array>
@@ -37,6 +39,10 @@ constexpr std::uint32_t kError = 3;
 
 // A datagram that has gone unanswered this long was lost, or its answer was.
 constexpr std::chrono::seconds kAskAgain{3};
+
+// The name of a tracker is given up on after this, its wait for a thread included. The system asks
+// every DNS server it knows, twice for five seconds each as a rule: this covers three.
+constexpr std::chrono::seconds kLookupTimeout{30};
 
 // An answer is a few kilobytes; more comes from something that is no tracker.
 constexpr std::size_t kMaxAnswer = std::size_t{1024} * 1024;
@@ -141,6 +147,11 @@ std::chrono::seconds TrackerResponse::next_announce() const noexcept {
     return std::chrono::seconds(std::clamp<std::uint32_t>(asked == 0 ? 1800 : asked, 60, 3600));
 }
 
+struct Trackers::Name {
+    async::Event known;
+    Result<std::vector<IpAddress>> addresses = Errc::cancelled;
+};
+
 Trackers::Trackers(async::EventLoop& loop, async::ThreadPool& lookups,
                    std::chrono::milliseconds timeout)
     : loop_(&loop),
@@ -197,9 +208,9 @@ async::Task<void> Trackers::announce_one(std::string url, TrackerRequest request
 async::Task<Result<TrackerResponse>> Trackers::ask(std::string url, TrackerRequest request) {
     auto answer = Result<TrackerResponse>(Error{Errc::unsupported, "no such kind of tracker"});
     if (url.starts_with("udp://")) {
-        answer = co_await async::with_timeout(ask_udp(std::move(url), request), timeout_);
+        answer = co_await ask_udp(std::move(url), request);
     } else if (url.starts_with("http://") || url.starts_with("https://")) {
-        answer = co_await async::with_timeout(ask_http(std::move(url), request), timeout_);
+        answer = co_await ask_http(std::move(url), request);
     }
     if (!answer) {
         co_return answer;
@@ -215,8 +226,13 @@ async::Task<Result<TrackerResponse>> Trackers::ask(std::string url, TrackerReque
 }
 
 async::Task<Result<TrackerResponse>> Trackers::ask_http(std::string url, TrackerRequest request) {
+    const std::string announce = tracker_detail::build_http_announce_url(url, request);
+    // The client looks the name up itself. This one is so that its time is not spent on a name
+    // that is not answered for, nor on waiting behind such names.
+    DEGITX_CO_TRY_ASSIGN(const degitx::url::Url parsed, degitx::url::Url::parse(announce));
+    DEGITX_CO_TRY(co_await look_up(std::string(parsed.hostname())));
     DEGITX_CO_TRY_ASSIGN(const http::ClientResponse page,
-                         co_await http_.get(tracker_detail::build_http_announce_url(url, request)));
+                         co_await async::with_timeout(http_.get(announce), timeout_));
     if (page.response.status != 200) {
         co_return Error{Errc::protocol_error, std::format("HTTP status {}", page.response.status)};
     }
@@ -231,9 +247,17 @@ async::Task<Result<TrackerResponse>> Trackers::ask_udp(std::string url, TrackerR
     if (!target) {
         co_return Error{Errc::invalid_argument, "the URL has no host and port"};
     }
-    DEGITX_CO_TRY_ASSIGN(const std::vector<IpAddress> ips,
-                         co_await net::resolve(*lookups_, target->host, {.family = IpFamily::v4}));
-    const Address tracker{.ip = ips.front(), .port = target->port};
+    DEGITX_CO_TRY_ASSIGN(const std::vector<IpAddress> ips, co_await look_up(target->host));
+    const auto v4 = std::ranges::find_if(ips, &IpAddress::is_v4);
+    if (v4 == ips.end()) {
+        co_return Error{Errc::not_found, std::format("{} has no IPv4 address", target->host)};
+    }
+    co_return co_await async::with_timeout(
+        ask_udp_at({.ip = *v4, .port = target->port}, std::move(request)), timeout_);
+}
+
+async::Task<Result<TrackerResponse>> Trackers::ask_udp_at(Address tracker,
+                                                          TrackerRequest request) {
     DEGITX_CO_TRY_ASSIGN(
         net::UdpSocket socket,
         net::UdpSocket::bind(*loop_, {.ip = IpAddress::any(IpFamily::v4), .port = 0}));
@@ -282,6 +306,20 @@ async::Task<Result<TrackerResponse>> Trackers::ask_udp(std::string url, TrackerR
     out.peers = read_compact_v4_addresses(
         std::string_view(reinterpret_cast<const char*>(answer.data()), answer.size()).substr(12));
     co_return out;
+}
+
+async::Task<Result<std::vector<IpAddress>>> Trackers::look_up(std::string host) {
+    if (const auto found = names_.find(host); found != names_.end()) {
+        const std::shared_ptr<Name> name = found->second;
+        DEGITX_CO_TRY(co_await name->known.wait());
+        co_return name->addresses;
+    }
+    const auto name = std::make_shared<Name>();
+    names_.emplace(host, name);
+    name->addresses = co_await async::with_timeout(net::resolve(*lookups_, host), kLookupTimeout);
+    names_.erase(host);
+    name->known.set();
+    co_return name->addresses;
 }
 
 namespace tracker_detail {

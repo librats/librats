@@ -588,7 +588,7 @@ Status Node::Impl::start() {
     if (sample_ms == 0 && !peer_path_.empty()) sample_ms = 100;
     reactors_->for_each([&](Reactor& r) { r.sample_paths(std::chrono::milliseconds(sample_ms)); });
 
-    if (Status started = reactors_->start(&runtime_.pool()); !started)
+    if (Status started = reactors_->start(&runtime_.resolver()); !started)
         return fail(std::move(started).error(), 0);
 
     // A subsystem the application asked for that cannot run fails the start: a

@@ -219,8 +219,13 @@ void Reactor::resolve(std::unique_ptr<Dial> dial) {
         abort_dial(*dial);
         return;
     }
-    resolving_.insert(dial->id);
-    resolver_->submit([this, dial = std::move(dial)]() mutable {
+    auto wanted = std::make_shared<std::monostate>();
+    const std::weak_ptr<std::monostate> mark = wanted;
+    resolving_.emplace(dial->id, std::move(wanted));
+    resolver_->submit([this, mark, dial = std::move(dial)]() mutable {
+        if (mark.expired()) {
+            return; // called off while it waited for a thread
+        }
         auto addresses = degitx::net::resolve_blocking(dial->host);
         post([this, dial = std::move(dial), addresses = std::move(addresses)] {
             if (resolving_.erase(dial->id) == 0) {

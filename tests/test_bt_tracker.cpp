@@ -398,6 +398,53 @@ TEST(BtTracker, GivesUpOnASilentTracker) {
         EXPECT_EQ(ask(url, some_request(), std::chrono::milliseconds(300)), Errc::timed_out) << url;
 }
 
+// The threads for names may all be at names that nobody answers for. That is no fault of the other
+// trackers: their time begins once their own name is known.
+TEST(BtTracker, WaitingForALookupIsNotTheTrackersTime) {
+    namespace async = degitx::async;
+    constexpr std::chrono::milliseconds kTimeout{500};
+    FakeUdpTracker udp("1.2.3.4", 6881);
+    OneAnswer http(http_ok(std::string("d8:intervali900e5:peers6:") + std::string{1, 2, 3, 4, 0, 81} + "e"));
+    std::string by_name = http.url();
+    by_name.replace(by_name.find("127.0.0.1"), 9, "localhost");
+
+    const auto lookups = async::ThreadPool::create({.workers = 1}).value();
+    lookups->submit([&] { std::this_thread::sleep_for(3 * kTimeout); });
+    const auto loop = async::EventLoop::create().value();
+    Trackers trackers(*loop, *lookups, kTimeout);
+    const std::string udp_url = "udp://localhost:" + std::to_string(udp.port());
+    // Two that share a tracker, as torrents do: one lookup answers both.
+    int answers = 0;
+    const auto count = [&](const TrackerResponse& response) {
+        EXPECT_EQ(response.peers.size(), 1u);
+        ++answers;
+    };
+    trackers.announce({udp_url, by_name}, some_request(), count);
+    trackers.announce({udp_url}, some_request(), count);
+    bool idle = false;
+    trackers.finish(std::chrono::seconds(20), [&] { idle = true; });
+    while (!idle) ASSERT_OK(loop->run_once(std::chrono::milliseconds(50)));
+    EXPECT_EQ(answers, 3);
+}
+
+// A name that is nobody's fails every announce that waits for it, and those alone.
+TEST(BtTracker, AnUnknownNameFailsAllWhoAskedForIt) {
+    namespace async = degitx::async;
+    FakeUdpTracker udp("1.2.3.4", 6881);
+    const auto lookups = async::ThreadPool::create({.workers = 2}).value();
+    const auto loop = async::EventLoop::create().value();
+    Trackers trackers(*loop, *lookups);
+    int answers = 0;
+    for (int torrent = 0; torrent < 3; ++torrent)
+        trackers.announce({"udp://nobody.invalid:1", "http://nobody.invalid/announce",
+                           "udp://127.0.0.1:" + std::to_string(udp.port())},
+                          some_request(), [&](const TrackerResponse&) { ++answers; });
+    bool idle = false;
+    trackers.finish(std::chrono::seconds(60), [&] { idle = true; });
+    while (!idle) ASSERT_OK(loop->run_once(std::chrono::milliseconds(50)));
+    EXPECT_EQ(answers, 3);
+}
+
 // The ids are bytes, and go out as they are: escaped once, and not touched on the way.
 TEST(BtTracker, AsksOverHttp) {
     OneAnswer server(http_ok(std::string("d8:intervali900e5:peers6:") + std::string{1, 2, 3, 4, 0, 81} + "e"));

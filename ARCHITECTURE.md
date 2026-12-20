@@ -282,8 +282,8 @@ loser has to be cancellable.
 The single synchronization point is the loop's **task queue**, and a burst of
 tasks wakes the loop once. There are no other locks on the data path. What a turn
 of the loop queues is written at its end, one write per connection. Names are
-looked up on the node's thread pool, never here. The loop of reactor 0 is also the
-node's control loop (`ctx.runtime`), so **nothing on it may block**: a debug build
+looked up on threads of their own (`ctx.runtime.resolver()`), never here. The loop
+of reactor 0 is also the node's control loop (`ctx.runtime`), so **nothing on it may block**: a debug build
 logs a warning when something held a network thread for 50 ms or more.
 
 **`ReactorPool` (`src/librats/transport/reactor_pool.h`)** owns N reactors
@@ -540,9 +540,10 @@ is present, so callers degrade gracefully when a module is disabled:
 **`Runtime` (`src/librats/node/runtime.h`)** — the threads a subsystem does not have to
 start. `loop()` is the node's control loop, a `degitx::async::EventLoop` for timers and
 for protocols made of waits, where nothing may block; `pool()` is a small thread pool for
-what does block. A subsystem runs its coroutines through `Tasks` (`node/tasks.h`), which
-cancels them and waits for their end when it is destroyed. Both are made anew for every
-run of the node, so ask for them in `start()`.
+what does block, and `resolver()` another one for name lookups alone, as one that is
+not answered keeps its thread for many seconds. A subsystem runs its coroutines through
+`Tasks` (`node/tasks.h`), which cancels them and waits for their end when it is
+destroyed. All are made anew for every run of the node, so ask for them in `start()`.
 
 **The `Subsystem` interface itself is just three calls:**
 
@@ -623,10 +624,11 @@ crashes under load. The rules:
    shared-nothing model is the performance story; honor it.
 
 5. **A subsystem's periodic work goes on the node's control loop, its blocking work
-   on the pool** (`ctx.runtime`; `PingService` is the example to copy). The DHT
-   and `Bittorrent` have event loops of their own, as a crawl or a swarm must not hold
-   up the messages of peers: a thread for each address family of the DHT, and for
-   BitTorrent one for the network, two for the disk and one for name lookups.
+   on the pool, its name lookups on the resolver** (`ctx.runtime`; `PingService` is
+   the example to copy). The DHT and `Bittorrent` have event loops of their own, as a
+   crawl or a swarm must not hold up the messages of peers: a thread for each address
+   family of the DHT, and for BitTorrent one for the network, two for the disk and four
+   for name lookups.
 
 Where synchronization *does* exist, it's deliberate and narrow: the task
 queue at the reactor boundary, the `shared_mutex` around the read-mostly
@@ -771,7 +773,7 @@ behind one of the four contracts instead.
 | **Node** | The thin facade and public entry point; owns the layers, exposes the small async API. |
 | **Subsystem** | An opt-in plugin (DHT, PubSub, …) attached before `start()`; reaches the node only via `NodeContext`. |
 | **NodeContext** | The bundle (`network`, `events`, `services`, `runtime`) a subsystem gets at `attach()`. |
-| **Runtime** | The node's control loop (the event loop of reactor 0) and its thread pool. |
+| **Runtime** | The node's control loop (the event loop of reactor 0), its thread pool and the threads for name lookups. |
 | **Tasks** | A subsystem's coroutines on the control loop; destroying it ends them. |
 | **PeerNetwork** | The narrow network contract subsystems use; `Node` implements it; tests mock it. |
 | **EventBus** | Typed fire-and-forget pub/sub for "something happened" (one → many). |

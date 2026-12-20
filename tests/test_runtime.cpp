@@ -11,7 +11,9 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <future>
+#include <latch>
 #include <memory>
 #include <optional>
 #include <thread>
@@ -42,6 +44,31 @@ async::Task<void> set_value(std::promise<std::thread::id>& ran_on) {
 std::unique_ptr<async::LoopThread> make_loop_thread() {
     return async::LoopThread::create().value();
 }
+
+// Keeps every thread of a pool busy from its making until its end.
+class Busy {
+public:
+    explicit Busy(async::ThreadPool& pool) {
+        const auto begun =
+            std::make_shared<std::latch>(static_cast<std::ptrdiff_t>(pool.workers()));
+        for (std::size_t i = 0; i < pool.workers(); ++i) {
+            pool.submit([begun, end = end_] {
+                begun->count_down();
+                end.wait();
+            });
+        }
+        begun->wait();
+    }
+    Busy(const Busy&) = delete;
+    Busy& operator=(const Busy&) = delete;
+    Busy(Busy&&) = delete;
+    Busy& operator=(Busy&&) = delete;
+    ~Busy() { over_.set_value(); }
+
+private:
+    std::promise<void> over_;
+    std::shared_future<void> end_ = over_.get_future().share();
+};
 
 NodeConfig quiet_config(bool listen) {
     NodeConfig config;
@@ -138,4 +165,42 @@ TEST(RuntimeTest, ServesASubsystemInEveryRun) {
         EXPECT_EQ(worker->started, run);
         EXPECT_EQ(worker->cancelled, run);
     }
+}
+
+// A name that nobody answers for keeps its thread for many seconds: a file must not wait for it.
+TEST(RuntimeTest, LookupsHoldUpNothingElse) {
+    const auto network = make_loop_thread();
+    Runtime runtime;
+    ASSERT_OK(runtime.start(network->loop()));
+    const Busy lookups(runtime.resolver());
+    std::promise<void> ran;
+    runtime.pool().submit([&] { ran.set_value(); });
+    EXPECT_EQ(ran.get_future().wait_for(10s), std::future_status::ready);
+}
+
+// Nor does a name wait for files, whoever asks for it.
+TEST(RuntimeTest, ANameIsDialedWhileThePoolIsBusy) {
+    struct Files final : Subsystem {
+        Runtime* runtime = nullptr;
+        std::optional<Busy> busy;
+
+        void attach(NodeContext& ctx) override { runtime = &ctx.runtime; }
+        Status start() override {
+            busy.emplace(runtime->pool());
+            return {};
+        }
+        void stop() override { busy.reset(); }
+    };
+
+    Node server(quiet_config(true));
+    Node client(quiet_config(false));
+    client.add_subsystem(std::make_unique<Files>());
+    std::promise<void> connected;
+    client.on_peer_connected([&](const Peer&) { connected.set_value(); });
+    ASSERT_OK(server.start());
+    ASSERT_OK(client.start());
+    client.connect("localhost", server.listen_port());
+    EXPECT_EQ(connected.get_future().wait_for(10s), std::future_status::ready);
+    client.stop();
+    server.stop();
 }

@@ -910,9 +910,9 @@ async::Task<void> Rendezvous::choose_servers() {
     do {
         given.clear();
         for (const HostAddress& at : config_.servers)
-            if (const auto resolved = co_await resolve(runtime_->pool(), at)) given.push_back(*resolved);
+            if (const auto resolved = co_await resolve(runtime_->resolver(), at)) given.push_back(*resolved);
         for (const HostAddress& at : config_.candidates)
-            if (const auto resolved = co_await resolve(runtime_->pool(), at)) candidates.push_back(*resolved);
+            if (const auto resolved = co_await resolve(runtime_->resolver(), at)) candidates.push_back(*resolved);
         // Not one: offline, most likely.
     } while (candidates.empty() && co_await async::sleep_for(config_.redial));
     if (!running_.load()) co_return;  // cancelled: some may be missing
@@ -962,7 +962,7 @@ async::Task<void> Rendezvous::dial_servers() {
             server.backoff = (std::min)(server.backoff * 2, config_.redial_max);
             at = server.at;
         }
-        const std::optional<Address> resolved = co_await resolve(runtime_->pool(), at);
+        const std::optional<Address> resolved = co_await resolve(runtime_->resolver(), at);
         if (!running_.load()) co_return;
         if (!resolved) {
             DEGITX_LOG_WARN(kLogRendezvous, "Cannot resolve server {}", at.to_string());

@@ -26,7 +26,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace librats::bittorrent {
@@ -66,7 +68,8 @@ class Trackers {
 public:
     using Answered = std::function<void(const TrackerResponse&)>;
 
-    // `lookups` resolves the trackers' names. `timeout` bounds one announce.
+    // `lookups` resolves the trackers' names. `timeout` bounds one announce, counted from when the
+    // name of its tracker is known: how long that takes is up to the names before it.
     Trackers(degitx::async::EventLoop& loop, degitx::async::ThreadPool& lookups,
              std::chrono::milliseconds timeout = std::chrono::seconds(10));
     Trackers(const Trackers&) = delete;
@@ -88,15 +91,24 @@ public:
     void finish(std::chrono::milliseconds grace, std::function<void()> idle);
 
 private:
+    struct Name; // one that is being looked up
+
     degitx::async::Task<void> announce_one(std::string url, TrackerRequest request,
                                            Answered answered);
     degitx::async::Task<Result<TrackerResponse>> ask_http(std::string url, TrackerRequest request);
     degitx::async::Task<Result<TrackerResponse>> ask_udp(std::string url, TrackerRequest request);
+    degitx::async::Task<Result<TrackerResponse>> ask_udp_at(Address tracker,
+                                                            TrackerRequest request);
+    // The addresses of a tracker, of which there is at least one. Torrents mostly have the same
+    // trackers, so whoever asks for a name that is being looked up waits for that lookup: a name
+    // nobody answers for costs one thread, and not one for every torrent that has it.
+    degitx::async::Task<Result<std::vector<IpAddress>>> look_up(std::string host);
     void tell_idle();
 
     degitx::async::EventLoop* loop_;
     degitx::async::ThreadPool* lookups_;
     std::chrono::milliseconds timeout_;
+    std::unordered_map<std::string, std::shared_ptr<Name>> names_;
     degitx::http::Client http_;
     std::size_t running_ = 0;
     std::function<void()> idle_;

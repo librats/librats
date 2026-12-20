@@ -15,6 +15,10 @@ namespace {
 /// What stop() gives the trackers to hear that our torrents have stopped.
 constexpr std::chrono::seconds kFarewell{2};
 
+// Trackers' names looked up at a time. One whose DNS server does not answer keeps its thread for
+// many seconds, and lists of trackers are full of names that went.
+constexpr std::size_t kLookupThreads = 4;
+
 } // namespace
 
 Client::Client() : Client(Config{}) {}
@@ -100,7 +104,7 @@ void Client::close_all(std::function<void()> idle) {
 
 Trackers& Client::trackers() {
     if (!trackers_) {
-        lookups_  = degitx::async::ThreadPool::create({.workers = 1, .name = "rats-bt-dns"}).value();
+        lookups_  = degitx::async::ThreadPool::create({.workers = kLookupThreads, .name = "rats-bt-dns"}).value();
         trackers_ = std::make_unique<Trackers>(reactor_.loop(), *lookups_);
     }
     return *trackers_;

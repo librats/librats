@@ -182,7 +182,7 @@ async::Task<void> DhtDiscovery::bootstrap(DhtClient& client) {
     const IpFamily family = client.is_ipv6() ? IpFamily::v6 : IpFamily::v4;
     std::vector<HostAddress> seeds;
     for (const HostAddress& node : nodes) {
-        const auto ips = co_await degitx::net::resolve(runtime_->pool(), node.host, {.family = family});
+        const auto ips = co_await degitx::net::resolve(runtime_->resolver(), node.host, {.family = family});
         if (ips == Errc::cancelled) co_return;
         if (ips) {
             seeds.push_back({ips->front().to_string(), node.port});
@@ -369,7 +369,7 @@ async::Task<bool> DhtDiscovery::ask_where_we_are() {
     std::optional<Address> first;
     for (const HostAddress& s : servers) {
         const auto ips = co_await async::with_timeout(
-            degitx::net::resolve(runtime_->pool(), s.host, {.family = IpFamily::v4}),
+            degitx::net::resolve(runtime_->resolver(), s.host, {.family = IpFamily::v4}),
             config_.stun_timeout);
         if (ips == Errc::cancelled) co_return false;
         if (!ips) {
