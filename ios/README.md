@@ -143,7 +143,7 @@ the handshake rather than giving a readable error, and the `security` mode.
 | `Sources/Librats/Types.swift`, `RatsError.swift`, `RatsLibrary.swift` | values, errors, process-wide settings |
 | `Sources/Librats/Internal/Callbacks.swift` | how C callbacks reach Swift closures, and their lifetime |
 | `Tests/LibratsTests/` | two-node tests over the loopback |
-| `CMakeLists.txt`, `module.modulemap` | one Apple slice of the core, with the module map Swift imports |
+| `CMakeLists.txt`, `CLibrats/module.modulemap` | one Apple slice of the core, with the module map Swift imports |
 | `build-xcframework.sh`, `test.sh` | build the XCFramework; run the tests |
 
 React Native uses the same XCFramework: its pod links `CLibrats` and calls the

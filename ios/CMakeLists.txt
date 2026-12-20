@@ -67,9 +67,10 @@ set_target_properties(rats PROPERTIES XCODE_ATTRIBUTE_ENABLE_BITCODE NO)
 
 # The module map is what makes the C ABI importable from Swift (`import CLibrats`)
 # with no shim. clang resolves its header paths relative to the map, so it sits at
-# the root of the header tree, beside librats/.
+# the root of the header tree, beside librats/. Here it must not sit beside
+# Package.swift: SwiftPM would take the package for a system library and ignore its targets.
 include(GNUInstallDirs)
-install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/module.modulemap
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/CLibrats/module.modulemap
         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 
 message(STATUS "librats apple slice: ${CMAKE_SYSTEM_NAME} sysroot=${CMAKE_OSX_SYSROOT} "

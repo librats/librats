@@ -36,9 +36,14 @@ bool wait_for(Pred pred, std::chrono::milliseconds timeout = 15s) {
 /// A port nothing is listening on: bind one, read it back, hand it over closed.
 /// A TCP dial there is refused immediately; a UDP one is simply never answered,
 /// which is exactly how a network that swallows datagrams looks from here.
+/// Free for UDP too: the system numbers the two apart, so a port free for TCP may
+/// be the harness's own UDP socket, and the dial would reach itself.
 uint16_t dead_port() {
     const auto loop = librats_test::make_loop();
-    return librats_test::port_of(librats_test::loopback_listener(*loop));
+    while (true) {
+        const uint16_t port = librats_test::port_of(librats_test::loopback_listener(*loop));
+        if (degitx::net::UdpSocket::bind(*loop, librats_test::loopback(port), {})) return port;
+    }
 }
 
 /// A reactor pool plus the wiring Node normally provides: every attempt outcome
