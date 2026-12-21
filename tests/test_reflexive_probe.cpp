@@ -34,6 +34,9 @@ const Address kServer = make_address("192.0.2.1", 3478);
 /// A STUN answer to `request` saying it came from `seen`.
 Bytes answer(const Bytes& request, const Address& seen) {
     const std::optional<StunMessage> asked = StunMessage::deserialize(request);
+    if (!asked) {
+        return {};
+    }
     StunMessage reply;
     reply.type = StunMessageType::BindingSuccessResponse;
     reply.transaction_id = asked->transaction_id;
@@ -136,10 +139,10 @@ TEST(ReflexiveProbe, ANodeAsksFromItsSharedSocket) {
     std::thread serving([&] {
         while (running) {
             Address from;
-            const Bytes request = server.receive(from, 50ms);
-            if (request.empty()) continue;
-            const Bytes reply = answer(request, from);
-            server.send(reply, from);
+            const std::optional<Bytes> request = server.try_receive(from, 50ms);
+            if (!request) continue;
+            const Bytes reply = answer(*request, from);
+            if (!reply.empty()) server.send(reply, from);
         }
     });
 

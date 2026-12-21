@@ -324,7 +324,6 @@ public:
     /// Times the controller was told about congestion: once per loss episode, plus
     /// once per retransmission timeout.
     uint32_t congestion_events() const noexcept { return congestion_events_; }
-    int      tail_probes() const noexcept { return tail_probes_; }
 
     /// The peer is reached over another path from here on (its IP changed — see
     /// udp_connection.h, "Migration"). Nothing learnt of the old one describes
@@ -460,7 +459,6 @@ private:
     Clock::time_point loss_deadline_{};    ///< epoch = not running
     Clock::time_point loss_armed_at_{};    ///< what loss_deadline_ was measured from
     bool              impatient_ = false;
-    Clock::time_point last_eliciting_sent_{};
     int               tail_probes_ = 0;
     int               timeouts_    = 0;    ///< consecutive, with no progress between
 

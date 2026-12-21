@@ -35,9 +35,6 @@ namespace librats::bittorrent::ext {
 constexpr std::uint8_t kUtMetadataLocalId = 1;
 constexpr std::uint8_t kUtPexLocalId      = 2;
 
-constexpr char kUtMetadataName[] = "ut_metadata";
-constexpr char kUtPexName[]      = "ut_pex";
-
 // ---- extended handshake (extended id 0) ----
 
 /// Build our extended handshake. @p metadata_size is advertised only when > 0

@@ -67,9 +67,6 @@ public:
     /* Get current nonce value */
     uint64_t get_nonce() const { return nonce_; }
     
-    /* Set nonce (for testing) */
-    void set_nonce(uint64_t n) { nonce_ = n; }
-    
     /**
      * Encrypt with associated data
      * @param ad Associated data (not encrypted, but authenticated)
@@ -340,9 +337,10 @@ private:
 };
 
 /**
- * NoiseSession - Complete encrypted session
- * 
- * Combines handshake and transport phases for easy use
+ * NoiseSession - one Noise_XX handshake, start to finish
+ *
+ * Drives the handshake with handshake_step(); once it completes, take_transport()
+ * hands the two transport ciphers to the caller.
  */
 class NoiseSession {
 public:
@@ -381,27 +379,9 @@ public:
     bool is_handshake_complete() const;
     
     /**
-     * Encrypt a message for transport
-     * @param plaintext Input data
-     * @param pt_len Length of input
-     * @param ciphertext Output buffer (must be pt_len + 16 bytes)
-     * @return Length of ciphertext, 0 on error
-     */
-    size_t encrypt(const uint8_t* plaintext, size_t pt_len, uint8_t* ciphertext);
-    
-    /**
-     * Decrypt a received message
-     * @param ciphertext Input data
-     * @param ct_len Length of input
-     * @param plaintext Output buffer (must be ct_len - 16 bytes)
-     * @return Length of plaintext, 0 on error
-     */
-    size_t decrypt(const uint8_t* ciphertext, size_t ct_len, uint8_t* plaintext);
-    
-    /**
      * Move the two transport ciphers out of a completed session, for a caller
      * that numbers its own messages (NoiseCipherState::seal/open). The session
-     * keeps neither, so encrypt()/decrypt() fail afterwards. Fails with
+     * keeps neither. Fails with
      * HANDSHAKE_NOT_COMPLETE before the split.
      */
     NoiseError take_transport(NoiseCipherState& send, NoiseCipherState& recv);
@@ -410,11 +390,6 @@ public:
      * Get remote peer's static public key
      */
     const uint8_t* get_remote_static_public() const;
-    
-    /**
-     * Get handshake hash for channel binding
-     */
-    std::vector<uint8_t> get_handshake_hash() const;
     
     /**
      * Clear sensitive data

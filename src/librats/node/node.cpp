@@ -1074,7 +1074,7 @@ void Node::Impl::take_up(Connection& conn) {
 // ── Standby ─────────────────────────────────────────────────────────────────
 //
 // Two connections to one peer: the peer table keeps one by rules both ends read
-// alike, and the other used to be closed at once. But the one kept may be a link
+// alike. Closing the other at once would be wrong: the one kept may be a link
 // gone dead — the peer moved (a VPN switched on, another network) and neither
 // end hears the other on it, while a new one, dialed to where the peer is now,
 // comes up beside it — and closed, the new one would leave the peer with nothing

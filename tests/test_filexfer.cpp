@@ -938,6 +938,8 @@ TEST(FilexferTest, ResumeFallsBackWhenTheSenderStreamsFromZero) {
 // accept() can still take.
 TEST(FilexferTest, AcceptResumeDeclinesDirectoryOffers) {
     const std::string dir = "ft_rdir_src", out = "ft_rdir_dst";
+    test::remove(dir);
+    test::remove(out);
     ASSERT_OK(degitx::sys::create_directories(dir));
     const auto a = make_pattern(4096);
     ASSERT_OK(test::write_file(degitx::sys::join_path(dir, "a.bin"), a));
@@ -957,8 +959,8 @@ TEST(FilexferTest, AcceptResumeDeclinesDirectoryOffers) {
     EXPECT_TRUE(rok.load());
     EXPECT_EQ(read_all(degitx::sys::join_path(out, "a.bin")), a);
 
-    test::remove(degitx::sys::join_path(dir, "a.bin"));
-    test::remove(degitx::sys::join_path(out, "a.bin"));
+    test::remove(dir);
+    test::remove(out);
     EXPECT_FALSE(test::exists("ft_rdir_dst.part"));
 }
 

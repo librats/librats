@@ -17,9 +17,9 @@ bench/
 │   ├── json_data.h      dataset generators
 │   └── json_libs.h      one adapter per JSON library, shared by bench_json and bench_mem
 ├── baseline/         frozen copies of what we are measured against
-│   ├── stable_json.*        librats::Json, which degitx::json replaced in 1.6
-│   ├── stable_bencode.*     librats' BencodeValue, which degitx::bencode replaced in 1.8
-│   ├── stable_krpc.*        KRPC encode/decode over it, as shipped before 1.8
+│   ├── stable_json.*        the librats::Json of 3.x, which degitx::json replaced in 4.0
+│   ├── stable_bencode.*     the BencodeValue of 3.x, which degitx::bencode replaced in 4.0
+│   ├── stable_krpc.*        KRPC encode/decode over it, as shipped in 3.x
 │   └── legacy_buffers.*     receive/send buffers, pre-5d64343
 ├── suites/           the benchmarks themselves — one file, one executable
 │   ├── bench_json.cpp    degitx::json vs nlohmann vs RapidJSON vs librats::Json
@@ -88,9 +88,11 @@ accepted and ignored; everything else is the suite's own (`bench_path --help`,
 `bench_transport --help`).
 
 Benchmarks are always compiled `-O3 -DNDEBUG`, whatever the parent tree is
-configured as, and librats sources are compiled *into* each binary rather than
-linked from the main build — so the code under test is optimized identically to
-whatever it is being compared against.
+configured as. The micro-suites compile the librats sources they measure *into*
+their binary; the suites that need a whole node or the library
+(`bench_transport`, `bench_node`, `bench_file`, `bench_path`, `bench_bencode`)
+link librats built as a subproject with the same flags — so either way the code
+under test is optimized identically to whatever it is being compared against.
 
 `-DBENCH_FETCH_REFS=OFF` configures without a network. Three suites want a
 third-party reference, all fetched at configure time and all optional: the JSON
@@ -142,9 +144,9 @@ Tuning: `b.config().min_time = 0.5; b.config().rounds = 9;` (the flags override 
 
 ## The JSON suites
 
-`bench_json` measures the JSON librats uses — libdegitx's `degitx::json` since
-step 1.6, the variant named `librats` — against `nlohmann::json`, RapidJSON, and
-`librats::Json`, the library's own implementation until then (`baseline/stable_json`,
+`bench_json` measures the JSON librats uses — libdegitx's `degitx::json`, the
+variant named `librats` — against `nlohmann::json`, RapidJSON, and
+`librats::Json`, the library's own implementation in 3.x (`baseline/stable_json`,
 the variant named `stable`): parse, serialize (compact and
 pretty), building a DOM in code, field access, keyed lookup, rejecting malformed
 input, a walk over every value, and a parse → dump → parse round trip. Names are
@@ -165,8 +167,8 @@ that costs a little per allocation, so it is a binary of its own and
 ## The bencode suite — `bench_bencode`
 
 `bench_bencode` measures bencode where librats spends it: the DHT's KRPC messages
-and BitTorrent metainfo. The variant `librats` is the code since step 1.8
-(`KrpcProtocol` over libdegitx's `degitx::bencode`); `stable` is what it replaced,
+and BitTorrent metainfo. The variant `librats` is the current code
+(`KrpcProtocol` over libdegitx's `degitx::bencode`); `stable` is what it replaced in 4.0,
 the `BencodeValue` tree (`baseline/stable_bencode`) and the KRPC codec written over
 it (`baseline/stable_krpc`), both frozen as they shipped. KRPC is compared end to
 end — a datagram decoded into a `KrpcMessage`, a truncated one refused, a message
@@ -252,7 +254,7 @@ wrong tool for "did this change make it worse": netem is random, two runs of the
 same binary differ by more than most regressions do, and a verdict needs many
 runs to resolve even a large effect.
 
-So this suite uses no network at all. `UdpStream` never reads the clock itself —
+So this suite uses no network at all. `UdpConnection` never reads the clock itself —
 every entry point takes `now` — which makes the congestion controller a pure
 function of its inputs and lets it run in virtual time against a model of the
 thing that actually pushes back: a drop-tail queue, a serialiser at the link
@@ -309,17 +311,17 @@ and are only useful read that way.
 The odd one out here, deliberately. Every other suite measures a **component**
 against the implementation it replaced; this one measures a **path**: the same
 encrypted protocol carried by the kernel's TCP stack and by the library's own
-reliability layer over datagrams (`src/librats/transport/udp_stream.*`, `udp_mux.*`).
+reliability layer over datagrams (`src/librats/transport/udp_connection.*`, `udp_mux.*`).
 Nothing is mocked — two real `librats::Node`s in one process, real loopback
 sockets, a real Noise_XX handshake, one reactor thread each.
 
-Because the subject is the whole path, this is also the only target that **links
-librats built as a subproject** instead of compiling a hand-listed set of sources
-(`add_subdirectory` with tests/client/examples/bindings/install forced off). The
-"optimized identically" rule still holds: `add_compile_options(-O3 -DNDEBUG)` is
-issued before the subdirectory is added, so the library is built with the suite's
-flags whatever the parent tree is configured as. `-DBENCH_TRANSPORT=OFF` skips it
-if you only want the micro-suites.
+Because the subject is the whole path, it **links librats built as a subproject**
+instead of compiling a hand-listed set of sources (`add_subdirectory` with
+tests/client/examples/bindings/install forced off), as `bench_node`, `bench_file`,
+`bench_path` and `bench_bencode` do. The "optimized identically" rule still holds:
+`add_compile_options(-O3 -DNDEBUG)` is issued before the subdirectory is added, so
+the library is built with the suite's flags whatever the parent tree is configured
+as. `-DBENCH_TRANSPORT=OFF` skips all five if you only want the micro-suites.
 
 In loopback mode it also writes records, so a change to the transport, the reactor
 or the dialer can be compared with the build before it: `dial`, `rtt`, `bulk`,
@@ -334,17 +336,17 @@ regression.
 The question it answers is not "is our UDP faster than TCP" — on loopback that
 comparison is rigged, because a user-space stack skips no kernel work there. It
 is **what moving reliability into user space costs, and where the two wires stop
-being interchangeable**. `Link` (`src/librats/transport/link.h`) promises a peer over
+being interchangeable**. `Transport` (`src/librats/transport/transport.h`) promises a peer over
 either wire is indistinguishable to every layer above; these experiments are
 picked to find where that promise is thin.
 
 | experiment | what it isolates |
 |---|---|
-| `dial`     | round trips before the first application byte: TCP connect + Noise_XX vs Syn/Ack + Noise_XX |
-| `rtt`      | serial request/response — the shape most likely to put `UdpStream::kDelayedAck` (20 ms) on the critical path |
+| `dial`     | round trips before the first application byte: TCP connect + Noise_XX vs Noise_XX in the Initial/Handshake packets |
+| `rtt`      | serial request/response — the shape most likely to put `UdpConnection::kDelayedAck` (20 ms) on the critical path |
 | `bulk`     | steady-state throughput and, more usefully, **CPU-seconds per gigabyte** |
 | `small`    | per-message rather than per-byte costs |
-| `idle`     | N connected peers doing nothing — the price of `UdpMux::kTickInterval` sweeping every stream every 20 ms, plus resident bytes per peer |
+| `idle`     | N connected peers doing nothing — what a connected-but-silent peer still costs (the mux runs each connection at its own deadline, from one heap), plus resident bytes per peer |
 | `burst`    | the largest *unpaced* application burst each wire survives before `CloseReason::SlowConsumer` |
 | `fallback` | what the Happy-Eyeballs race in `node/dialer.h` costs against a TCP-only peer, cold and on a re-dial |
 
@@ -365,7 +367,7 @@ Three of these exist mainly because they can fail:
   builds. The real cost is that `Connection::send()` flushes write-through, so
   every frame makes its own trip into the kernel on either wire — the datagram
   side only partly escapes it, by topping up the tail packet in
-  `UdpStream::write()`, batching datagrams per syscall and, where the kernel
+  `UdpConnection`, batching datagrams per syscall and, where the kernel
   has segmentation offload, sending a run of them as one buffer (`--no-offload`
   turns that off for comparison).
   Deferring the flush to the end of a reactor turn brings the two wires to
@@ -409,8 +411,8 @@ as such and the table drops to one column instead of comparing against zeros.
 
 | experiment | what changes when the path is real |
 |---|---|
-| `dial`     | counts **round trips**, not node setup. The note under `bench_dial()` stops being theoretical here: folding the initiator's first Noise message into the Syn is worth one whole RTT of every dial |
-| `rtt`      | `min` is the path, `median − min` is what this stack adds, and `p99` is queueing — a p99 ~20 ms above the median is `UdpStream::kDelayedAck` on the critical path |
+| `dial`     | counts **round trips**, not node setup. The note under `bench_dial()` stops being theoretical here: folding the initiator's first Noise message into the Initial is worth one whole RTT of every dial |
+| `rtt`      | `min` is the path, `median − min` is what this stack adds, and `p99` is queueing — a p99 ~20 ms above the median is `UdpConnection::kDelayedAck` on the critical path |
 | `bulk`     | **both directions**, because real links are asymmetric: upload (we send) and download (the remote pushes on request), each with its own CPU-per-GB |
 | `small`    | per-message cost where a per-packet round trip is not free |
 
@@ -436,8 +438,8 @@ mode measures whatever loss the real path actually has.
 
 ## The crypto suite — `bench_crypto`
 
-librats' crypto — libdegitx's since step 1.3 of the migration — against the
-**noise-c** code librats carried before (fetched at configure time, or
+librats' crypto — libdegitx's — against the
+**noise-c** code librats carried in 3.x (fetched at configure time, or
 `-DBENCH_NOISEC_DIR=...`): SHA-256/512, BLAKE2b/2s, ChaCha20, Poly1305, the
 ChaCha20-Poly1305 AEAD seal over 8 KiB and over a 64-byte message, and X25519 scalar
 multiplication (the Noise_XX handshake hot path — four per side). Both sides are

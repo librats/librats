@@ -7,7 +7,7 @@
 
 #include <algorithm>
 #include <chrono>
-#include <unordered_map>
+#include <unordered_set>
 
 namespace librats::bittorrent {
 
@@ -514,7 +514,6 @@ void Torrent::on_piece_hashed(std::uint32_t piece, bool ok, std::array<std::uint
         state_ = State::Seeding;
         DEGITX_LOG_INFO(kLogBtTorrent, "{} ✓ download complete → Seeding", short_hash(info_hash()));
         announce_trackers(TrackerEvent::Completed);  // tell trackers we're now a seed (H12)
-        if (on_complete_) on_complete_();
     }
 }
 
@@ -735,7 +734,6 @@ void Torrent::try_complete_metadata() {
         DEGITX_LOG_INFO(kLogBtMeta, "{} ✓ metadata resolved: \"{}\" {} pieces, {} bytes",
                         short_hash(info_hash()), info_.name(), info_.num_pieces(),
                         info_.total_size());
-        if (on_metadata_) on_metadata_(info_);
         host_.on_metadata(*this);
         promote_to_downloading();
     } else {

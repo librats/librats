@@ -40,7 +40,9 @@ How far it has been checked:
 
 ## Install
 
-The package is not on npm yet. Install it from a checkout of this repository:
+The package is not on npm yet. Install it from a checkout of this repository,
+with its `external/libdegitx` submodule (clone with `--recursive`, or run
+`git submodule update --init`):
 
 ```bash
 cd react-native && npm install      # also runs Nitrogen (the `prepare` script)
@@ -219,4 +221,4 @@ reinstalled.
   socket for `untrusted_app`. librats logs this and falls back to polling for
   network changes, so the `avc: denied` line in logcat is expected. Logs go to
   logcat under the tag `librats`, each line starting with its category
-  (`rats.node`, `rats.socket`, `rats.noise`, …).
+  (`rats.node`, `rats.network`, `rats.noise`, …).

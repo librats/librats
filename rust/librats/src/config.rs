@@ -84,8 +84,7 @@ pub struct Config {
     // — runtime —
     /// I/O threads. `None` is 1, enough for thousands of peers.
     pub reactor_threads: Option<usize>,
-    /// Watch the host for interface and address changes. On by default; off
-    /// saves one mostly idle thread.
+    /// Watch the host for interface and address changes. On by default.
     pub network_monitor: bool,
 }
 

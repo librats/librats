@@ -815,34 +815,6 @@ bool NoiseSession::is_handshake_complete() const {
     return transport_ready_;
 }
 
-size_t NoiseSession::encrypt(const uint8_t* plaintext, size_t pt_len, uint8_t* ciphertext) {
-    if (!transport_ready_) {
-        DEGITX_LOG_ERROR(kLogNoise, "Session encrypt called but transport not ready");
-        return 0;
-    }
-    
-    size_t result = send_cipher_.encrypt_with_ad(nullptr, 0, plaintext, pt_len, ciphertext);
-    if (result > 0) {
-        DEGITX_LOG_DEBUG(kLogNoise, "Session encrypted {} bytes -> {} bytes", pt_len, result);
-    }
-    return result;
-}
-
-size_t NoiseSession::decrypt(const uint8_t* ciphertext, size_t ct_len, uint8_t* plaintext) {
-    if (!transport_ready_) {
-        DEGITX_LOG_ERROR(kLogNoise, "Session decrypt called but transport not ready");
-        return 0;
-    }
-    
-    size_t result = recv_cipher_.decrypt_with_ad(nullptr, 0, ciphertext, ct_len, plaintext);
-    if (result != NOISE_DECRYPT_FAILED) {
-        DEGITX_LOG_DEBUG(kLogNoise, "Session decrypted {} bytes -> {} bytes", ct_len, result);
-    } else {
-        DEGITX_LOG_ERROR(kLogNoise, "Session decrypt failed for {} bytes", ct_len);
-    }
-    return result;
-}
-
 NoiseError NoiseSession::take_transport(NoiseCipherState& send, NoiseCipherState& recv) {
     if (!transport_ready_) return NoiseError::HANDSHAKE_NOT_COMPLETE;
     send.take(send_cipher_);
@@ -853,11 +825,6 @@ NoiseError NoiseSession::take_transport(NoiseCipherState& send, NoiseCipherState
 
 const uint8_t* NoiseSession::get_remote_static_public() const {
     return handshake_.get_remote_static_public();
-}
-
-std::vector<uint8_t> NoiseSession::get_handshake_hash() const {
-    const uint8_t* hash = handshake_.get_handshake_hash();
-    return std::vector<uint8_t>(hash, hash + NOISE_HASH_SIZE);
 }
 
 void NoiseSession::clear() {

@@ -2,8 +2,8 @@
 
 /**
  * @file stable_json.h
- * @brief librats::Json as librats last shipped it (src/librats/util/json, deleted in step 1.6
- *        when librats moved to degitx::json), renamed librats_stable::Json and kept here
+ * @brief librats::Json as librats 3.x shipped it (src/librats/util/json, which degitx::json
+ *        replaced in 4.0), renamed librats_stable::Json and kept here
  *        unchanged as the benchmark reference.
  *
  * `librats::Json` is a dynamically-typed JSON value with a deliberately

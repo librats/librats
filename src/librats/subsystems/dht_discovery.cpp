@@ -180,17 +180,18 @@ async::Task<void> DhtDiscovery::bootstrap(DhtClient& client) {
     const std::vector<HostAddress> nodes =
         config_.bootstrap_nodes.empty() ? DhtClient::get_default_bootstrap_nodes() : config_.bootstrap_nodes;
     const IpFamily family = client.is_ipv6() ? IpFamily::v6 : IpFamily::v4;
-    std::vector<HostAddress> seeds;
+    std::vector<Address> seeds;
     for (const HostAddress& node : nodes) {
+        if (node.host.empty() || node.port == 0) continue;
+        // Of the client's family only: a seed it cannot query is no seed.
         const auto ips = co_await degitx::net::resolve(runtime_->resolver(), node.host, {.family = family});
         if (ips == Errc::cancelled) co_return;
         if (ips) {
-            seeds.push_back({ips->front().to_string(), node.port});
+            seeds.push_back({.ip = ips->front(), .port = node.port});
         } else {
             DEGITX_LOG_DEBUG(kLogDhtDiscovery, "Seed: {}", ips.error().message());
         }
     }
-    // Numeric by now, so that nothing in it waits.
     if (!nodes.empty()) client.bootstrap(seeds);
 }
 

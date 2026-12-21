@@ -4,6 +4,8 @@
 #include "librats/dht/dht.h"
 #include "librats/dht/persistence.h"
 #include "test_files.h"
+#include <degitx/sys/paths.hpp>
+#include "test_paths.h"
 #include "test_address.h"
 #include <thread>
 #include <chrono>
@@ -31,6 +33,36 @@ protected:
         hash.fill(value);
         return hash;
     }
+
+    // A directory of this test's own, empty, and removed when the test ends.
+    std::string scratch_dir(const std::string& prefix) {
+        dirs_.push_back(degitx::sys::join_path(::testing::TempDir(),
+                                               librats_test::scratch_name(prefix)));
+        test::remove(dirs_.back());
+        return dirs_.back();
+    }
+    void TearDown() override {
+        for (const std::string& dir : dirs_) test::remove(dir);
+    }
+
+    // `contacts` saved as a routing table that `self` left in `dir`.
+    static std::vector<dht::NodeEntry> save_contacts(const std::string& dir, const NodeId& self) {
+        std::vector<dht::NodeEntry> contacts;
+        for (uint8_t i = 1; i <= 3; ++i) {
+            NodeId id{};
+            id.fill(i);
+            contacts.emplace_back(id, Address{*IpAddress::parse("10.0.0." + std::to_string(i)),
+                                              static_cast<uint16_t>(6900 + i)});
+            contacts.back().record_success(10);
+        }
+        EXPECT_OK(degitx::sys::create_directories(dir));
+        EXPECT_OK(dht::save_routing_table(degitx::sys::join_path(dir, "dht_routing.json"), self,
+                                          contacts));
+        return contacts;
+    }
+
+private:
+    std::vector<std::string> dirs_;
 };
 
 // ============================================================================
@@ -343,71 +375,51 @@ TEST_F(DhtTest, StateConsistencyTest) {
 // Persistence (facade save/load of routing table + node id)
 // ============================================================================
 
-// Test routing table persistence (save/load)
+// The routing table outlives the client: what a client loads from its data directory
+// as it starts it writes back as it stops, and the next one starts from it, under
+// the same node id.
 TEST_F(DhtTest, RoutingTablePersistenceTest) {
-    // Create a unique test directory for this test
-    std::string test_data_dir = "./test_dht_persistence";
+    const std::string dir = scratch_dir("dht_persistence");
+    const NodeId self = create_test_node_id(0x42);
+    save_contacts(dir, self);
 
-    // Phase 1: Create client, start it, and save routing table
     {
-        DhtClient client1(6882, "", test_data_dir);
-        EXPECT_OK(client1.start());
-
-        // Attempt to bootstrap (this will add some nodes to routing table)
-        auto bootstrap_nodes = DhtClient::get_default_bootstrap_nodes();
-        if (!bootstrap_nodes.empty()) {
-            client1.bootstrap(bootstrap_nodes);
-
-            // Give some time for bootstrap to add nodes
-            std::this_thread::sleep_for(std::chrono::milliseconds(500));
-        }
-
-        // Save routing table manually
-        EXPECT_TRUE(client1.save_routing_table());
-
-        // Stop client (should also save routing table automatically)
-        client1.stop();
+        DhtClient client(0, "127.0.0.1", dir, AddressFamily::IPv4);
+        ASSERT_OK(client.start());
+        EXPECT_EQ(client.get_routing_table_size(), 3u);
+        EXPECT_EQ(client.get_node_id(), self);
+        client.stop();
     }
+    NodeId saved{};
+    std::vector<dht::NodeEntry> contacts;
+    ASSERT_OK(dht::load_routing_table(degitx::sys::join_path(dir, "dht_routing.json"), saved,
+                                      contacts));
+    EXPECT_EQ(saved, self);
+    EXPECT_EQ(contacts.size(), 3u) << "the contacts it had, written back as it stopped";
 
-    // Phase 2: Create new client with same port and data directory
-    // It should load the previously saved routing table
-    {
-        DhtClient client2(6882, "", test_data_dir);
-
-        // Before starting, routing table should be empty
-        EXPECT_EQ(client2.get_routing_table_size(), 0);
-
-        // Start should load the saved routing table
-        EXPECT_OK(client2.start());
-
-        // Give it a moment to load
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-
-        // The test passes if loading doesn't crash and returns a valid size
-        size_t loaded_size = client2.get_routing_table_size();
-        EXPECT_GE(loaded_size, 0);
-
-        client2.stop();
-    }
+    DhtClient again(0, "127.0.0.1", dir, AddressFamily::IPv4);
+    ASSERT_OK(again.start());
+    EXPECT_EQ(again.get_routing_table_size(), 3u);
+    EXPECT_EQ(again.get_node_id(), self);
+    again.stop();
 }
 
 // Our own node ID must stay stable across restarts (like libtorrent): it is written
 // to the routing table file on save and restored on load instead of being regenerated.
 TEST_F(DhtTest, NodeIdPersistedAcrossRestart) {
-    const int port = 6883;
-    const std::string test_data_dir = "./test_dht_nodeid_persistence";
+    const std::string dir = scratch_dir("dht_nodeid");
 
     // Phase 1: capture the generated node ID and persist it.
     NodeId saved_id;
     {
-        DhtClient client1(port, "", test_data_dir);
+        DhtClient client1(0, "", dir);
         saved_id = client1.get_node_id();
         EXPECT_TRUE(client1.save_routing_table());
     }
 
     // Phase 2: a new client generates a fresh random ID, but loading must restore the saved one.
     {
-        DhtClient client2(port, "", test_data_dir);
+        DhtClient client2(0, "", dir);
         // Overwhelmingly unlikely the fresh random ID equals the saved one.
         EXPECT_NE(client2.get_node_id(), saved_id);
 
@@ -419,20 +431,11 @@ TEST_F(DhtTest, NodeIdPersistedAcrossRestart) {
 // A node of a moment starts from another's warm set: the contacts of the table saved
 // in its seed directory, never that node's id, and nothing written there.
 TEST_F(DhtTest, SeedDirectoryGivesContactsButNotTheNodeId) {
-    const std::string seed_dir = "./test_dht_seed";
-    const std::string path = seed_dir + "/dht_routing.json";
+    const std::string seed_dir = scratch_dir("dht_seed");
+    const std::string path = degitx::sys::join_path(seed_dir, "dht_routing.json");
     NodeId theirs{};
     theirs.fill(0x5a);
-    std::vector<dht::NodeEntry> contacts;
-    for (uint8_t i = 1; i <= 3; ++i) {
-        NodeId id{};
-        id.fill(i);
-        contacts.emplace_back(id, Address{*IpAddress::parse("10.0.0." + std::to_string(i)),
-                                          static_cast<uint16_t>(6900 + i)});
-        contacts.back().record_success(10);
-    }
-    ASSERT_OK(degitx::sys::create_directories(seed_dir));
-    ASSERT_OK(dht::save_routing_table(path, theirs, contacts));
+    save_contacts(seed_dir, theirs);
     const std::string saved = degitx::sys::read_file(path).value_or("");
 
     DhtClient client(0, "127.0.0.1", "", AddressFamily::IPv4);
@@ -442,7 +445,6 @@ TEST_F(DhtTest, SeedDirectoryGivesContactsButNotTheNodeId) {
     EXPECT_NE(client.get_node_id(), theirs) << "its id its own";
     client.stop();
     EXPECT_EQ(degitx::sys::read_file(path).value_or(""), saved) << "nothing written in the seed's directory";
-    test::remove(path);
 }
 
 // Test data directory configuration
@@ -450,7 +452,8 @@ TEST_F(DhtTest, DataDirectoryConfigurationTest) {
     DhtClient client1(0);
 
     // Test setting data directory
-    client1.set_data_directory("./test_dir");
+    const std::string dir = scratch_dir("dht_data_dir");
+    client1.set_data_directory(dir);
 
     // Should be able to start and stop without issues
     EXPECT_OK(client1.start());
@@ -458,10 +461,11 @@ TEST_F(DhtTest, DataDirectoryConfigurationTest) {
 
     // Save routing table (should use the configured directory)
     EXPECT_TRUE(client1.save_routing_table());
+    EXPECT_TRUE(test::exists(degitx::sys::join_path(dir, "dht_routing.json")));
 
     client1.stop();
 
-    // Test with empty data directory (should default to current directory)
+    // Without a data directory nothing is saved as it stops.
     DhtClient client2(0, "", "");
     EXPECT_OK(client2.start());
     client2.stop();
@@ -583,12 +587,11 @@ TEST_F(DhtTest, RoutingTableFamilyIsolation) {
 // IPv4 and IPv6 DHT clients can run simultaneously on the same port (separate sockets).
 // IPv6 may be unavailable on the host, in which case only IPv4 is required to start.
 TEST_F(DhtTest, DualStackSamePortCoexistence) {
-    const int port = 6890;
-    DhtClient v4(port, "", "", AddressFamily::IPv4);
+    DhtClient v4(0, "", "", AddressFamily::IPv4);
     ASSERT_OK(v4.start());
     EXPECT_TRUE(v4.is_running());
 
-    DhtClient v6(port, "", "", AddressFamily::IPv6);
+    DhtClient v6(v4.get_port(), "", "", AddressFamily::IPv6);
     if (v6.start()) {
         // If IPv6 is available, both must coexist on the same port.
         EXPECT_TRUE(v6.is_running());

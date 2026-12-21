@@ -82,7 +82,6 @@ public:
 
     // ---- priorities ----
     void          set_piece_priority(std::uint32_t piece, PiecePriority priority);
-    PiecePriority piece_priority(std::uint32_t piece) const noexcept { return priority_[piece]; }
 
     // ---- strategy ----
     void     set_mode(PickMode mode) noexcept { mode_ = mode; }

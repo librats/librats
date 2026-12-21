@@ -97,7 +97,8 @@ handlers on a channel that already has one, the JSON handlers, and pub/sub
 subscriptions.
 
 **Handlers and threads.** Handlers are plain closures (`Fn + Send + Sync`). They
-run on the library's I/O threads, one event at a time per thread, so a slow
+run on the library's I/O threads (file progress and completion on a thread of the
+node's pool), one event at a time per thread, so a slow
 handler holds up every peer on that thread. To do real work, send the event to a
 thread or an async runtime of your own. An `std::sync::mpsc` or
 `tokio::sync::mpsc` sender inside the closure is enough. A handler that panics
@@ -120,7 +121,10 @@ own handler, where stopping would join the thread that runs the handler:
 knowing:
 
 - `Error::Declined` from `punch` and `connect_via_relay` means there was nothing
-  to try.
+  to try. From `accept_file` / `reject_file` it means the offer was answered
+  already, and from `cancel_transfer` / `pause_transfer` / `resume_transfer` that the transfer
+  is not in a state the call applies to (finished, not running, not paused);
+  `Error::NotFound` from these means there is no such offer or transfer.
 - A string with an interior NUL is `Error::InvalidArgument`, because it cannot
   cross the C ABI.
 
@@ -166,8 +170,8 @@ The C ABI is the reference for behaviour, with these exceptions:
 
 | Variable | Effect |
 |----------|--------|
-| `LIBRATS_DIR` | Link an installed librats (`<dir>/lib`, `<dir>/include`) instead of building one |
-| `LIBRATS_LINK` | `static` (default) or `dylib`, with `LIBRATS_DIR` |
+| `LIBRATS_DIR` | Link an installed librats (`<dir>/lib`, `<dir>/include`) instead of building one; a static install is linked as its `lib/pkgconfig/rats.pc` lists, libdegitx's archives included |
+| `LIBRATS_LINK` | `static` (default) or `dylib` (a shared librats, the C ABI alone), with `LIBRATS_DIR` |
 | `CXXSTDLIB` | The C++ runtime to link, as in the `cc` crate; empty links none |
 | `CMAKE`, `CMAKE_GENERATOR`, … | Read by the [`cmake`](https://docs.rs/cmake) crate |
 
@@ -186,6 +190,7 @@ with `-C target-feature=+crt-static`.
 | `librats/src/log.rs` | the log callback |
 | `librats/src/config.rs`, `types.rs`, `peer_id.rs`, `error.rs` | configuration, values, ids, errors |
 | `librats/tests/node.rs` | two-node tests over the loopback |
+| `librats/tests/log.rs` | the log callback |
 | `librats/examples/chat.rs` | the terminal chat |
 
 Run the tests from this directory with `cargo test`.

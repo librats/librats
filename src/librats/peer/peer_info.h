@@ -36,7 +36,6 @@ struct PeerInfo {
     ConnRole direction = ConnRole::Outbound;
     TransportKind transport = TransportKind::Tcp;     ///< wire this connection runs on
     uint8_t supported_transports = PeerTransportNone; ///< what the peer advertised
-    std::string agent_version;                        ///< optional remote agent string
 };
 
 } // namespace librats

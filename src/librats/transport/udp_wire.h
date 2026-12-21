@@ -181,7 +181,6 @@ public:
     bool u32(uint32_t& v) noexcept;
     bool u64(uint64_t& v) noexcept;
     bool bytes(size_t n, ByteView& v) noexcept;
-    bool skip(size_t n) noexcept;
 
     size_t         left() const noexcept { return static_cast<size_t>(end_ - p_); }
     bool           empty() const noexcept { return p_ == end_; }

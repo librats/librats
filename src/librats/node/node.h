@@ -63,7 +63,7 @@
 
 namespace librats {
 
-class MessageJson; // subsystems/message_json.h — reached via json() (json.h stays out of node.h)
+class MessageJson; // subsystems/message_json.h — reached via json(), so node.h needs no JSON header
 
 class RATS_API Node final : public PeerNetwork {
 public:

@@ -3,6 +3,7 @@
 #include <degitx/log/logger.hpp>
 #include <degitx/log/sinks.hpp>
 #include <degitx/sys/file.hpp>
+#include <degitx/sys/paths.hpp>
 
 #include <mutex>
 #include <utility>
@@ -69,9 +70,9 @@ Status set_file(std::string_view path) {
         return {};
     }
 
-    if (const auto slash = path.find_last_of("/\\"); slash != std::string_view::npos && slash > 0) {
+    if (const std::string_view directory = degitx::sys::parent_path(path); !directory.empty()) {
         // Not checked on its own: opening the file reports what is wrong.
-        static_cast<void>(degitx::sys::create_directories(path.substr(0, slash)));
+        static_cast<void>(degitx::sys::create_directories(directory));
     }
     auto file = dlog::file_sink(path);
     if (!file) {

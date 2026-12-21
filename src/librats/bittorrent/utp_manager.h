@@ -34,7 +34,6 @@
 #include "librats/bittorrent/reactor.h"
 #include "librats/bittorrent/utp_stream.h"
 #include "librats/core/address.h"
-#include "librats/core/io_events.h"
 
 #include <degitx/net/udp.hpp>
 
@@ -87,8 +86,6 @@ public:
     /// Hand a stream back: it is detached from its observer and closed, then reaped
     /// once it has finished saying goodbye. The caller's pointer is dead on return.
     void release(Stream& s);
-
-    std::size_t num_streams() const noexcept { return streams_.size(); }
 
     // ---- Host ----
     void utp_send(const Address& to, const std::uint8_t* data, std::size_t len) override;

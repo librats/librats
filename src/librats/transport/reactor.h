@@ -266,8 +266,8 @@ private:
     std::unordered_map<ConnId, CloseReason> pending_close_;
     bool turn_booked_ = false;
 
-    // Dials whose name is being looked up. The lookup holds its mark weakly: one called off before a
-    // thread got to it is not made.
+    // Dials whose name is being looked up. The lookup holds its mark weakly: one called off before
+    // a thread got to it is not made.
     std::unordered_map<ConnId, std::shared_ptr<std::monostate>> resolving_;
     // Dials cancelled before start_dial() ran for them, and the highest id it has run for: at or
     // below that one, an id needs no such note.

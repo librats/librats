@@ -8,6 +8,7 @@
 #include "librats/subsystems/dht_discovery.h"
 #include "librats/nat/stun.h"
 #include "test_files.h"
+#include <degitx/sys/paths.hpp>
 #include "test_address.h"
 #include "test_sockets.h"
 
@@ -369,6 +370,25 @@ TEST(DhtDiscoveryTest, TwoNodesDiscoverViaDht) {
 
     b.stop();
     a.stop();
+}
+
+// A seed given by name is resolved (off the DHT's loop) to an address of the client's
+// family, which is what the client queries: its replies come back from that address.
+TEST(DhtDiscoveryTest, BootstrapsFromASeedGivenByName) {
+    DhtClient seed(0, "127.0.0.1", "", AddressFamily::IPv4);
+    ASSERT_OK(seed.start());
+
+    Node node(listening_config());
+    auto cfg = disc_config({HostAddress{"localhost", seed.get_port()}});
+    cfg.enable_ipv6 = false;
+    auto disc = std::make_unique<DhtDiscovery>(cfg);
+    DhtDiscovery* const d = disc.get();
+    node.add_subsystem(std::move(disc));
+    ASSERT_OK(node.start());
+    EXPECT_TRUE(wait_for([&] { return d->dht_client()->get_routing_table_size() > 0; }, 5s))
+        << "nothing learned from the seed at localhost";
+    node.stop();
+    seed.stop();
 }
 
 // Keys given are the hashes, each once, in place of the discovery key; set as
@@ -752,9 +772,10 @@ TEST(DhtDiscoveryTest, BringsUpBothAddressFamilies) {
 
 // The routing table is persisted under the configured data_dir, not the cwd.
 TEST(DhtDiscoveryTest, PersistsRoutingTableUnderDataDir) {
-    const std::string dir  = "rats_test_dht_data";
-    const std::string path = dir + "/dht_routing.json";  // port-independent name
-    test::remove(path);
+    const std::string dir =
+        degitx::sys::join_path(::testing::TempDir(), librats_test::scratch_name("dht_data"));
+    const std::string path = degitx::sys::join_path(dir, "dht_routing.json");  // port-independent name
+    test::remove(dir);
 
     Node node(listening_config());
     auto cfg = disc_config({});  // offline, no bootstrap
@@ -771,7 +792,7 @@ TEST(DhtDiscoveryTest, PersistsRoutingTableUnderDataDir) {
 
     EXPECT_FALSE(degitx::sys::read_file(path).value_or("").empty())
         << "routing table was not written under data_dir: " << path;
-    test::remove(path);
+    test::remove(dir);
 }
 
 // A host with only IPv4 can disable the v6 family and still run the IPv4 DHT.

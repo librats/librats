@@ -1,5 +1,4 @@
 #include "librats/bittorrent/mse.h"
-#include "librats/core/log.h"
 
 #include <degitx/core/endian.hpp>
 #include <degitx/core/random.hpp>

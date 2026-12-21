@@ -396,8 +396,6 @@ public:
     bool            full_bw_reached() const noexcept { return full_bw_reached_; }
     uint64_t        inflight_hi()     const noexcept { return inflight_hi_; }
     uint64_t        inflight_lo()     const noexcept { return inflight_lo_; }
-    uint64_t        bw_lo()           const noexcept { return bw_lo_; }
-    uint64_t        round_count()     const noexcept { return round_count_; }
     /// Estimated bandwidth-delay product at the current bandwidth estimate.
     uint64_t        bdp()             const noexcept { return bdp_multiple(bw_, kUnit); }
     /// What the path loses whatever the sender does, in thousandths: the least loss
@@ -405,8 +403,6 @@ public:
     uint64_t        loss_base()       const noexcept;
 
     static constexpr uint64_t kInfinite = ~uint64_t{0};
-
-    static const char* to_string(State s) noexcept;
 
 private:
     enum class AckPhase : uint8_t {

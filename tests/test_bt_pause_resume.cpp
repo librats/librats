@@ -194,6 +194,13 @@ TEST_F(BtPauseResume, TorrentStatusReportsMetadataAndFiles) {
     ASSERT_EQ(s.files.size(), 1u);
     EXPECT_EQ(s.files[0].size, std::int64_t(data.size()));
 
+    // The whole metadata, a copy safe off the reactor: what a .torrent is made from.
+    const std::optional<TorrentInfo> meta = c.torrent_metadata(ih);
+    ASSERT_TRUE(meta.has_value());
+    EXPECT_EQ(meta->info_hash(), ih);
+    EXPECT_EQ(meta->name(), info.name());
+    EXPECT_EQ(meta->total_size(), info.total_size());
+
     c.stop();
 }
 
@@ -205,6 +212,7 @@ TEST_F(BtPauseResume, StatusForUnknownTorrent) {
     InfoHash ih{};
     ih.fill(0xAB);
     TorrentStatus s = c.torrent_status(ih);
+    EXPECT_FALSE(c.torrent_metadata(ih).has_value());
     EXPECT_FALSE(s.exists);
     EXPECT_EQ(s.num_peers, 0u);
     EXPECT_FALSE(s.has_metadata);
@@ -229,6 +237,7 @@ TEST_F(BtPauseResume, AddMagnetResumedWithoutResumeFile) {
     EXPECT_FALSE(t->has_metadata());
     EXPECT_FALSE(t->is_paused());
     EXPECT_EQ(t->state(), Torrent::State::Metadata);
+    EXPECT_FALSE(c.torrent_metadata(t->info_hash()).has_value()) << "no metadata yet";
 
     c.stop();
 }

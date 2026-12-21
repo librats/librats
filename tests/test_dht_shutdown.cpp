@@ -1,5 +1,8 @@
 #include <gtest/gtest.h>
 #include "test_status.h"
+#include "test_files.h"
+#include <degitx/sys/paths.hpp>
+#include "test_paths.h"
 #include "librats/dht/dht.h"
 
 #include <atomic>
@@ -61,9 +64,10 @@ TEST(DhtShutdown, PublicCallsRacingStopAreSafe) {
 // file is rewritten in full, and nothing validates node_id on the way back in, so one
 // bad write costs the node its identity and its whole warm contact set on next start.
 TEST(DhtShutdown, SaveRoutingTableRacingStopKeepsIdentity) {
-    const std::string dir  = "./test_dht_shutdown_dir";
-    const std::string path = dir + "/dht_routing.json";
-    std::remove(path.c_str());
+    const std::string dir =
+        degitx::sys::join_path(::testing::TempDir(), librats_test::scratch_name("dht_shutdown"));
+    const std::string path = degitx::sys::join_path(dir, "dht_routing.json");
+    librats::test::remove(dir);
 
     for (int i = 0; i < kRounds; ++i) {
         DhtClient client(0, "127.0.0.1", dir, AddressFamily::IPv4);
@@ -93,7 +97,7 @@ TEST(DhtShutdown, SaveRoutingTableRacingStopKeepsIdentity) {
                   std::string::npos)
             << "routing table on disk was overwritten with a zero identity (round " << i << ")";
     }
-    std::remove(path.c_str());
+    librats::test::remove(dir);
 }
 
 // The lifetime lock must not turn the shutdown race into a shutdown *deadlock*. A

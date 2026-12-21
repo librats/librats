@@ -129,12 +129,6 @@ jobs:
           echo "OBJDUMP=$TOOLCHAIN/bin/llvm-objdump" >> $GITHUB_ENV
           echo "STRIP=$TOOLCHAIN/bin/llvm-strip" >> $GITHUB_ENV
 
-          # Set compiler flags
-          CFLAGS="-Wno-error=int-conversion -DNDKDOCKER"
-          CPPFLAGS="-Wno-error=int-conversion -DNDKDOCKER"
-          echo "CFLAGS=$CFLAGS" >> $GITHUB_ENV
-          echo "CPPFLAGS=$CPPFLAGS" >> $GITHUB_ENV
-
       - name: Configure CMake for Android
         run: |
           cmake -B build \
@@ -158,27 +152,12 @@ jobs:
       - name: Prepare artifacts
         if: matrix.build-type == 'Release'
         run: |
-          mkdir -p artifacts/android-${{ env.ARCH_NAME }}/include
           mkdir -p artifacts/android-${{ env.ARCH_NAME }}/aar
-          
-          # Copy binaries and libraries based on what's actually built
-          if [ -d "build/bin" ]; then
-            cp build/bin/* artifacts/android-${{ env.ARCH_NAME }}/ 2>/dev/null || true
-          fi
-          if [ -d "build/lib" ]; then
-            cp build/lib/* artifacts/android-${{ env.ARCH_NAME }}/ 2>/dev/null || true
-          fi
-          
-          # Copy headers if they exist. They live under src/<subsystem>/ and are
-          # included as "core/...", "node/..." etc., so preserve the directory tree
-          # (src/*.h matches nothing post-refactor).
-          if [ -d "src" ]; then
-            rsync -am --include='*/' --include='*.h' --exclude='*' src/ artifacts/android-${{ env.ARCH_NAME }}/include/ 2>/dev/null || true
-          fi
-          if [ -d "include" ]; then
-            cp include/*.h artifacts/android-${{ env.ARCH_NAME }}/include/ 2>/dev/null || true
-          fi
-          
+
+          # The installed package: librats and the libdegitx it is built on, the headers
+          # of both (generated ones included) and their CMake and pkg-config files.
+          cmake --install build --config ${{ matrix.build-type }} --prefix artifacts/android-${{ env.ARCH_NAME }}
+
           # Copy AAR files (only for arm64 build since it contains all ABIs)
           if [ "${{ matrix.arch }}" = "arm64" ] && [ -d "android/build/outputs/aar" ]; then
             if [ "${{ github.event_name }}" == "release" ]; then

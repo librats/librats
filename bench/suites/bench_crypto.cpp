@@ -1,13 +1,12 @@
 // ─────────────────────────────────────────────────────────────────────────────
 //  bench_crypto — librats' crypto vs the noise-c reference it was once ported from.
 //
-//  Since step 1.3 of the migration every primitive librats runs is degitx
-//  libdegitx's: SHA-2, BLAKE2, ChaCha20 (with AVX2 / SSE2 / NEON where the CPU has
+//  Every primitive librats runs is libdegitx's: SHA-2, BLAKE2, ChaCha20 (with AVX2 / SSE2 / NEON where the CPU has
 //  them), Poly1305, ChaCha20-Poly1305 and X25519. The "librats" rows measure
 //  exactly that; the "noisec" rows are the reference sources (compiled from
 //  source at -O3, symbol-isolated behind `nc_*`, see baseline/noisec.h) the old
-//  in-tree copies were taken from, so the ratio is what the move to libdegitx
-//  changed. The AEAD rows compare against the equivalent construction over the
+//  in-tree copies of librats 3.x were taken from, so the ratio is what
+//  libdegitx's implementations changed. The AEAD rows compare against the equivalent construction over the
 //  reference primitives, at a transport message's size and at 8 KiB.
 // ─────────────────────────────────────────────────────────────────────────────
 #include "framework/bench.h"

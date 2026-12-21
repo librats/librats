@@ -298,13 +298,6 @@ bool Node::lookup_active(const InfoHash& info_hash, bool announce) const {
     return false;
 }
 
-std::size_t Node::lookup_count(bool announce) const {
-    std::size_t n = 0;
-    for (const auto& t : lookups_)
-        if (!t->finished() && t->is_announce() == announce) ++n;
-    return n;
-}
-
 void Node::tick(TimePoint now) {
     now_ = now;
     rpc_.tick(now);          // fire query timeouts (drives lookups + ping-before-replace)

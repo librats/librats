@@ -9,8 +9,8 @@
 //          b.run(L::name, [&] { auto d = L::parse(src); bench::do_not_optimize(d); });
 //      });
 //
-//  "librats" is what librats uses (degitx::json since step 1.6) and "stable"
-//  the librats::Json it used before (baseline/stable_json); both are always
+//  "librats" is what librats uses (degitx::json) and "stable"
+//  the librats::Json of 3.x (baseline/stable_json); both are always
 //  there; nlohmann::json and RapidJSON are optional and fetched at
 //  configure time. RapidJSON's allocator forwards to the global operator new, so
 //  bench_mem counts its arena like every other library's heap; for the timings

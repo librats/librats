@@ -235,7 +235,7 @@ public class RatsNode implements AutoCloseable {
 
         /**
          * Watch the device for interface and address changes and react to them.
-         * Costs one mostly idle thread. Default true.
+         * Default true.
          */
         public Config networkMonitor(boolean enable) {
             this.networkMonitor = enable;
@@ -732,17 +732,20 @@ public class RatsNode implements AutoCloseable {
         check(nativeRejectFile(ptr(), peerId, transferId), "reject transfer " + transferId);
     }
 
-    /** From either side. @throws RatsException {@link ErrorCode#NOT_FOUND} for no such transfer */
+    /** From either side. @throws RatsException {@link ErrorCode#NOT_FOUND} for no such transfer,
+     *  {@link ErrorCode#DECLINED} for one in a state that does not allow it */
     public void cancelFile(String peerId, long transferId) {
         check(nativeCancelFile(ptr(), peerId, transferId), "cancel transfer " + transferId);
     }
 
-    /** From either side. @throws RatsException {@link ErrorCode#NOT_FOUND} for no such transfer */
+    /** From either side. @throws RatsException {@link ErrorCode#NOT_FOUND} for no such transfer,
+     *  {@link ErrorCode#DECLINED} for one in a state that does not allow it */
     public void pauseFile(String peerId, long transferId) {
         check(nativePauseFile(ptr(), peerId, transferId), "pause transfer " + transferId);
     }
 
-    /** From either side. @throws RatsException {@link ErrorCode#NOT_FOUND} for no such transfer */
+    /** From either side. @throws RatsException {@link ErrorCode#NOT_FOUND} for no such transfer,
+     *  {@link ErrorCode#DECLINED} for one in a state that does not allow it */
     public void resumeFile(String peerId, long transferId) {
         check(nativeResumeFile(ptr(), peerId, transferId), "resume transfer " + transferId);
     }

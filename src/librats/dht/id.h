@@ -15,40 +15,20 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <span>
 #include <string>
 
-#if defined(_MSC_VER)
-#include <intrin.h>  // _BitScanReverse for count_leading_zeros
-#endif
-
 namespace librats {
 namespace dht {
-
-// Count leading zero bits of a non-zero 32-bit word. One hardware instruction where
-// available; a portable loop otherwise. Precondition: x != 0.
-inline int count_leading_zeros32(uint32_t x) noexcept {
-#if defined(__GNUC__) || defined(__clang__)
-    return __builtin_clz(x);
-#elif defined(_MSC_VER)
-    unsigned long idx;
-    _BitScanReverse(&idx, x);
-    return 31 - static_cast<int>(idx);
-#else
-    int n = 0;
-    while ((x & 0x80000000u) == 0) { ++n; x <<= 1; }
-    return n;
-#endif
-}
 
 // 160-bit identifier space shared by node ids and info-hashes (Kademlia / BEP 5).
 inline constexpr std::size_t kIdSize      = 20;   // 160 bits
 inline constexpr std::size_t kBucketSize  = 8;    // "k": max contacts kept per bucket
 inline constexpr std::size_t kAlpha       = 3;    // lookup concurrency (branch factor)
-inline constexpr int         kDefaultPort = 6881; // standard BitTorrent DHT port
 inline constexpr int         kBucketCount = static_cast<int>(kIdSize) * 8;  // 160
 
 using NodeId   = std::array<uint8_t, kIdSize>;
@@ -99,7 +79,7 @@ inline int shared_prefix_bits(const NodeId& a, const NodeId& b) noexcept {
     // byte-at-a-time form, ~4x faster: the common case is one word load + one CLZ.
     for (std::size_t i = 0; i < kIdSize; i += 4) {
         const uint32_t d = degitx::read_be<uint32_t>(a.data() + i) ^ degitx::read_be<uint32_t>(b.data() + i);
-        if (d != 0) return static_cast<int>(i) * 8 + count_leading_zeros32(d);
+        if (d != 0) return static_cast<int>(i) * 8 + std::countl_zero(d);
     }
     return kBucketCount;  // identical ids share the whole 160-bit prefix
 }

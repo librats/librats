@@ -97,12 +97,6 @@ bool Reader::bytes(size_t n, ByteView& v) noexcept {
     return true;
 }
 
-bool Reader::skip(size_t n) noexcept {
-    if (left() < n) return false;
-    p_ += n;
-    return true;
-}
-
 // ── Packets ─────────────────────────────────────────────────────────────────
 
 bool peek_dcid(const uint8_t* data, size_t len, Cid& out) noexcept {

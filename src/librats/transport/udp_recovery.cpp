@@ -112,7 +112,6 @@ void Recovery::on_packet_sent(Clock::time_point now, size_t bytes, bool ack_elic
     if (in_recovery_) recovery_credit_ -= (std::min<uint64_t>)(recovery_credit_, bytes);
     sampler_.on_sent(pkt.tx, now, flight_before, flight_bytes_);
     if (data) cc_->on_packet_sent(now, bytes, flight_bytes_);
-    last_eliciting_sent_ = now;
     if (probe) ++probes_;
 
     // Something is outstanding, so the timer runs. A repair in an episode gets a

@@ -1,13 +1,10 @@
 # Compiler warnings and conformance flags of librats' own targets.
 #
 # The same set as libdegitx's (cmake/DegitxCompiler.cmake in external/libdegitx): librats is
-# migrating onto libdegitx and its code is held to the same standard. Keep the lists in sync with
+# built on libdegitx and its code is held to the same standard. Keep the lists in sync with
 # libdegitx's when they change there. Applied per target, never through add_compile_options() or
 # CMAKE_<LANG>_FLAGS, so neither libdegitx's targets nor GoogleTest nor a consumer that embeds
 # librats inherit them.
-#
-# C sources (the vendored primitives in src/librats/crypto) get only the base set: they are
-# ported reference code, kept close to upstream.
 
 include_guard(GLOBAL)
 

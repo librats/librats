@@ -252,12 +252,11 @@ async::Task<Result<TrackerResponse>> Trackers::ask_udp(std::string url, TrackerR
     if (v4 == ips.end()) {
         co_return Error{Errc::not_found, std::format("{} has no IPv4 address", target->host)};
     }
-    co_return co_await async::with_timeout(
-        ask_udp_at({.ip = *v4, .port = target->port}, std::move(request)), timeout_);
+    co_return co_await async::with_timeout(ask_udp_at({.ip = *v4, .port = target->port}, request),
+                                           timeout_);
 }
 
-async::Task<Result<TrackerResponse>> Trackers::ask_udp_at(Address tracker,
-                                                          TrackerRequest request) {
+async::Task<Result<TrackerResponse>> Trackers::ask_udp_at(Address tracker, TrackerRequest request) {
     DEGITX_CO_TRY_ASSIGN(
         net::UdpSocket socket,
         net::UdpSocket::bind(*loop_, {.ip = IpAddress::any(IpFamily::v4), .port = 0}));

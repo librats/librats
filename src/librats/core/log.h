@@ -31,17 +31,16 @@ DEGITX_LOG_CATEGORY(kLogNoise, "rats.noise");
 // The addresses of this host and name lookups.
 DEGITX_LOG_CATEGORY(kLogNetwork, "rats.network");
 
-// NAT traversal.
-DEGITX_LOG_CATEGORY(kLogStun, "rats.stun");
+// NAT traversal and relaying.
 DEGITX_LOG_CATEGORY(kLogUpnp, "rats.upnp");
 DEGITX_LOG_CATEGORY(kLogNatpmp, "rats.natpmp");
 DEGITX_LOG_CATEGORY(kLogPortmap, "rats.portmap");
-DEGITX_LOG_CATEGORY(kLogPubsub, "rats.pubsub");
 DEGITX_LOG_CATEGORY(kLogPunch, "rats.punch");
 DEGITX_LOG_CATEGORY(kLogRendezvous, "rats.rendezvous");
 DEGITX_LOG_CATEGORY(kLogRelay, "rats.relay");
 
 // Subsystems.
+DEGITX_LOG_CATEGORY(kLogPubsub, "rats.pubsub");
 DEGITX_LOG_CATEGORY(kLogFileTransfer, "rats.file_transfer");
 DEGITX_LOG_CATEGORY(kLogMessageJson, "rats.message_json");
 DEGITX_LOG_CATEGORY(kLogPex, "rats.pex");
@@ -49,7 +48,7 @@ DEGITX_LOG_CATEGORY(kLogReconnect, "rats.reconnect");
 DEGITX_LOG_CATEGORY(kLogStorage, "rats.storage");
 DEGITX_LOG_CATEGORY(kLogCapi, "rats.capi");
 
-// Discovery. The DHT logs per component: the client and runner (rats.dht), lookups
+// Discovery. The DHT logs per component: the client (rats.dht), lookups
 // (rats.dht.find, rats.dht.traversal), the routing table (rats.dht.route), queries and
 // timeouts (rats.dht.rpc), the KRPC codec (rats.dht.krpc) and the subsystem (rats.dht.discovery).
 DEGITX_LOG_CATEGORY(kLogDht, "rats.dht");
@@ -62,7 +61,6 @@ DEGITX_LOG_CATEGORY(kLogDhtDiscovery, "rats.dht.discovery");
 DEGITX_LOG_CATEGORY(kLogMdns, "rats.mdns");
 DEGITX_LOG_CATEGORY(kLogMdnsDiscovery, "rats.mdns.discovery");
 
-#ifdef RATS_BITTORRENT
 // BitTorrent: the session (bt.client), one torrent (bt.torrent), a peer link (bt.peer), trackers,
 // magnet metadata (bt.meta), disk I/O, piece selection, uTP and the Node subsystem (bt.node).
 // Info-hashes render with short_hash(), peers as "ip:port".
@@ -75,6 +73,5 @@ DEGITX_LOG_CATEGORY(kLogBtDisk, "rats.bt.disk");
 DEGITX_LOG_CATEGORY(kLogBtPicker, "rats.bt.picker");
 DEGITX_LOG_CATEGORY(kLogBtUtp, "rats.bt.utp");
 DEGITX_LOG_CATEGORY(kLogBtNode, "rats.bt.node");
-#endif
 
 } // namespace librats

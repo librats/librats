@@ -1,5 +1,6 @@
 #include "librats/mdns/dns_message.h"
 
+#include <degitx/core/ascii.hpp>
 #include <degitx/core/byte_io.hpp>
 
 #include <algorithm>
@@ -33,10 +34,6 @@ std::string_view without_root(std::string_view name) noexcept {
         name.remove_suffix(1);
     }
     return name;
-}
-
-constexpr char to_lower(char c) noexcept {
-    return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
 }
 
 // ---- encoding ----
@@ -327,7 +324,7 @@ Result<Message> decode(ByteView packet) {
 }
 
 bool same_name(std::string_view a, std::string_view b) noexcept {
-    return std::ranges::equal(without_root(a), without_root(b), {}, to_lower, to_lower);
+    return degitx::iequals(without_root(a), without_root(b));
 }
 
 } // namespace librats::dns

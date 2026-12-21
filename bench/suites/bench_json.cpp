@@ -1,7 +1,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
-//  bench_json.cpp — the JSON librats uses (degitx::json since step 1.6)
+//  bench_json.cpp — the JSON librats uses (degitx::json)
 //  against the reference DOM libraries (nlohmann::json, RapidJSON) and against
-//  librats::Json, which it replaced (baseline/stable_json), over parse, serialize, DOM building, field access,
+//  the librats::Json of 3.x, which it replaced (baseline/stable_json), over parse, serialize, DOM building, field access,
 //  keyed lookup, rejecting malformed input, and one deliberately nasty
 //  document end to end.
 //

@@ -1,5 +1,6 @@
 #include "librats/bittorrent/utp_manager.h"
 
+#include "librats/core/io_events.h"
 #include "librats/core/log.h"
 
 #include <algorithm>

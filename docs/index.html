@@ -400,8 +400,9 @@ int main() {
 
     std::cout &lt;&lt; "Protocol: " &lt;&lt; node.protocol() &lt;&lt; std::endl;
 
-    // start() brings up the DHT; announcing + searching runs on its own thread.
-    node.start();
+    // start() brings up the DHT; announcing + searching runs as a task on the
+    // node's control loop.
+    if (!node.start()) return 1;
 
     std::this_thread::sleep_for(std::chrono::minutes(5));  // let discovery run
     node.stop();
@@ -448,7 +449,7 @@ int main() {
             json::Value{{"username", "User_" + node.local_id().short_hex()}});
     });
 
-    node.start();
+    if (!node.start()) return 1;
     node.connect("127.0.0.1", 8081);   // or let a discovery subsystem find peers
 
     // Every line typed becomes a chat message to all connected peers.
@@ -494,7 +495,7 @@ int main() {
                   &lt;&lt; std::string(reinterpret_cast&lt;const char*&gt;(data.data()), data.size()) &lt;&lt; std::endl;
     });
 
-    node.start();
+    if (!node.start()) return 1;
 
     // Publish along the mesh — relayed to every subscriber, even several hops away.
     std::string line;
@@ -533,7 +534,7 @@ int main() {
                   &lt;&lt; " (" &lt;&lt; (p.transfer_rate_bps / 1024) &lt;&lt; " KB/s)" &lt;&lt; std::endl;
     });
 
-    files-&gt;on_complete([](uint64_t id, bool success, const std::string& path) {
+    files-&gt;on_complete([](const PeerId& peer, uint64_t id, bool success, const std::string& path) {
         if (success) {
             std::cout &lt;&lt; "✅ Transfer completed: " &lt;&lt; path &lt;&lt; std::endl;
         } else {
@@ -546,10 +547,11 @@ int main() {
     files-&gt;on_offer([&](const FileTransfer::Offer& offer) {
         std::cout &lt;&lt; "📥 Incoming: " &lt;&lt; offer.name
                   &lt;&lt; " from " &lt;&lt; offer.from.short_hex() &lt;&lt; std::endl;
-        files-&gt;accept(offer.from, offer.id, "./downloads/" + offer.name);
+        if (Status accepted = files-&gt;accept(offer.from, offer.id, "./downloads/" + offer.name); !accepted)
+            std::cerr &lt;&lt; accepted.error().message() &lt;&lt; std::endl;
     });
 
-    node.start();
+    if (!node.start()) return 1;
     node.connect("127.0.0.1", 8081);
 
     // Once a peer is connected, push a file or a whole directory to it.
@@ -557,7 +559,8 @@ int main() {
     std::string path;
     while (std::getline(std::cin, path))
         for (const auto&amp; p : node.peers())
-            files-&gt;send_file(p.id, path);          // or files-&gt;send_directory(p.id, path)
+            if (Result&lt;uint64_t&gt; id = files-&gt;send_file(p.id, path); !id)   // or send_directory()
+                std::cerr &lt;&lt; id.error().message() &lt;&lt; std::endl;
 
     node.stop();
     return 0;
@@ -608,7 +611,7 @@ int main() {
     relay.serve = false;
     node.add_subsystem(std::make_unique&lt;Relay&gt;(relay));
 
-    node.start();
+    if (!node.start()) return 1;
 
     // Peers arrive through on_peer_connected() whichever rung got them there;
     // PeerInfo::transport says whether a link is direct or relayed.
@@ -775,7 +778,7 @@ node.broadcast("chat", b"hello from Rust")?;</code></pre>
                         The numbers above are the same measurements listed in the
                         <a href="https://github.com/DEgITx/librats#-benchmark-performance" target="_blank" rel="noopener">README</a>.
                         The repository's <a href="https://github.com/DEgITx/librats/tree/master/bench" target="_blank" rel="noopener"><code>bench/</code></a>
-                        directory holds the micro-benchmarks behind the library's own internals: receive/send paths, the poller, crypto primitives against the noise-c reference, the DHT keyspace, and the reliable-UDP transport on loopback, over a real path and against a modelled lossy path.
+                        directory holds the micro-benchmarks behind the library's own internals: receive/send paths, JSON and bencode, crypto primitives against the noise-c reference, the DHT keyspace, and the reliable-UDP transport on loopback, over a real path and against a modelled lossy path.
                     </p>
                 </div>
             </div>
@@ -1016,7 +1019,7 @@ node.broadcast("chat", b"hello from Rust")?;</code></pre>
                         </a>
                     </div>
                 </div>
-                <p class="section-subtitle" style="margin-bottom: 2rem;">Each archive holds the static library, the headers and the <code>rats-client</code> reference binary, built by CI from the tagged release.</p>
+                <p class="section-subtitle" style="margin-bottom: 2rem;">Each archive is an install prefix built by CI from the tagged release: the static librats with the libdegitx libraries it links, the headers, the CMake package (<code>find_package(rats)</code>) and <code>lib/pkgconfig/rats.pc</code>, plus the <code>rats-client</code> reference binary.</p>
                 <div class="platform-downloads">
                     <div class="download-card" data-platform="windows">
                         <div class="platform-header">
@@ -1039,7 +1042,7 @@ node.broadcast("chat", b"hello from Rust")?;</code></pre>
                             </a>
                         </div>
                         <div class="platform-requirements">
-                            <small>Link with <code>ws2_32</code>, <code>iphlpapi</code>, <code>bcrypt</code>, <code>advapi32</code></small>
+                            <small>Link with <code>find_package(rats)</code>, or the libraries <code>lib/pkgconfig/rats.pc</code> lists</small>
                         </div>
                     </div>
 
@@ -1128,7 +1131,7 @@ node.broadcast("chat", b"hello from Rust")?;</code></pre>
                         </div>
                         <div class="source-commands">
                             <div class="command-block">
-                                <pre><code>git clone https://github.com/DEgITx/librats.git
+                                <pre><code>git clone --recursive https://github.com/DEgITx/librats.git
 cd librats
 mkdir build && cd build
 cmake .. -DCMAKE_BUILD_TYPE=Release
@@ -1749,7 +1752,7 @@ make -j$(nproc)
 
         // Copy source code functionality
         function copySourceCode() {
-            const sourceCode = `git clone https://github.com/DEgITx/librats.git
+            const sourceCode = `git clone --recursive https://github.com/DEgITx/librats.git
 cd librats
 mkdir build && cd build
 cmake .. -DCMAKE_BUILD_TYPE=Release

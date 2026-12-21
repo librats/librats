@@ -1,25 +1,11 @@
-/**
- * @file stun.cpp
- * @brief STUN (Session Traversal Utilities for NAT) Protocol Implementation
- * 
- * Implements RFC 5389 - STUN protocol for NAT traversal.
- */
-
 #include "librats/nat/stun.h"
-#include "librats/crypto/digest.h"
 
 #include <degitx/async/timeout.hpp>
 #include <degitx/core/byte_io.hpp>
-#include <degitx/core/crc.hpp>
-#include <degitx/crypto/hmac.hpp>
-#include <degitx/crypto/sha1.hpp>
 #include <degitx/net/udp.hpp>
 #include <degitx/sys/random.hpp>
 
-#include <cstring>
 #include <algorithm>
-#include <bit>
-#include <chrono>
 #include <span>
 
 namespace librats {
@@ -40,15 +26,6 @@ StunMessageClass StunMessage::get_class() const {
     uint8_t c0 = (type_val >> 4) & 0x01;
     uint8_t c1 = (type_val >> 8) & 0x01;
     return static_cast<StunMessageClass>((c1 << 1) | c0);
-}
-
-StunMethod StunMessage::get_method() const {
-    uint16_t type_val = static_cast<uint16_t>(type);
-    // Method bits: M0-M3 at bits 0-3, M4-M6 at bits 5-7, M7-M11 at bits 9-13
-    uint16_t m0_3 = type_val & 0x000F;
-    uint16_t m4_6 = (type_val >> 1) & 0x0070;
-    uint16_t m7_11 = (type_val >> 2) & 0x0F80;
-    return static_cast<StunMethod>(m0_3 | m4_6 | m7_11);
 }
 
 const StunAttribute* StunMessage::find_attribute(StunAttributeType attr_type) const {
@@ -103,72 +80,9 @@ void StunMessage::add_xor_mapped_address(const Address& addr) {
                   encode_address(stun_xor_address(addr, transaction_id)));
 }
 
-void StunMessage::add_xor_relayed_address(const Address& addr) {
-    add_attribute(StunAttributeType::XorRelayedAddress,
-                  encode_address(stun_xor_address(addr, transaction_id)));
-}
-
-void StunMessage::add_error_code(StunErrorCode code, const std::string& reason) {
-    std::vector<uint8_t> value;
-    uint16_t code_val = static_cast<uint16_t>(code);
-    
-    value.push_back(0x00);  // Reserved
-    value.push_back(0x00);  // Reserved
-    value.push_back(static_cast<uint8_t>(code_val / 100));  // Class
-    value.push_back(static_cast<uint8_t>(code_val % 100));  // Number
-    
-    // Add reason phrase
-    for (char c : reason) {
-        value.push_back(static_cast<uint8_t>(c));
-    }
-    
-    add_attribute(StunAttributeType::ErrorCode, value);
-}
-
-void StunMessage::add_username(const std::string& username) {
-    std::vector<uint8_t> value(username.begin(), username.end());
-    add_attribute(StunAttributeType::Username, value);
-}
-
-void StunMessage::add_realm(const std::string& realm) {
-    std::vector<uint8_t> value(realm.begin(), realm.end());
-    add_attribute(StunAttributeType::Realm, value);
-}
-
-void StunMessage::add_nonce(const std::string& nonce) {
-    std::vector<uint8_t> value(nonce.begin(), nonce.end());
-    add_attribute(StunAttributeType::Nonce, value);
-}
-
 void StunMessage::add_software(const std::string& software) {
     std::vector<uint8_t> value(software.begin(), software.end());
     add_attribute(StunAttributeType::Software, value);
-}
-
-void StunMessage::add_lifetime(uint32_t seconds) {
-    std::vector<uint8_t> value(4);
-    degitx::write_be<uint32_t>(value.data(), seconds);
-    add_attribute(StunAttributeType::Lifetime, value);
-}
-
-void StunMessage::add_requested_transport(uint8_t protocol) {
-    std::vector<uint8_t> value = {protocol, 0, 0, 0};  // Protocol + 3 reserved bytes
-    add_attribute(StunAttributeType::RequestedTransport, value);
-}
-
-void StunMessage::add_xor_peer_address(const Address& addr) {
-    add_attribute(StunAttributeType::XorPeerAddress,
-                  encode_address(stun_xor_address(addr, transaction_id)));
-}
-
-void StunMessage::add_data(const std::vector<uint8_t>& data) {
-    add_attribute(StunAttributeType::Data, data);
-}
-
-void StunMessage::add_channel_number(uint16_t channel) {
-    std::vector<uint8_t> value(4);  // the channel and 2 reserved bytes
-    degitx::write_be<uint16_t>(value.data(), channel);
-    add_attribute(StunAttributeType::ChannelNumber, value);
 }
 
 std::optional<Address> StunMessage::get_xor_mapped_address() const {
@@ -177,59 +91,6 @@ std::optional<Address> StunMessage::get_xor_mapped_address() const {
 
 std::optional<Address> StunMessage::get_mapped_address() const {
     return decode_address(find_attribute(StunAttributeType::MappedAddress));
-}
-
-std::optional<Address> StunMessage::get_xor_relayed_address() const {
-    return decode_xor_address(*this, StunAttributeType::XorRelayedAddress);
-}
-
-std::optional<Address> StunMessage::get_xor_peer_address() const {
-    return decode_xor_address(*this, StunAttributeType::XorPeerAddress);
-}
-
-std::optional<StunError> StunMessage::get_error() const {
-    const StunAttribute* attr = find_attribute(StunAttributeType::ErrorCode);
-    if (!attr || attr->value.size() < 4) {
-        return std::nullopt;
-    }
-    
-    StunError error;
-    uint16_t error_class = attr->value[2] & 0x07;  // the bits above it are reserved
-    uint16_t error_number = attr->value[3];
-    error.code = static_cast<StunErrorCode>(error_class * 100 + error_number);
-    
-    if (attr->value.size() > 4) {
-        error.reason = std::string(attr->value.begin() + 4, attr->value.end());
-    }
-    
-    return error;
-}
-
-std::optional<uint32_t> StunMessage::get_lifetime() const {
-    const StunAttribute* attr = find_attribute(StunAttributeType::Lifetime);
-    if (!attr || attr->value.size() < 4) {
-        return std::nullopt;
-    }
-    
-    return degitx::read_be<uint32_t>(attr->value.data());
-}
-
-std::optional<std::vector<uint8_t>> StunMessage::get_data() const {
-    const StunAttribute* attr = find_attribute(StunAttributeType::Data);
-    if (!attr) return std::nullopt;
-    return attr->value;
-}
-
-std::optional<std::string> StunMessage::get_realm() const {
-    const StunAttribute* attr = find_attribute(StunAttributeType::Realm);
-    if (!attr) return std::nullopt;
-    return std::string(attr->value.begin(), attr->value.end());
-}
-
-std::optional<std::string> StunMessage::get_nonce() const {
-    const StunAttribute* attr = find_attribute(StunAttributeType::Nonce);
-    if (!attr) return std::nullopt;
-    return std::string(attr->value.begin(), attr->value.end());
 }
 
 std::vector<uint8_t> StunMessage::serialize() const {
@@ -258,40 +119,6 @@ std::vector<uint8_t> StunMessage::serialize() const {
         buffer.resize(buffer.size() + attr.padded_length() - attr.value.size());
     }
     
-    return buffer;
-}
-
-std::vector<uint8_t> StunMessage::serialize_with_integrity(const std::string& key) const {
-    // First serialize without integrity
-    auto buffer = serialize();
-    // The length in the header, as it is once `extra` more bytes are appended.
-    const auto set_length = [&buffer](size_t extra) {
-        degitx::write_be(buffer.data() + 2,
-                         static_cast<uint16_t>(buffer.size() - STUN_HEADER_SIZE + extra));
-    };
-    
-    // Add MESSAGE-INTEGRITY attribute
-    // Update length to include MESSAGE-INTEGRITY (24 bytes: 4 header + 20 HMAC)
-    set_length(24);
-    
-    // Compute HMAC-SHA1
-    const Sha1Digest hmac = to_uint8(degitx::crypto::Hmac<degitx::crypto::Sha1>::compute(
-        std::as_bytes(std::span{key.data(), key.size()}), std::as_bytes(std::span{buffer})));
-    
-    // Add MESSAGE-INTEGRITY attribute
-    degitx::append_be(buffer, static_cast<uint16_t>(StunAttributeType::MessageIntegrity));
-    degitx::append_be(buffer, static_cast<uint16_t>(hmac.size()));
-    buffer.insert(buffer.end(), hmac.begin(), hmac.end());
-    
-    // Add FINGERPRINT attribute
-    set_length(8);
-    
-    uint32_t crc = degitx::crc32(std::as_bytes(std::span{buffer})) ^ 0x5354554E;
-    
-    degitx::append_be(buffer, static_cast<uint16_t>(StunAttributeType::Fingerprint));
-    degitx::append_be(buffer, uint16_t{4});
-    degitx::append_be<uint32_t>(buffer, crc);
-
     return buffer;
 }
 

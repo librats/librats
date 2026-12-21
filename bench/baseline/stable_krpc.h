@@ -1,8 +1,8 @@
 #pragma once
 
 // ─────────────────────────────────────────────────────────────────────────────
-//  stable_krpc.h — KRPC encoding and decoding as librats shipped them before
-//  step 1.8: KrpcProtocol::encode_message / decode_message over the BencodeValue
+//  stable_krpc.h — KRPC encoding and decoding as librats 3.x shipped them:
+//  KrpcProtocol::encode_message / decode_message over the BencodeValue
 //  tree (baseline/stable_bencode.h). Copied from src/librats/dht/krpc.cpp at
 //  600ed46 into `namespace librats_stable`, minus the log lines on the error
 //  paths. Same KrpcMessage as today (the struct did not change), so the two

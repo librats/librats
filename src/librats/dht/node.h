@@ -66,7 +66,6 @@ public:
                        FindPeers::PeersCallback on_peers, FindPeers::DoneCallback on_done, TimePoint now);
     void cancel_lookup(const InfoHash& info_hash);                       // drop active lookups for it
     bool lookup_active(const InfoHash& info_hash, bool announce) const;  // is one running?
-    std::size_t lookup_count(bool announce) const;                       // how many running
 
 #ifdef RATS_DHT_SPIDER
     // Spider mode — aggressive crawl that collects announce_peer requests from the
@@ -91,7 +90,6 @@ public:
     const std::optional<IpAddress>& external_address() const noexcept { return external_address_; }
     RoutingTable& routing_table() noexcept { return table_; }
     const RoutingTable& routing_table() const noexcept { return table_; }
-    std::size_t active_lookups() const noexcept { return lookups_.size(); }
 
     static std::vector<HostAddress> default_bootstrap_nodes();
 

@@ -304,7 +304,7 @@ if(BENCH_TRANSPORT)
     # What a node costs while it does nothing: threads, wakeups, CPU per idle
     # second, start/stop time — bare, and with every subsystem attached.
     # Bencode: KRPC encode/decode and metainfo reading, degitx::bencode vs the
-    # BencodeValue tree it replaced (step 1.8). Links the library for KrpcProtocol
+    # BencodeValue tree of 3.x it replaced. Links the library for KrpcProtocol
     # and TorrentInfo.
     add_bench(bench_bencode
         SOURCES suites/bench_bencode.cpp baseline/stable_bencode.cpp baseline/stable_krpc.cpp)

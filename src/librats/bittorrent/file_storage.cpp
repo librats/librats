@@ -18,13 +18,6 @@ bool FileStorage::add_file(std::string path, std::int64_t size) {
     return true;
 }
 
-void FileStorage::clear() {
-    files_.clear();
-    name_.clear();
-    piece_length_ = 0;
-    total_size_   = 0;
-}
-
 std::uint32_t FileStorage::num_pieces() const noexcept {
     if (piece_length_ == 0) return 0;
     return std::uint32_t((total_size_ + piece_length_ - 1) / piece_length_);

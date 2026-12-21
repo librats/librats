@@ -184,7 +184,7 @@ TEST(DhtUdp, ClientsFindWhatAnotherAnnounced) {
     const auto hub = loopback_client();
     const auto a = loopback_client();
     const auto b = loopback_client();
-    const std::vector<HostAddress> seed{{"127.0.0.1", hub->get_port()}};
+    const std::vector<Address> seed{make_address("127.0.0.1", hub->get_port())};
     EXPECT_TRUE(a->bootstrap(seed));
     EXPECT_TRUE(b->bootstrap(seed));
     ASSERT_TRUE(wait_until([&] {
@@ -209,10 +209,10 @@ TEST(DhtUdp, ALookupOfASilentContactEnds) {
     const auto loop = librats_test::make_loop();
     const auto silent = librats_test::loopback_udp(*loop);
     const auto client = loopback_client();
-    EXPECT_TRUE(client->bootstrap({{"127.0.0.1", librats_test::port_of(silent)}}));
+    EXPECT_TRUE(client->bootstrap({make_address("127.0.0.1", librats_test::port_of(silent))}));
     const auto hub = loopback_client();
     // Known through the hub's table as well as asked: the lookup has somebody to wait for.
-    EXPECT_TRUE(client->bootstrap({{"127.0.0.1", hub->get_port()}}));
+    EXPECT_TRUE(client->bootstrap({make_address("127.0.0.1", hub->get_port())}));
     ASSERT_TRUE(wait_until([&] { return client->get_routing_table_size() > 0; }, 5s));
     hub->stop(); // silent from now on
 

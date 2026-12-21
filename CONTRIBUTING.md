@@ -121,9 +121,9 @@ Build it optimised, as an unoptimised build is slow enough on a phone for tests 
 
 ### C++ Style Guide
 
-librats is moving to libdegitx's style (`.clang-format`, `.clang-tidy`) one module at a
-time. The modules converted so far are listed in
-`tools/lint-allowlist.txt`, and CI keeps them formatted and clean under clang-tidy:
+librats follows libdegitx's style (`.clang-format`, `.clang-tidy`). The files held to it
+are listed in `tools/lint-allowlist.txt`, and CI keeps them formatted and clean under
+clang-tidy; a file joins the list once it conforms:
 
 ```bash
 python3 tools/lint.py format --fix                # clang-format 23.1.5 (pip install clang-format==23.1.5)
@@ -237,8 +237,8 @@ Status open_store(const std::string& path) {
 - **Do not add locks to the per-connection path.** A `Connection` is owned by
   exactly one `Reactor` and touched only by that reactor's thread, so it holds
   no locks and no atomics — that shared-nothing rule is the core invariant.
-  Post work to the owning reactor instead, and offload heavy work to your
-  subsystem's own thread. See [ARCHITECTURE.md](ARCHITECTURE.md) for the
+  Post work to the owning reactor instead, and offload heavy or blocking work
+  to the node's pool (`ctx.runtime`). See [ARCHITECTURE.md](ARCHITECTURE.md) for the
   threading model.
 - All event callbacks (`on_peer_connected`, message handlers, …) run on a
   reactor thread — register them before `start()` and keep them non-blocking
@@ -260,7 +260,7 @@ cd build
 ctest --output-on-failure
 
 # Run specific test
-./bin/librats_tests --gtest_filter=SocketTest.*
+./bin/librats_tests --gtest_filter=NodeTest.*
 
 # Run with verbose output
 ./bin/librats_tests --gtest_filter=* --gtest_print_time=1
@@ -444,7 +444,7 @@ the same way.
 librats/
 ├── src/                        # Include root — nothing lives here directly
 │   ├── librats/                # Everything installed, mirrors include/librats/
-│   │   ├── core/              # Addresses, I/O events, socket wrappers, handlers,
+│   │   ├── core/              # Addresses, I/O events, handlers, results,
 │   │   │                      #   EventBus, ServiceRegistry, log categories
 │   │   ├── wire/              # Two-level framing + MessageRouter
 │   │   ├── transport/         # ReactorPool, Reactor, Connection, TCP/UDP links
@@ -459,11 +459,11 @@ librats/
 │   │   ├── bittorrent/        # BitTorrent (gated by RATS_BITTORRENT)
 │   │   ├── storage/           # Distributed KV store (gated by RATS_STORAGE)
 │   │   ├── bindings/          # rats.{h,cpp} — the C ABI all FFI bindings use
-│   │   └── util/              # filesystem, OS and network helpers
+│   │   └── util/              # version and symbol export
 │   └── main.cpp                # rats-client reference app — not library code
 ├── tests/                      # Unit tests
 │   ├── test_main.cpp          # Test runner
-│   ├── test_socket.cpp        # Socket tests
+│   ├── test_node.cpp          # Node tests
 │   └── ...
 ├── examples/                   # Focused, self-contained example programs
 ├── bench/                      # Benchmark suites (see bench/README.md)

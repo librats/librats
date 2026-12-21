@@ -248,10 +248,8 @@ enum class CloseReason {
     DialSuperseded,    ///< A racing dial over the other transport won; this one is redundant.
 };
 
-const char* to_string(ConnState) noexcept;
 /// Exported: a CloseReason is handed to every on_peer_disconnected handler, so a
-/// consumer of the shared build has to be able to render one. (ConnState above is
-/// not — it never leaves Connection.)
+/// consumer of the shared build has to be able to render one.
 RATS_API const char* to_string(CloseReason) noexcept;
 /// Exported for the same reason: TransportKind is part of the public surface
 /// (NodeConfig::preferred_transport, PeerInfo::transport).

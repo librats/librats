@@ -60,19 +60,6 @@ BbrController::BbrController(const RttEstimate& rtt, const DeliveryRateSampler& 
     enter_startup();
 }
 
-const char* BbrController::to_string(State s) noexcept {
-    switch (s) {
-        case State::Startup:       return "Startup";
-        case State::Drain:         return "Drain";
-        case State::ProbeBwDown:   return "ProbeBW_DOWN";
-        case State::ProbeBwCruise: return "ProbeBW_CRUISE";
-        case State::ProbeBwRefill: return "ProbeBW_REFILL";
-        case State::ProbeBwUp:     return "ProbeBW_UP";
-        case State::ProbeRtt:      return "ProbeRTT";
-    }
-    return "?";
-}
-
 uint32_t BbrController::cwnd() const noexcept {
     uint64_t cwnd = cwnd_;
     if (live_floor() && rtt_.have_rtt) cwnd = (std::max)(cwnd, live_floor_window(live_offered_, rtt_.srtt));

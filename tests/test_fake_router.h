@@ -110,10 +110,6 @@ public:
         const std::lock_guard lock(mutex_);
         table_[key] = entry;
     }
-    [[nodiscard]] std::vector<std::string> actions() const {
-        const std::lock_guard lock(mutex_);
-        return actions_;
-    }
     [[nodiscard]] std::vector<Datagram> natpmp_requests() const {
         const std::lock_guard lock(mutex_);
         return natpmp_requests_;
@@ -236,7 +232,6 @@ private:
             return degitx::parse_int<T>(argument(name)).value_or(T{0});
         };
         const std::lock_guard lock(mutex_);
-        actions_.push_back(action);
         if (action == "GetExternalIPAddress") {
             return {0, std::format("<NewExternalIPAddress>{}</NewExternalIPAddress>", external_ip)};
         }
@@ -274,7 +269,6 @@ private:
 
     mutable std::mutex mutex_;
     std::map<Key, Entry> table_;
-    std::vector<std::string> actions_;
     std::vector<Datagram> natpmp_requests_;
 };
 

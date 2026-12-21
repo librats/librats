@@ -6,7 +6,7 @@
  *        optional extension records.
  *
  * uTP is the BitTorrent swarm's UDP transport. Unlike the node's own reliable-UDP
- * layer (`transport/udp_packet.h`), nothing here is ours to choose: every byte is
+ * layer (`transport/udp_wire.h`), nothing here is ours to choose: every byte is
  * dictated by BEP 29 and by what uTorrent/libtorrent actually put on the wire, so
  * this header exists to pin that format down exactly and nothing else.
  *

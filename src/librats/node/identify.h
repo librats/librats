@@ -47,14 +47,11 @@ struct RATS_API IdentifyMessage {
     static constexpr uint8_t kVersion      = 1;   ///< IPs on the wire are raw bytes (4/16), not text
     static constexpr size_t  kMaxAddresses = 32;  ///< cap advertised addresses
 
-    /// Transport bitmask values, matching PeerTransports in peer/peer_info.h.
-    static constexpr uint8_t kTransportTcp = 1 << 0;
-    static constexpr uint8_t kTransportUdp = 1 << 1;
-
     uint16_t               listen_port = 0;
     std::vector<Address>   addresses;   ///< sender's self-advertised dialable addrs
     std::optional<Address> observed;    ///< address sender saw the recipient at
-    /// Transports the sender accepts on listen_port. 0 means the sender did not
+    /// Transports the sender accepts on listen_port, as PeerTransports bits
+    /// (peer/peer_info.h). 0 means the sender did not
     /// say (an older peer); treat that as "no better information", not as "none".
     uint8_t                transports = 0;
 

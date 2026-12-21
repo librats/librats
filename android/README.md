@@ -16,13 +16,17 @@ file transfer, ping and reconnection each have an `enable*` method.
 - **Enable subsystems and register the node's callbacks before `start()`.**
   Afterwards both throw `RatsException` with `ErrorCode.ALREADY_STARTED`; using a
   subsystem that was never enabled throws with `ErrorCode.NOT_ENABLED`.
-- **Callbacks run on the library's threads.** Keep them short, never block in them,
+- **Callbacks run on the library's threads** (a network thread; file progress and
+  completion on a thread of the node's pool). Keep them short, never block in them,
   and hop to the UI thread (`runOnUiThread`) before touching views. Never close
   the node from inside one of its callbacks.
 - **Close the node.** `RatsNode` is `AutoCloseable`; `close()` stops it and
   frees it, along with the callbacks it holds.
 
-Failures throw `RatsException`, whose `errorCode()` is the C API's error code.
+Failures throw `RatsException`, whose `errorCode()` is the C API's error code
+and whose message says what failed and why, e.g. "start failed: listening on TCP
+0.0.0.0:8080: address in use (posix 98)". Branch on the code; the message is for
+people and logs.
 Peer ids are 64-character lowercase hex strings.
 
 ## Quick start
@@ -73,7 +77,7 @@ library default.
 | `udpReceiveBudget(long)` | 64 MiB | out-of-order bytes all UDP connections together may hold |
 | `udpOffload(boolean)` | `true` | kernel segmentation offload for UDP where available |
 | `reactorThreads(int)` | 1 | I/O threads |
-| `networkMonitor(boolean)` | `true` | react to interface and address changes (one mostly idle thread) |
+| `networkMonitor(boolean)` | `true` | react to interface and address changes |
 
 An impossible combination — `preferredTransport(TCP)` with only `UDP` running,
 say — makes the constructor throw.
@@ -162,8 +166,10 @@ punch succeeds. `enableRelay(true)` also carries other peers' connections, which
 costs this node their bandwidth.
 
 `punchPeer` and `connectViaRelay` throw with `ErrorCode.DECLINED` when there is
-nothing to do or nothing to try with: already connected, already trying, or no
-peer that can help.
+nothing to do or nothing to try with: already connected, already trying or cooling
+down, or no peer that can help; a punch also when this node's NAT is symmetric or
+its external endpoint is not known yet. This node's own id throws with
+`ErrorCode.INVALID_ARG`.
 
 ### File transfer
 
@@ -182,6 +188,10 @@ long id = node.sendFile(peerId, "/path/to/file");   // throws NO_SUCH_PEER / NOT
 ```
 
 The three file callbacks hold one handler each; registering again replaces it.
+`acceptFile` / `rejectFile` throw `NOT_FOUND` for no such offer and `DECLINED`
+for one answered already; `cancelFile` / `pauseFile` / `resumeFile`
+throw `NOT_FOUND` for no such transfer and `DECLINED` for one the call does not
+apply to (finished, not running, not paused).
 
 ## Process-wide
 

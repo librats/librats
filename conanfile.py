@@ -60,9 +60,11 @@ class LibratsConan(ConanFile):
     def configure(self):
         if self.options.shared:
             self.options.rm_safe("fPIC")
-        # Pure C++ library; no C-only ABI considerations to expose.
-        self.settings.rm_safe("compiler.libcxx")
-        self.settings.rm_safe("compiler.cppstd")
+            # A shared librats offers the C API alone: its consumers never see the
+            # C++ standard library it was built with. A static one is the C++ API,
+            # so libcxx and cppstd stay part of its package id.
+            self.settings.rm_safe("compiler.libcxx")
+            self.settings.rm_safe("compiler.cppstd")
 
     def validate(self):
         if self.settings.compiler.get_safe("cppstd"):
@@ -104,10 +106,12 @@ class LibratsConan(ConanFile):
         copy(self, "LICENSE",
              src=self.source_folder,
              dst=os.path.join(self.package_folder, "licenses"))
-        # A static librats ships libdegitx's libraries, so its license too.
-        copy(self, "LICENSE",
-             src=os.path.join(self.source_folder, "external", "libdegitx"),
-             dst=os.path.join(self.package_folder, "licenses", "libdegitx"))
+        # Every librats ships libdegitx (a shared one inside, a static one beside it),
+        # so its license and the notices of the code it adapted too.
+        for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+            copy(self, name,
+                 src=os.path.join(self.source_folder, "external", "libdegitx"),
+                 dst=os.path.join(self.package_folder, "licenses", "libdegitx"))
 
     def package_info(self):
         self.cpp_info.set_property("cmake_file_name", "rats")

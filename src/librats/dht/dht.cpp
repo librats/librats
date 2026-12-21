@@ -4,11 +4,11 @@
 #include "librats/dht/persistence.h"
 #include "librats/dht/bep42.h"
 #include "librats/core/log.h"
-#include "librats/core/network.h"
 
 #include <degitx/async/event_loop.hpp>
 #include <degitx/async/loop_thread.hpp>
 #include <degitx/sys/file.hpp>
+#include <degitx/sys/paths.hpp>
 #include <degitx/sys/random.hpp>
 
 #include <atomic>
@@ -279,8 +279,6 @@ void DhtClient::stop() {
     DEGITX_LOG_INFO(kLogDht, "stopped");
 }
 
-void DhtClient::shutdown_immediate() { stop(); }
-
 bool DhtClient::is_running() const { return impl_->running.load(); }
 
 uint16_t DhtClient::get_port() const {
@@ -288,26 +286,25 @@ uint16_t DhtClient::get_port() const {
     return impl_->engine ? impl_->engine->transport->port() : 0;
 }
 
-bool DhtClient::bootstrap(const std::vector<HostAddress>& bootstrap_nodes) {
+bool DhtClient::bootstrap(const std::vector<Address>& seeds) {
     const auto lock = impl_->lock_lifetime();
     if (!impl_->running.load()) {
         DEGITX_LOG_WARN(kLogDht, "bootstrap ignored — client not running");
         return false;
     }
-    // Resolve hostnames (and filter by family) before the seeds reach the engine: it
-    // matches a reply's source address verbatim against the address it queried, so a
-    // seed left as a hostname would have every reply dropped as a spoof. Resolution can
-    // block, so do it here on the caller's thread, not on the DHT loop.
-    auto resolved = resolve_bootstrap_nodes(bootstrap_nodes, impl_->ipv6);
-    if (resolved.empty()) {
+    std::vector<Address> usable;
+    for (const Address& seed : seeds) {
+        if (seed.port != 0 && seed.ip.is_v6() == impl_->ipv6) usable.push_back(seed);
+    }
+    if (usable.empty()) {
         DEGITX_LOG_WARN(kLogDht, "bootstrap failed — no usable {} node(s) among {} seed(s)",
-                        (impl_->ipv6 ? "IPv6" : "IPv4"), bootstrap_nodes.size());
+                        (impl_->ipv6 ? "IPv6" : "IPv4"), seeds.size());
         return false;  // nothing usable for our family
     }
-    DEGITX_LOG_INFO(kLogDht, "bootstrapping via {} seed(s)", resolved.size());
-    impl_->post([this, resolved] {
-        impl_->engine->node->set_bootstrap_nodes(resolved);  // reused by spider reseed
-        impl_->engine->node->bootstrap(resolved, Impl::now());
+    DEGITX_LOG_INFO(kLogDht, "bootstrapping via {} seed(s)", usable.size());
+    impl_->post([this, usable] {
+        impl_->engine->node->set_bootstrap_nodes(usable);  // reused by spider reseed
+        impl_->engine->node->bootstrap(usable, Impl::now());
     });
     return true;
 }
@@ -435,24 +432,6 @@ bool DhtClient::is_search_active(const InfoHash& info_hash) const {
     return impl_->on_loop([this, info_hash] { return impl_->engine->node->lookup_active(info_hash, false); });
 }
 
-bool DhtClient::is_announce_active(const InfoHash& info_hash) const {
-    const auto lock = impl_->lock_lifetime();
-    if (!impl_->running.load()) return false;
-    return impl_->on_loop([this, info_hash] { return impl_->engine->node->lookup_active(info_hash, true); });
-}
-
-size_t DhtClient::get_active_searches_count() const {
-    const auto lock = impl_->lock_lifetime();
-    if (!impl_->running.load()) return 0;
-    return impl_->on_loop([this] { return impl_->engine->node->lookup_count(false); });
-}
-
-size_t DhtClient::get_active_announces_count() const {
-    const auto lock = impl_->lock_lifetime();
-    if (!impl_->running.load()) return 0;
-    return impl_->on_loop([this] { return impl_->engine->node->lookup_count(true); });
-}
-
 AddressFamily DhtClient::address_family() const { return impl_->family; }
 bool DhtClient::is_ipv6() const { return impl_->ipv6; }
 
@@ -463,8 +442,8 @@ std::string DhtClient::table_path(const std::string& directory, bool ipv6) {
     // + warm set on restart.
     const char* suffix = ipv6 ? "_v6" : "";
     const std::string name = std::string("dht_routing") + suffix + ".json";
-    if (!directory.empty() && directory != ".") return directory + "/" + name;
-    return name;
+    if (directory.empty() || directory == ".") return name;
+    return degitx::sys::join_path(directory, name);
 }
 
 std::string DhtClient::routing_table_file_path() const {
@@ -542,22 +521,5 @@ void DhtClient::clear_spider_state() {
     if (impl_->running.load()) impl_->post([this] { impl_->engine->node->clear_spider_state(); });
 }
 #endif // RATS_DHT_SPIDER
-
-std::vector<Address> resolve_bootstrap_nodes(const std::vector<HostAddress>& nodes, bool ipv6) {
-    std::vector<Address> out;
-    out.reserve(nodes.size());
-    for (const auto& n : nodes) {
-        if (n.host.empty() || n.port == 0) continue;
-
-        // Only in our family (A for IPv4, AAAA for IPv6), a literal included. Without an
-        // address there a seed is dropped, rather than feed the engine one it cannot match.
-        const auto ip = resolve_host(n.host, {ipv6 ? IpFamily::v6 : IpFamily::v4});
-        if (ip) out.push_back(Address{*ip, n.port});
-    }
-    return out;
-}
-
-// ---- node id -> hex (for logging) ------------------------------------------
-std::string node_id_to_hex(const NodeId& id) { return dht::to_hex(id); }
 
 } // namespace librats

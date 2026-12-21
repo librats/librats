@@ -2,17 +2,6 @@
 
 namespace librats {
 
-const char* to_string(ConnState s) noexcept {
-    switch (s) {
-        case ConnState::Connecting:  return "Connecting";
-        case ConnState::Handshaking: return "Handshaking";
-        case ConnState::Established: return "Established";
-        case ConnState::Closing:     return "Closing";
-        case ConnState::Closed:      return "Closed";
-    }
-    return "?";
-}
-
 RATS_API const char* to_string(CloseReason r) noexcept {
     switch (r) {
         case CloseReason::LocalClose:      return "LocalClose";

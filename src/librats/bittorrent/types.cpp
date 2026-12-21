@@ -3,7 +3,6 @@
 #include <degitx/core/encoding.hpp>
 #include <degitx/sys/random.hpp>
 
-#include <cstdio>
 #include <cstring>
 #include <span>
 
@@ -42,8 +41,8 @@ PeerId generate_peer_id(const std::string& client_prefix) {
 // =============================================================================
 // Client identification (BEP 20)
 //
-// Ported from the prior librats implementation: recognises the Azureus,
-// Shadow and Mainline encodings plus a long table of non-standard clients.
+// Recognises the Azureus, Shadow and Mainline encodings plus a long table of
+// non-standard clients.
 // =============================================================================
 
 namespace {

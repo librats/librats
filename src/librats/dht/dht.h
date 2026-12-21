@@ -2,16 +2,15 @@
 
 /**
  * @file dht.h
- * @brief Public DHT client — a thin facade over the modular dht::Node engine.
+ * @brief Public DHT client — a thin facade over the dht::Node engine.
  *
- * This is the long-standing `librats::DhtClient` API every consumer already uses. It
- * wraps the engine (dht/node.h + friends): a single-threaded, lock-free dht::Node over a
- * UdpTransport, on an event loop with a thread of its own. The facade owns them and
- * marshals public calls onto that thread, so callers keep the same simple, thread-safe
- * surface they always had.
+ * `librats::DhtClient` wraps the engine (dht/node.h and its parts): a single-threaded,
+ * lock-free dht::Node over a UdpTransport, on an event loop with a thread of its own.
+ * The facade owns them and marshals every public call onto that thread, so its surface
+ * is thread-safe.
  *
- * The engine internals live in namespace librats::dht; this header only exposes the
- * stable public types so consumers (and their includes) are unchanged.
+ * The engine lives in namespace librats::dht; this header exposes only what a
+ * caller of the facade needs.
  */
 
 #include "librats/util/rats_export.h"
@@ -59,11 +58,14 @@ public:
     /// the loop thread. Running already is success. @return the socket error.
     [[nodiscard]] Status start();
     void stop();
-    void shutdown_immediate();
     bool is_running() const;
     uint16_t get_port() const;
 
-    bool bootstrap(const std::vector<HostAddress>& bootstrap_nodes);
+    /// Join the DHT through `seeds`: numeric addresses, for the engine matches a reply's
+    /// source verbatim against the address it queried (a name would have every reply
+    /// dropped as a spoof). Those of the other family, and port 0, are left out.
+    /// @return false when not running or none is usable.
+    bool bootstrap(const std::vector<Address>& seeds);
     bool find_peers(const InfoHash& info_hash, PeerDiscoveryCallback callback);
     bool announce_peer(const InfoHash& info_hash, uint16_t port = 0, PeerDiscoveryCallback callback = nullptr);
     void cancel_search(const InfoHash& info_hash);
@@ -76,14 +78,10 @@ public:
 
     size_t get_routing_table_size() const;
     bool is_search_active(const InfoHash& info_hash) const;
-    bool is_announce_active(const InfoHash& info_hash) const;
-    size_t get_active_searches_count() const;
-    size_t get_active_announces_count() const;
 
     AddressFamily address_family() const;
     bool is_ipv6() const;
 
-    std::string routing_table_file_path() const;
     bool save_routing_table();
     bool load_routing_table();
     void set_data_directory(const std::string& directory);
@@ -106,22 +104,13 @@ public:
 #endif
 
 private:
+    /// The table file of this node's data directory.
+    std::string routing_table_file_path() const;
     /// The table file of `directory` for one family.
     static std::string table_path(const std::string& directory, bool ipv6);
 
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
-
-// Resolve any hostname bootstrap entries to numeric IPs of the given family, dropping
-// wrong-family and unresolvable ones. The DHT engine matches a reply's source address
-// verbatim against the address it queried (anti-spoofing), so a seed kept as a hostname
-// would have every reply dropped — seeds must enter the engine as numeric IPs of the
-// right family. Resolution can block, so callers run this off the DHT loop thread.
-// Exposed for testing.
-std::vector<Address> resolve_bootstrap_nodes(const std::vector<HostAddress>& nodes, bool ipv6);
-
-// Node id -> lowercase hex, for logging.
-std::string node_id_to_hex(const NodeId& id);
 
 } // namespace librats

@@ -132,6 +132,9 @@ INPUT                  = docs/mainpage.md \
                          src/librats/node/node.h \
                          src/librats/node/config.h \
                          src/librats/node/node_context.h \
+                         src/librats/node/runtime.h \
+                         src/librats/node/tasks.h \
+                         src/librats/core/result.h \
                          src/librats/node/peer_network.h \
                          src/librats/core/event_bus.h \
                          src/librats/core/service_registry.h \
@@ -152,6 +155,7 @@ INPUT                  = docs/mainpage.md \
                          src/librats/subsystems/hole_punch_service.h \
                          src/librats/subsystems/relay.h \
                          src/librats/subsystems/relay_service.h \
+                         src/librats/subsystems/rendezvous.h \
                          src/librats/subsystems/peer_exchange.h \
                          src/librats/subsystems/dht_service.h \
                          src/librats/subsystems/bittorrent.h \
@@ -160,7 +164,6 @@ INPUT                  = docs/mainpage.md \
                          src/librats/node/dial_service.h \
                          src/librats/node/circuit_service.h \
                          src/librats/core/bytes.h \
-                         src/librats/util/json.h \
                          src/librats/nat/port_mapping.h \
                          src/librats/bindings/rats.h
 INPUT_ENCODING         = UTF-8

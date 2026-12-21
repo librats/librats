@@ -46,7 +46,6 @@ public:
     /// overflow the int64 running total — a hostile .torrent must be rejected
     /// rather than driving signed-overflow UB and a garbage num_pieces().
     bool add_file(std::string path, std::int64_t size);
-    void clear();
 
     const std::string&            name()         const noexcept { return name_; }
     std::uint32_t                 piece_length() const noexcept { return piece_length_; }

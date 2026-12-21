@@ -2,8 +2,8 @@
 
 /**
  * @file stable_bencode.h
- * @brief librats' bencode as it last shipped (src/librats/bittorrent/bencode, deleted in step
- *        1.8 when the DHT and BitTorrent moved to degitx::bencode), renamed into
+ * @brief librats' bencode as 3.x shipped it (src/librats/bittorrent/bencode, which
+ *        degitx::bencode replaced in 4.0), renamed into
  *        librats_stable and kept here unchanged as the benchmark reference.
  *
  * Design:

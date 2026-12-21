@@ -13,8 +13,9 @@ cmake_install.cmake
 Makefile
 *.cmake
 !CMakeLists.txt
-# CMake modules of the project itself
+# CMake modules of the project itself, and the vcpkg port
 !/cmake/*.cmake
+!/ports/**/*.cmake
 
 # C++ artifacts
 *.o
@@ -106,9 +107,10 @@ cmake-build-*/
 *.qmlproject.user
 *.qmlproject.user.*
 
-# Xcode
+# Xcode (the React Native example's project is part of the repository)
 *.xcodeproj/
 *.xcworkspace/
+!/react-native/example/ios/LibratsExample.xcodeproj/
 
 # macOS
 .DS_Store

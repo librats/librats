@@ -219,7 +219,7 @@ typedef struct {
     /* — runtime — */
     size_t reactor_threads;          /* I/O threads; 0 → 1, enough for thousands of peers */
     int    disable_network_monitor;  /* non-zero: do not watch the host for interface and
-                                      * address changes (saves one mostly idle thread) */
+                                      * address changes */
 } rats_config_t;
 
 /** Create a node. `config` may be NULL for all defaults. Returns NULL when the
@@ -631,7 +631,7 @@ typedef void (*rats_log_cb)(void* user, rats_log_level_t level, const char* cate
  */
 RATS_API rats_error_t rats_set_log_callback(rats_log_cb cb, void* user);
 
-/** Library version with the build number, e.g. "2.3.7.884". */
+/** Library version with the build number, e.g. "4.0.0.1024". */
 RATS_API const char* rats_version_string(void);
 /** Version components; any pointer may be NULL. */
 RATS_API void        rats_version(int* major, int* minor, int* patch, int* build);

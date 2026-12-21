@@ -8,8 +8,10 @@ module into a project and building it.
 - minSdk 24, compileSdk 35 (see `build.gradle`)
 - NDK r28 or newer (the module pins 30.0.16248370) and the SDK's CMake 3.31.6;
   Gradle downloads both when the SDK licenses are accepted
-- the whole librats repository: the module's native build pulls in the
-  repository-root `CMakeLists.txt`, so `android/` cannot be copied out alone
+- the whole librats repository with its `external/libdegitx` submodule (clone
+  with `--recursive`, or run `git submodule update --init`): the module's native
+  build pulls in the repository-root `CMakeLists.txt`, so `android/` cannot be
+  copied out alone
 
 ## Wiring it in
 

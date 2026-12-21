@@ -1,12 +1,11 @@
 /**
- * Smoke test for the packaged library: compiles against the installed headers and
- * links against the installed binary.
+ * Smoke test for a packaged static library: compiles against the installed C++
+ * headers (and libdegitx's, installed beside them) and links against the installed
+ * archives. A shared library is tested by test_package_c_api.cpp instead.
  *
- * Its real job is to be the canary for the shared build. On MSVC a public class
- * that was never marked RATS_API (src/util/rats_export.h) is simply absent from
- * the DLL — it links fine in the static build and fails only at a downstream
- * consumer. So this touches one out-of-line member of each exported type rather
- * than just constructing a Node.
+ * It touches one out-of-line member of each public type rather than just
+ * constructing a Node, so a header that reaches code the package does not ship
+ * (or a libdegitx component missing from the link) fails here, not downstream.
  *
  * Nothing here opens a socket: subsystems are attached but the node is never
  * started, which is enough to force the linker to resolve their symbols.

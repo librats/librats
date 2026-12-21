@@ -238,6 +238,10 @@ if(NOT TARGET degitx::core)
     else()
         set(DEGITX_INSTALL OFF)
     endif()
+    if(RATS_SHARED_LIBRARY)
+        set(CMAKE_CXX_VISIBILITY_PRESET hidden)  # nothing of libdegitx leaves a shared librats
+        set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
+    endif()
 
     # libdegitx applies sanitizers per target and never reads the global flags that
     # the RATS_ENABLE_*SAN options set further down, so pass the choice on.
@@ -267,7 +271,7 @@ endif()
 
 # Define library sources, grouped by subsystem (mirrors the src/librats/ layout)
 set(LIBRARY_SOURCES
-# core/ — sockets, platform I/O multiplexing, reactor primitives
+# core/ — byte and address types, handler lists, the event bus and service registry, logging
     src/librats/core/io_events.h
     src/librats/core/bytes.h
     src/librats/core/address.h
@@ -283,8 +287,7 @@ set(LIBRARY_SOURCES
     src/librats/core/network.h
     src/librats/core/network.cpp
 
-# util/ — HTTP, network change detection, directory walks, version
-    src/librats/util/version.cpp
+# util/ — version and symbol export
     src/librats/util/rats_export.h
     ${PROJECT_BINARY_DIR}/src/librats/util/version.h
     ${PROJECT_BINARY_DIR}/src/librats/util/features.h
@@ -414,7 +417,7 @@ set(LIBRARY_SOURCES
     src/librats/dht/dht.cpp
     src/librats/dht/krpc.h
     src/librats/dht/krpc.cpp
-# dht/ modular layer (rewrite in progress) — leaf types
+# dht/ engine — leaf types
     src/librats/dht/id.h
     src/librats/dht/node_entry.h
     src/librats/dht/bep42.h
@@ -556,6 +559,12 @@ if(RATS_SHARED_LIBRARY)
         PRIVATE   RATS_EXPORT_DLL
         INTERFACE RATS_IMPORT_DLL
     )
+    # Only what RATS_API marks is exported, as on Windows: neither the rest of librats
+    # nor the libdegitx inside it can clash with another library's symbols.
+    set_target_properties(rats PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+    if(NOT APPLE AND NOT WIN32)
+        target_link_options(rats PRIVATE "LINKER:--exclude-libs,ALL")
+    endif()
 else()
     add_library(rats STATIC ${LIBRARY_SOURCES})
 endif()
@@ -761,8 +770,6 @@ if(RATS_ENABLE_UBSAN)
 endif()
 
 if(RATS_BUILD_TESTS)
-    target_compile_definitions(rats PUBLIC TESTING)
-
     # Enable testing
     enable_testing()
     
@@ -816,8 +823,6 @@ if(RATS_BUILD_TESTS)
 # Automatic port forwarding tests (UPnP/NAT-PMP)
         tests/test_portmap.cpp
         tests/test_port_mapping_service.cpp
-# Network change detection tests
-# Buffer utilities for file transfer and bittorrent
 # Wire framing, reactor transport, node + subsystems
         tests/test_frame.cpp
         tests/test_send_queue.cpp

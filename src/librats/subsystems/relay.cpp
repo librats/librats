@@ -1451,9 +1451,9 @@ void Relay::State::tick() {
                     fwd.held_credit = 0;
                 }
             }
-            // Circuits we opened that the relay never answered. A stream used to be
-            // a connection from the start, reaped by its establish deadline; now
-            // the connection is made on acceptance, and until then this is all.
+            // Circuits we opened that the relay never answered. The connection is
+            // made only on acceptance, so no establish deadline covers them: this
+            // is what reaps them.
             for (const auto& [circuit, leg] : link.legs)
                 if (leg.outbound && leg.route.conn == kInvalidConnId &&
                     now - leg.opened >= config.open_timeout)

@@ -127,11 +127,6 @@ public:
     /// True once we hold the full metadata (always true unless started from a magnet).
     bool has_metadata() const noexcept { return has_metadata_; }
 
-    /// Fired once when a download reaches 100% (not for torrents that start complete).
-    void set_complete_callback(std::function<void()> cb) { on_complete_ = std::move(cb); }
-    /// Fired once when metadata is obtained for a magnet torrent (with the completed info).
-    void set_metadata_callback(std::function<void(const TorrentInfo&)> cb) { on_metadata_ = std::move(cb); }
-
     // ---- fast resume ----
     /// Apply saved resume state. Call before start(): the recorded have-bitfield
     /// is trusted (those pieces skip the hash check), and an embedded info dict
@@ -279,8 +274,6 @@ private:
     std::uint64_t verified_bytes_   = 0;  ///< payload currently present & verified on disk (drives `left`)
 
     TimerId                                  tick_timer_ = kInvalidTimerId;
-    std::function<void()>                    on_complete_;
-    std::function<void(const TorrentInfo&)>  on_metadata_;
 };
 
 } // namespace librats::bittorrent

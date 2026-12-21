@@ -42,7 +42,6 @@
 #include <string>
 #include <type_traits>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 namespace librats::bittorrent {
@@ -164,9 +163,6 @@ public:
                             std::chrono::milliseconds timeout, MetadataCallback callback);
 
     void     remove_torrent(const InfoHash& info_hash, bool delete_files = false);
-    std::vector<Torrent*> torrents();
-    /// Persist resume data for every torrent to its default path.
-    void     save_all_resume_data();
 
     // ---- thread-safe control / inspection (marshalled onto the reactor) ----
     // Prefer these over reaching into a Torrent* from another thread: Torrent state

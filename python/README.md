@@ -168,7 +168,8 @@ A few things to know from the start:
   they raise `RatsAlreadyStartedError`. JSON handlers and pub/sub subscriptions
   are the exception and can come and go at any time.
 - **Handlers run on librats' thread.** That thread also does the networking, so
-  while a handler runs, the node's traffic waits. Keep handlers short; for slow
+  while a handler runs, the node's traffic waits (the file progress and completion
+  handlers run on a thread of the node's pool instead). Keep handlers short; for slow
   work, put the message on a `queue.Queue` and handle it on a thread of your
   own. An exception raised in a handler is printed to stderr and goes no further.
 - **The program has to keep running.** The node works only while the program
@@ -580,7 +581,11 @@ node.destroy()         # stopped and freed; any later call raises RatsError
 
 ## Errors
 
-A failed call raises a subclass of `RatsError`; its `error_code` names the cause:
+A failed call raises a subclass of `RatsError`; its `error_code` names the cause,
+and its message says what failed and why, e.g. `start failed: listening on TCP
+0.0.0.0:8080: address in use (posix 98)`. Branch on the class or `error_code`;
+the message is for people and logs. `last_error_message()` returns the same text
+for the last failure on the calling thread.
 
 ```python
 from librats_py import RatsNoSuchPeerError
@@ -597,10 +602,10 @@ except RatsNoSuchPeerError:
 | `RatsNotStartedError` | this has to happen after `start()` |
 | `RatsNotEnabledError` | the feature was not enabled |
 | `RatsNoSuchPeerError` | the peer is not connected |
-| `RatsNotFoundError` | no such transfer, or a file to send that cannot be read |
-| `RatsBindError` | the port is taken |
+| `RatsNotFoundError` | no such offer or transfer, or a file to send that cannot be read |
+| `RatsBindError` | a socket could not be opened: the listen port, or that of an enabled subsystem (DHT, mDNS) |
 | `RatsInvalidArgError` | a bad argument, such as a malformed peer id, or a configuration that cannot work |
-| `RatsDeclinedError` | a punch or relay attempt has nothing to do or nobody to help |
+| `RatsDeclinedError` | a punch or relay attempt has nothing to do or nobody to help; an offer answered already; a transfer the call does not apply to (finished, not running, not paused) |
 | `RatsError` | the base class; also what any call on a destroyed node raises |
 
 Lookups for which "nothing" is a normal answer return `None` instead of raising:

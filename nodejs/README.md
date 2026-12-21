@@ -572,7 +572,10 @@ node.destroy();                      // stopped and freed; any later call throws
 
 ## Errors
 
-A failed call throws an `Error` whose `code` names the cause:
+A failed call throws an `Error` whose `code` names the cause. Its `message` adds
+the library's account of what failed and why, e.g. `librats: BIND (listening on TCP
+0.0.0.0:8080: address in use (posix 98))`; branch on `code`, the message is for
+people and logs.
 
 ```javascript
 try {
@@ -588,17 +591,19 @@ try {
 | `NOT_STARTED` | this has to happen after `start()` |
 | `NOT_ENABLED` | the feature was not enabled |
 | `NO_SUCH_PEER` | the peer is not connected |
-| `NOT_FOUND` | no such file or transfer |
-| `BIND` | the port is taken |
+| `NOT_FOUND` | no such file, offer or transfer |
+| `BIND` | a socket could not be opened: the listen port, or that of an enabled subsystem (DHT, mDNS) |
 | `INVALID_ARG` | a bad argument, such as a live message over 4 MiB |
 | `INVALID_CONFIG` | the constructor's configuration cannot work |
 | `DESTROYED` | the node was destroyed |
-| `DECLINED`, `INTERNAL` | refused, or failed inside the library |
+| `DECLINED` | refused: an offer answered already, a transfer the call does not apply to (finished, not running, not paused), a punch or relay with nothing to try |
+| `INTERNAL` | failed inside the library |
 
 An argument of the wrong type throws a `TypeError` or a `RangeError`. Calls for
 which "nothing to do" is a normal answer do not throw; they return `false`
-(`disconnect`, `punchPeer`, `connectViaRelay`, `pauseFile`, …) or `null`
-(`peerInfo`, `pathStats`, `peerRttMs`).
+(`disconnect`, `punchPeer`, `connectViaRelay`, and `cancelFile` / `pauseFile` /
+`resumeFile` for no such transfer) or `null` (`peerInfo`, `pathStats`,
+`peerRttMs`).
 
 ## Logging and version
 

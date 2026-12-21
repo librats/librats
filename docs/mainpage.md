@@ -9,7 +9,6 @@ ABI and language bindings.
 - [Main Website](https://librats.com)
 - [GitHub Repository](https://github.com/DEgITx/librats)
 - [Architecture overview](https://github.com/DEgITx/librats/blob/master/ARCHITECTURE.md)
-- [Moving from librats 3 to 4](https://github.com/DEgITx/librats/blob/master/MIGRATION.md)
 
 ## The model in one minute
 
@@ -118,7 +117,7 @@ enabled with `rats_enable_*()` before `rats_start()`, and fallible calls return
 | `RATS_STORAGE` | Enable distributed key-value storage — default OFF |
 | `RATS_BITTORRENT` | Enable the BitTorrent client — default OFF |
 | `RATS_DHT_SPIDER` | Enable DHT spider mode (info-hash crawler) — default OFF |
-| `RATS_SHARED_LIBRARY` / `RATS_STATIC_LIBRARY` | Library linkage — default static |
+| `RATS_SHARED_LIBRARY` / `RATS_STATIC_LIBRARY` | Library linkage — default static; a shared library offers the C ABI only |
 | `RATS_ENABLE_ASAN` / `RATS_ENABLE_TSAN` | Sanitizer builds (mutually exclusive) — default OFF |
 | `RATS_ENABLE_UBSAN` | UndefinedBehaviorSanitizer build (GCC/Clang), alone or with one of the two above — default OFF |
 

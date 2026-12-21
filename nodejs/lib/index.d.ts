@@ -354,14 +354,21 @@ declare module 'librats' {
     sendFile(peerId: string, filePath: string): number;
     /** Offer a directory tree; returns and throws as `sendFile`. */
     sendDirectory(peerId: string, dirPath: string): number;
-    /** `destPath` is the file to write for a file, the directory to fill for a directory. */
+    /**
+     * `destPath` is the file to write for a file, the directory to fill for a directory.
+     * Throws `NOT_FOUND` if there is no such offer, `DECLINED` if it was answered already.
+     */
     acceptFile(peerId: string, transferId: number, destPath: string): void;
+    /** Throws as `acceptFile`. */
     rejectFile(peerId: string, transferId: number): void;
-    /** @returns false if there is no such transfer. */
+    /**
+     * @returns false if there is no such transfer. Throws `DECLINED` if the transfer is
+     * not in a state the call applies to (finished; not running; not paused).
+     */
     cancelFile(peerId: string, transferId: number): boolean;
-    /** @returns false if there is no such transfer. */
+    /** @returns and throws as `cancelFile`. */
     pauseFile(peerId: string, transferId: number): boolean;
-    /** @returns false if there is no such transfer. */
+    /** @returns and throws as `cancelFile`. */
     resumeFile(peerId: string, transferId: number): boolean;
 
     // ---- ping and reconnection (enable before start) ----

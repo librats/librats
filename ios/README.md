@@ -30,13 +30,12 @@ messaging with live messages and path statistics, DHT, mDNS, peer exchange, port
 mapping, hole punching, relays, pub/sub, JSON messages, file transfer, ping and
 reconnection.
 
-**This version has not been compiled yet.** It was written on a machine without
-Xcode. The first `ios/test.sh` on a Mac, or the Swift job of
-`.github/workflows/bindings.yml`, is what checks it: the package's tests
-run two nodes in one process (handshake and echo, disconnect reason, JSON, a
-512 KiB file transfer, pub/sub, misuse errors, releasing a node inside its own
-handler). They run on the Mac itself (`swift test`, the macOS slice) and on an
-iOS simulator. Nothing has run on a physical device.
+The Swift job of `.github/workflows/bindings.yml` builds the XCFramework and runs
+the package's tests on the Mac (`swift test`, the macOS slice); `ios/test.sh` also
+runs them on an iOS simulator. The tests run two nodes in one process (handshake
+and echo, disconnect reason, JSON, a 512 KiB file transfer, pub/sub, misuse
+errors, releasing a node inside its own handler). Nothing has run on a physical
+device.
 
 The core under it is not new. The C ABI is covered by
 `tests/test_node_capi.cpp`, and an earlier spike already ran the same core on an
@@ -44,8 +43,9 @@ iOS simulator: Noise handshake and an encrypted echo, driven from Swift.
 
 ## Build and test
 
-Run these on macOS with Xcode 16+ and CMake 3.25+. The package needs iOS 16.3 or
-macOS 13.3 or newer:
+Run these on macOS with Xcode 16+ and CMake 3.25+, in a checkout that has the
+`external/libdegitx` submodule (clone with `--recursive`, or run
+`git submodule update --init`). The package needs iOS 16.3 or macOS 13.3 or newer:
 
 ```bash
 ios/build-xcframework.sh      # -> ios/build/CLibrats.xcframework (device, simulator, macOS)
@@ -78,8 +78,9 @@ further `onMessage` handlers on a channel that already has one.
 **Threading.** Every method can be called from any thread. Handlers run on the
 `callbackQueue` given at `init`. The default is a private serial queue, so
 events arrive in order and never hold up the network. Pass `.main` to update UI
-directly. Pass `nil` to run handlers inline on the library's I/O thread: that has
-the least latency, but such a handler must be short and must never block.
+directly. Pass `nil` to run handlers inline on the library's thread (an I/O
+thread; file progress and completion on a thread of the node's pool): that has the
+least latency, but such a handler must be short and must never block.
 
 **Lifetime.** Releasing the node stops it and closes its connections. A handler
 that captures the node keeps it alive, so capture it `weak`. The C ABI refuses
@@ -88,7 +89,9 @@ the thread running the callback. If the last reference goes away in an inline
 handler, the wrapper notices and destroys the node from another thread instead.
 
 **Errors.** Failures throw `RatsError`, whose `code` says what went wrong
-(`.noSuchPeer`, `.notEnabled`, `.alreadyStarted`, …). Two operations return
+(`.noSuchPeer`, `.notEnabled`, `.alreadyStarted`, …) and whose `message` is the
+library's account of it, e.g. "listening on TCP 0.0.0.0:8080: address in use"
+(also in `description`). Branch on `code`; `message` is for people and logs. Two operations return
 `false` instead of throwing when there is nothing to try: `punch(_:)` and
 `connectViaRelay(_:)`.
 
@@ -123,9 +126,8 @@ It is not written yet.
 **NAT traversal.** UPnP and NAT-PMP need no entitlement, but most cellular
 networks sit behind carrier-grade NAT, where port mapping is moot. On a phone,
 hole punching and relays matter more. On iOS the default gateway comes from a
-heuristic, because the routing-socket declarations in `<net/route.h>` ship only
-in the macOS SDK. For the same reason, interface changes are polled rather than
-pushed.
+heuristic, because the iOS SDK has no `<net/route.h>` to read the routing table
+with.
 
 **Interoperability.** iOS, Android, Node.js, Python and C++ compile the same core
 and speak the same wire protocol. Two things must match across platforms: the

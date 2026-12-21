@@ -17,7 +17,7 @@
  *
  * ## What this is not
  *
- * The library already has a reliable-UDP transport (`transport/udp_stream.h`) for
+ * The library already has a reliable-UDP transport (`transport/udp_connection.h`) for
  * the node's own mesh. This is a *second* one, deliberately: that one is ours to
  * design, this one has to be bit-compatible with uTorrent and libtorrent or it is
  * worthless. They share no code, and per the project's layering BitTorrent never
@@ -153,7 +153,6 @@ public:
     void add_sample(int s);
     int  mean() const noexcept { return num_samples_ > 0 ? (mean_ + 32) / 64 : 0; }
     int  avg_deviation() const noexcept { return num_samples_ > 1 ? (deviation_ + 32) / 64 : 0; }
-    int  num_samples() const noexcept { return num_samples_; }
 
 private:
     static constexpr int kInvertedGain = 16;

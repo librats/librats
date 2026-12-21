@@ -527,10 +527,6 @@ Torrent* Client::add_torrent_for_seeding(const TorrentInfo& info, const std::str
     });
 }
 
-void Client::save_all_resume_data() {
-    run_on_reactor([&] { for (auto& [hash, t] : torrents_) t->save_resume_data(); });
-}
-
 Torrent* Client::get_torrent(const InfoHash& info_hash) {
     auto it = torrents_.find(info_hash);
     return it == torrents_.end() ? nullptr : it->second.get();
@@ -693,13 +689,6 @@ bool Client::save_resume_data(const InfoHash& info_hash) {
         auto it = torrents_.find(info_hash);
         return it != torrents_.end() && it->second && it->second->save_resume_data();
     });
-}
-
-std::vector<Torrent*> Client::torrents() {
-    std::vector<Torrent*> out;
-    out.reserve(torrents_.size());
-    for (auto& [hash, t] : torrents_) out.push_back(t.get());
-    return out;
 }
 
 Torrent* Client::add_torrent_file(const std::string& path, const std::string& save_path) {

@@ -39,7 +39,7 @@ Projects and companies building on librats:
 - **Cross-platform** support (Windows, Linux, macOS, Android, iOS)
 - **Shared-nothing reactor** transport — connections are sharded across reactor threads with no cross-thread locking on the hot path
 - **TCP *and* UDP as equals** — the same encrypted messages over either wire. The UDP transport is QUIC-shaped on Noise (packets sealed one by one, a stream per traffic lane so a loss in one holds up nothing in another, ACK ranges, RACK, BBRv3, flow control) on one socket shared by all peers, which is what keeps a single NAT mapping open and makes hole punching possible. A dial tries UDP first and races TCP as fallback, so a UDP-hostile network still connects
-- **Self-certifying identity**: every node has a Curve25519 keypair; its `PeerId` *is* its public key, so peers authenticate each other with no PKI or central authority
+- **Self-certifying identity**: every node has a Curve25519 keypair; its `PeerId` is the SHA-256 of its public key, which the handshake proves possession of, so peers authenticate each other with no PKI or central authority
 - **Stable identity persistence**: point a node at a `data_dir` and its keypair (and therefore its `PeerId`) survives restarts
 - **Composable subsystems**: opt-in plugins attached to a `Node`; a bare node neither discovers peers nor reconnects on its own
 
@@ -81,7 +81,7 @@ Projects and companies building on librats:
 ### **NAT Traversal**
 - **Automatic port forwarding**: built-in **UPnP IGD** and **NAT-PMP** — the `PortMappingService` asks the router to forward the listen port (for TCP *and* UDP, which share it) on startup (both backends run in parallel; whichever the router supports wins), so peers behind a NAT can accept inbound connections with zero manual configuration. Mappings are refreshed automatically, asked for again when the router restarts or the network changes, and removed on `stop()`.
 - **UDP hole punching**: when no port forwarding is possible, `HolePunch` reaches a peer behind a NAT by arranging — through a peer both sides already have — that the two dial each other at the same instant, so each side's outbound packet opens the mapping the other's needs. The rendezvous is timed from the round trip itself (no clock synchronisation), and the node learns the external endpoint to advertise from its own mesh rather than from a STUN server
-- **Relaying**: for the pairs a punch cannot reach — a symmetric NAT, a network that drops UDP and blocks inbound TCP — `Relay` carries the connection itself through a node both ends already reach. It is a *byte stream* that is relayed, so the Noise handshake still runs end to end and the relay moves ciphertext it cannot read; a circuit that comes up then tries to upgrade itself to a direct link, and the swap costs the application nothing
+- **Relaying**: for the pairs a punch cannot reach — a symmetric NAT, a network that drops UDP and blocks inbound TCP — `Relay` carries the connection itself through a node both ends already reach. The relay forwards the packets of an end-to-end UDP connection when both legs are UDP, and relays a *byte stream* otherwise; either way the Noise handshake runs end to end and the relay moves ciphertext it cannot read; a circuit that comes up then tries to upgrade itself to a direct link, and the swap costs the application nothing
 - **NAT awareness**: several peers' independent views of the node's shared UDP socket say whether its mapping is stable enough to punch through at all (endpoint-independent) or per-destination (symmetric, where punching cannot work) — see `node.nat_status()`
 - **STUN**: public-IP discovery used by the DHT (BEP-42 node-id derivation and external-address reporting)
 
@@ -115,14 +115,14 @@ librats::Node node(config);
 node.add_subsystem(std::make_unique<librats::PubSub>());
 node.add_subsystem(std::make_unique<librats::DhtDiscovery>(dht_config));
 
-node.start();
+if (!node.start()) return 1;
 ```
 
 ### Two transports, one API
 
 A connection runs over **TCP or UDP**, and nothing above the transport can tell the difference: same Noise handshake, same messages, same guarantees. UDP is not a lossy shortcut here — librats runs its own QUIC-shaped protocol on datagrams: the Noise handshake travels in the dial's first packets (so a UDP dial is a round trip shorter than TCP's), every packet after it is sealed on its own under its packet number, with its header masked, and each traffic lane is a stream of its own, so a lost packet holds up only the lane it carried. Loss recovery is RFC 9002-style (ACK ranges, RACK with a reorder timer, probe timeouts), congestion control BBRv3 — Reno on request via `NodeConfig::congestion_control` — and flow control a window that auto-tunes from 1 MiB to `NodeConfig::udp_receive_window`, under one memory budget for every connection.
 
-Both are enabled by default and bind the **same port**, so one advertised address is dialable either way. A dial tries UDP first and races TCP alongside it if UDP has not come up within `transport_fallback_ms` — the first handshake to complete wins and the other is dropped. The UDP wire carries a version (3 today): a peer on another one ignores the dial, and the two connect over TCP instead.
+Both are enabled by default and bind the **same port**, so one advertised address is dialable either way. A dial tries UDP first and races TCP alongside it if UDP has not come up within `transport_fallback_ms` — the first handshake to complete wins and the other is dropped. The UDP wire carries a version (6 today): a peer on another one ignores the dial, and the two connect over TCP instead.
 
 UDP is the default first choice because it fits peer-to-peer better: every peer shares one socket, so a NAT holds **one** mapping instead of one per peer; the source port a peer sees is the port it can dial back, which is what makes hole punching possible at all; and no middlebox holds per-connection state that can be exhausted or timed out. TCP remains a first-class equal, and is what the fallback exists for — some networks block or throttle UDP outright.
 
@@ -134,7 +134,7 @@ config.preferred_transport   = librats::TransportKind::Udp;   // tried first
 config.transport_fallback_ms = 1200;                          // 0 = never fall back
 
 librats::Node node(config);
-node.start();
+if (!node.start()) return 1;
 
 node.transports();                 // bitmask of what is actually running
 node.peers()[0].transport;         // which wire this peer's link uses
@@ -198,7 +198,7 @@ config.protocol = "my_app/1.0";       // bound into the handshake — only peers
 config.data_dir = "./node-data";      // persist identity.key → stable PeerId across restarts
 
 Node node(config);
-node.start();
+if (!node.start()) return 1;
 
 std::cout << "protocol: " << node.protocol() << "\n";
 std::cout << "peer id:  " << node.local_id().to_hex() << "\n";
@@ -225,7 +225,7 @@ node.json()->on("chat", [](const PeerId& from, const json::Value& data) {
     std::cout << "[chat] " << from.short_hex() << ": " << data.value("text", "") << "\n";
 });
 
-node.start();
+if (!node.start()) return 1;
 
 // Broadcast / direct send. Like Node::send, the bool is backpressure (false: not connected
 // or the peer's queue is full).
@@ -249,7 +249,7 @@ pubsub->subscribe("news", [](const PeerId& from, const std::string& topic, ByteV
               << std::string(reinterpret_cast<const char*>(data.data()), data.size()) << "\n";
 });
 
-node.start();
+if (!node.start()) return 1;
 
 pubsub->publish("news", ByteView(std::string("Breaking: librats is awesome!")));
 
@@ -301,7 +301,7 @@ config.security = NodeConfig::Security::Noise;   // default; Plaintext for trust
 config.data_dir = "./node-data";                 // persist the Noise keypair → stable PeerId
 
 Node node(config);
-node.start();
+if (!node.start()) return 1;
 // node.local_id() is derived from the node's static public key; the handshake proves the peer holds the private key.
 ```
 
@@ -317,7 +317,7 @@ Three subsystems form a ladder. Each one exists for the networks the previous ru
 
 Node node(NodeConfig{8080});
 auto* portmap = node.add_subsystem(std::make_unique<PortMappingService>());
-node.start();
+if (!node.start()) return 1;
 
 // Public endpoint as seen from outside the NAT (if a mapping succeeded).
 // Each protocol is mapped independently; a router may accept one and refuse the other.
@@ -335,7 +335,7 @@ if (auto pub = portmap->mapped_public_address(PortMapProtocol::UDP))
 
 Node node(config);
 auto* punch = node.add_subsystem(std::make_unique<HolePunch>());
-node.start();
+if (!node.start()) return 1;
 
 // ... once connected to at least one datagram peer (that is where the node
 // learns the external endpoint to advertise) ...
@@ -356,13 +356,12 @@ if (Status punching = punch->punch(peer_id); !punching)
 
 Every node involved needs the subsystem, including the one carrying the rendezvous (it forwards a few dozen bytes per punch, only to peers it already holds). You rarely call `punch()` yourself: attach `PeerExchange` alongside and a PEX-learned peer whose address will not dial is punched automatically.
 
-**Rung 3: relay.** A symmetric NAT gives a fresh mapping per destination, so no endpoint either side can advertise is the one the other's packets would arrive on. For those pairs `Relay` routes the connection itself through a node both ends already reach. What is relayed is a **byte stream**, so it becomes an ordinary `Connection`: the Noise handshake runs end to end and the relay moves ciphertext it cannot read or forge. Every subsystem works over a relayed peer unchanged; `PeerInfo::transport` is the only thing that says the path is not direct.
+**Rung 3: relay.** A symmetric NAT gives a fresh mapping per destination, so no endpoint either side can advertise is the one the other's packets would arrive on. For those pairs `Relay` routes the connection itself through a node both ends already reach. When both legs are UDP the relay forwards the packets of a UDP connection the two ends run themselves; otherwise what is relayed is a **byte stream** that becomes an ordinary `Connection`. Either way the Noise handshake runs end to end and the relay moves ciphertext it cannot read or forge. Every subsystem works over a relayed peer unchanged; `PeerInfo::transport` is the only thing that says the path is not direct.
 
 ```cpp
 #include <librats/subsystems/relay.h>
 #include <librats/subsystems/hole_punch.h>
-#include <librats/subsystems/port_mapping_service.h>
-
+#include <librats/subsystems/peer_exchange.h>
 
 Relay::Config relay_config;
 relay_config.serve = true;   // ALSO carry other peers' connections; off by default
@@ -405,7 +404,7 @@ rc.lost_for = std::chrono::minutes(2);   // a peer lost (not left) is dialed aga
 auto* reconnect = node.add_subsystem(std::make_unique<ReconnectionService>(rc));
 reconnect->on_given_up([](const PeerId& id) { /* lost and not back */ });
 
-node.start();
+if (!node.start()) return 1;
 reconnect->add(*Address::parse("203.0.113.7:8080"));   // keep this target connected
 ```
 
@@ -415,7 +414,7 @@ reconnect->add(*Address::parse("203.0.113.7:8080"));   // keep this target conne
 #include <librats/subsystems/ping_service.h>
 
 auto* ping = node.add_subsystem(std::make_unique<PingService>());
-node.start();
+if (!node.start()) return 1;
 // ...later:
 if (auto rtt = ping->last_rtt(peer_id))
     std::cout << "rtt = " << rtt->count() << "ms\n";
@@ -488,8 +487,6 @@ is there but cannot be read (damaged, or written by a later version) is never
 overwritten: `node.start()` fails and says what is wrong with it.
 
 ## 📖 API Documentation
-
-Coming from librats 3? [MIGRATION.md](MIGRATION.md) lists what changed in 4.0.
 
 ### `Node` — the entry point
 
@@ -595,9 +592,10 @@ Which lane goes next is decided by priority, and within a priority by turns:
 | Priority | Lanes |
 |----------|-------|
 | 1 (first) | the node's own control plane (`identify`) |
-| 2 | ping, hole-punch rendezvous — small and timing-sensitive |
-| 3 | your messages, gossip, typed messages, peer exchange, storage, relayed circuits |
-| 4 (last) | file transfer |
+| 2 | ping, hole-punch and rendezvous introductions, media and remote-input control — small and timing-sensitive |
+| 3 | live messages (`SendOptions::lifetime`), whatever their lane |
+| 4 | your messages, gossip, typed messages, peer exchange, storage, relayed circuits |
+| 5 (last) | file transfer |
 
 Lanes of the same priority take turns, one message each, so a subsystem with a
 deep backlog cannot starve your messages (or the other way round).
@@ -632,7 +630,7 @@ is losing. `PathStats` is what the transport knows about the path to one peer:
 `NodeConfig::path_sample_ms` (100 ms when 0) on a reactor thread, and registering
 it is what turns sampling on; `path_stats()` answers the latest sample from any
 thread. Sampling costs nothing when nobody asks. Over UDP the figures are the
-stream's own; over TCP they come from the kernel (`TCP_INFO`, Linux only). A TCP
+stream's own; over TCP they come from the kernel (`TCP_INFO`, Linux and Android). A TCP
 peer elsewhere, like one over a relayed byte stream, has no figures for the path
 itself: they stay 0, and its sample carries only `queued_bytes` and the live
 counters, which the sender keeps on every link. C ABI:
@@ -717,12 +715,10 @@ The C ABI every language binding is built on. A `rats_t` is an opaque handle to 
 #include <stdio.h>
 
 static void on_connected(void* user, const char* peer_id) {
-    printf("[+] connected: %s
-", peer_id);
+    printf("[+] connected: %s\n", peer_id);
 }
 static void on_chat(void* user, const char* peer_id, const void* data, size_t len) {
-    printf("%s: %.*s
-", peer_id, (int)len, (const char*)data);
+    printf("%s: %.*s\n", peer_id, (int)len, (const char*)data);
 }
 
 int main(void) {
@@ -796,7 +792,8 @@ this API on the same node.
 │             machine; framed blocks over TCP or a relayed circuit,  │
 │             QUIC-shaped packets with a stream per lane over UDP    │
 ├──────────────────────────────────────────────────────────────────┤
-│ I/O multiplexing — epoll (Linux) · kqueue (macOS/BSD) · IOCP (Win) │
+│ libdegitx — event loops (epoll · kqueue · AFD polls on an IOCP),   │
+│             sockets, crypto, JSON, bencode, logging                │
 ├──────────────────────────────────────────────────────────────────┤
 │ Platform — WinSock2/bcrypt (Windows) · BSD sockets (Linux/macOS)   │
 └──────────────────────────────────────────────────────────────────┘
@@ -831,7 +828,7 @@ NodeConfig config;
 config.protocol = "my_private_app/1.0";
 Node node(config);
 node.add_subsystem(std::make_unique<DhtDiscovery>(dht_config));
-node.start();   // discovery uses a hash derived from your protocol identity
+if (!node.start()) return 1;   // discovery uses a hash derived from your protocol identity
 ```
 
 2. **How it works:**
@@ -1060,16 +1057,16 @@ the archives it lists into the one library of each XCFramework slice.
 librats is in the official [Conan Center](https://conan.io/center/recipes/librats) repository:
 
 ```bash
-conan install --requires=librats/2.3.7 --build=missing
-# shared library:
-conan install --requires=librats/2.3.7 -o "librats/*:shared=True" --build=missing
+conan install --requires=librats/4.0.0 --build=missing
+# shared library (the C API only, see below):
+conan install --requires=librats/4.0.0 -o "librats/*:shared=True" --build=missing
 ```
 
 or in your `conanfile.txt`:
 
 ```ini
 [requires]
-librats/2.3.7
+librats/4.0.0
 
 [generators]
 CMakeDeps
@@ -1089,17 +1086,19 @@ The package has the C API (`bindings`) on, and BitTorrent (`bittorrent`), the DH
 conan create . --version 4.0.0 -o "librats/*:bittorrent=True" -o "librats/*:storage=True"
 ```
 
-#### Required System Libraries
+#### Static and shared
 
-When linking against a pre-built librats, add these system libraries:
+A **static** librats (the default) is the whole C++ API: its package installs
+libdegitx's headers and archives beside its own, and `find_package(rats)` or
+`rats.pc` adds them, with the system libraries both use, to the link line — there
+is nothing to list by hand.
 
-| Platform | Required Libraries |
-|----------|-------------------|
-| **Windows** | `ws2_32`, `iphlpapi`, `bcrypt`, `advapi32`, `ole32`, `shell32` |
-| **Linux** | `pthread` (via `Threads::Threads`) |
-| **macOS** | `pthread` |
-| **Android** | `log` |
-| **iOS** | — (the `XCFramework` carries what it needs) |
+A **shared** librats (`-DRATS_SHARED_LIBRARY=ON`, Conan's `shared=True`, vcpkg's
+dynamic triplets) offers the **C API** (`librats/bindings/rats.h`) alone: it contains libdegitx,
+whose headers the C++ API needs and which it does not install, and exports nothing
+but what `RATS_API` marks, so it cannot clash with another copy of libdegitx in the
+same process. The Python package loads it this way; the other bindings link the
+static library into their own module.
 
 ### Running Tests
 
@@ -1222,6 +1221,6 @@ librats is built on [libdegitx](https://github.com/DEgITx/libdegitx) (MIT), whic
 ## 🙏 Acknowledgments
 
 - **libtorrent**: a huge source of inspiration for librats' DHT and BitTorrent stacks. Many algorithmic ideas and improvements — the traversal/lookup algorithm, the ordered-bucket routing table, IP-diversity admission and other hardening details — are borrowed from its battle-tested design. Big thanks to the libtorrent team for their outstanding work.
-- **[noise-c](https://github.com/rweather/noise-c)** by Rhys Weatherley / Southern Storm Software: the reference librats' Noise Protocol implementation was written against. Its ChaCha20, SHA-2 and BLAKE2 code, with [curve25519-donna](https://github.com/agl/curve25519-donna) by Adam Langley and [poly1305-donna](https://github.com/floodyberry/poly1305-donna) by Andrew Moon, was librats' crypto until it moved onto libdegitx; noise-c remains the benchmark reference.
+- **[noise-c](https://github.com/rweather/noise-c)** by Rhys Weatherley / Southern Storm Software: the reference librats' Noise Protocol implementation was written against. Its ChaCha20, SHA-2 and BLAKE2 code, with [curve25519-donna](https://github.com/agl/curve25519-donna) by Adam Langley and [poly1305-donna](https://github.com/floodyberry/poly1305-donna) by Andrew Moon, was librats' crypto through 3.x; noise-c remains the benchmark reference.
 - **Contributors**: everyone who has helped make librats better
 

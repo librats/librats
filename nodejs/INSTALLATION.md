@@ -59,11 +59,12 @@ nodejs/
 
 ## Working on the binding
 
-From a repository checkout:
+From a repository checkout with its `external/libdegitx` submodule (clone with
+`--recursive`, or run `git submodule update --init`):
 
 ```bash
 cd nodejs
-npm install          # builds librats from ../src, then the addon
+npm install          # builds librats (the repository root), then the addon
 npm test
 ```
 

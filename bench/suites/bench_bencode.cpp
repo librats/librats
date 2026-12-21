@@ -1,6 +1,6 @@
 // ─────────────────────────────────────────────────────────────────────────────
 //  bench_bencode.cpp — bencode as the DHT and BitTorrent use it: degitx::bencode
-//  (librats since step 1.8) against the BencodeValue tree it replaced
+//  (librats 4.0) against the BencodeValue tree of 3.x it replaced
 //  (baseline/stable_bencode, baseline/stable_krpc).
 //
 //  KRPC: a datagram decoded into a KrpcMessage, and a KrpcMessage encoded, the

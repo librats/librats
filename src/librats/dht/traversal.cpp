@@ -8,12 +8,6 @@
 #include <algorithm>
 #include <atomic>
 
-// Per-wave "dht.traversal" round logging is verbose; gate it behind a compile-time flag
-// so it can be dropped entirely from a build. Default on (true).
-#ifndef DHT_TRAVERSAL_DEBUG
-#define DHT_TRAVERSAL_DEBUG true
-#endif
-
 namespace librats {
 namespace dht {
 
@@ -168,16 +162,15 @@ bool Traversal::add_requests(TimePoint now) {
     // (slots full, nothing sent) prints nothing, so the cadence of these lines reveals
     // timeout-bound progress; `closest` (shared-prefix bits with the target) climbing shows
     // real convergence, while a flat `closest` with a rising `branch` means we're spinning
-    // on dead/sybil nodes. Built only when DEBUG is on (the macro guards the level).
+    // on dead/sybil nodes. Off unless rats.dht.traversal is at debug: the arguments are
+    // evaluated only then.
     if (sent > 0) {
         ++round_;
-#if DHT_TRAVERSAL_DEBUG
-        const int closest = sorted_ > 0 ? shared_prefix_bits(results_.front()->id(), target_) : 0;
         DEGITX_LOG_DEBUG(kLogDhtTraversal, "{} L{} {} round {}: +{} sent, {} in-flight, {}/{} "
                          "alive, branch={}, closest +{}b", name(), id_,
                          short_hex(target_), round_, sent, invoke_count_, alive,
-                         kBucketSize, branch_factor_, closest);
-#endif
+                         kBucketSize, branch_factor_,
+                         sorted_ > 0 ? shared_prefix_bits(results_.front()->id(), target_) : 0);
     }
 
     // Done exactly when nothing we still wait on is in flight. This one check already covers

@@ -71,7 +71,7 @@ extension RatsNode {
         /// I/O threads; nil: 1, plenty for a phone.
         public var reactorThreads: Int?
         /// Watch for interface and address changes (Wi-Fi to cellular and back)
-        /// so subsystems can react. Costs one mostly idle thread.
+        /// so subsystems can react.
         public var networkMonitor = true
 
         public init() {}

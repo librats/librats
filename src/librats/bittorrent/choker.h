@@ -25,7 +25,6 @@ class Choker {
 public:
     explicit Choker(std::size_t upload_slots = 4) : slots_(upload_slots) {}
 
-    void        set_slots(std::size_t slots) noexcept { slots_ = slots; }
     std::size_t slots() const noexcept { return slots_; }
 
     struct Candidate {

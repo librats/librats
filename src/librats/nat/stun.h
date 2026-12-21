@@ -2,10 +2,10 @@
 
 /**
  * @file stun.h
- * @brief STUN (Session Traversal Utilities for NAT) Protocol Implementation
- * 
- * Implements RFC 5389 - STUN protocol for NAT traversal.
- * Provides functionality to discover public IP address and port mappings.
+ * @brief STUN (RFC 5389) Binding requests: where a server sees this host.
+ *
+ * Only the Binding method is implemented — the request, and the mapped address
+ * in its answer — which is what learning a public address and port takes.
  */
 
 #include "librats/core/address.h"
@@ -36,12 +36,6 @@ constexpr size_t STUN_HEADER_SIZE = 20;
 /// STUN transaction ID size in bytes
 constexpr size_t STUN_TRANSACTION_ID_SIZE = 12;
 
-/// Default STUN port
-constexpr uint16_t STUN_DEFAULT_PORT = 3478;
-
-/// STUN over TLS default port
-constexpr uint16_t STUNS_DEFAULT_PORT = 5349;
-
 /// Maximum STUN message size (RFC 5389 recommends path MTU, typically ~1500)
 constexpr size_t STUN_MAX_MESSAGE_SIZE = 1500;
 
@@ -49,7 +43,7 @@ constexpr size_t STUN_MAX_MESSAGE_SIZE = 1500;
 constexpr std::chrono::milliseconds kStunRepeat{500};
 
 // ============================================================================
-// STUN Message Types (RFC 5389 Section 6)
+// STUN messages (RFC 5389): what a Binding request and its answer need
 // ============================================================================
 
 /**
@@ -63,118 +57,23 @@ enum class StunMessageClass : uint8_t {
 };
 
 /**
- * STUN method (12 bits, only Binding is defined in RFC 5389)
- */
-enum class StunMethod : uint16_t {
-    Binding = 0x001,
-    // TURN methods (RFC 5766)
-    Allocate = 0x003,
-    Refresh = 0x004,
-    Send = 0x006,
-    Data = 0x007,
-    CreatePermission = 0x008,
-    ChannelBind = 0x009
-};
-
-/**
- * Combined STUN message type (method + class)
+ * Message type (method + class) of the Binding method, the only one used here
  */
 enum class StunMessageType : uint16_t {
-    // Binding
     BindingRequest         = 0x0001,
     BindingIndication      = 0x0011,
     BindingSuccessResponse = 0x0101,
     BindingErrorResponse   = 0x0111,
-    
-    // TURN Allocate
-    AllocateRequest         = 0x0003,
-    AllocateSuccessResponse = 0x0103,
-    AllocateErrorResponse   = 0x0113,
-    
-    // TURN Refresh
-    RefreshRequest         = 0x0004,
-    RefreshSuccessResponse = 0x0104,
-    RefreshErrorResponse   = 0x0114,
-    
-    // TURN Send/Data
-    SendIndication = 0x0016,
-    DataIndication = 0x0017,
-    
-    // TURN CreatePermission
-    CreatePermissionRequest         = 0x0008,
-    CreatePermissionSuccessResponse = 0x0108,
-    CreatePermissionErrorResponse   = 0x0118,
-    
-    // TURN ChannelBind
-    ChannelBindRequest         = 0x0009,
-    ChannelBindSuccessResponse = 0x0109,
-    ChannelBindErrorResponse   = 0x0119
 };
-
-// ============================================================================
-// STUN Attribute Types (RFC 5389 Section 15)
-// ============================================================================
-
-enum class StunAttributeType : uint16_t {
-    // Comprehension-required (0x0000-0x7FFF)
-    MappedAddress     = 0x0001,
-    Username          = 0x0006,
-    MessageIntegrity  = 0x0008,
-    ErrorCode         = 0x0009,
-    UnknownAttributes = 0x000A,
-    Realm             = 0x0014,
-    Nonce             = 0x0015,
-    XorMappedAddress  = 0x0020,
-    
-    // TURN attributes (RFC 5766)
-    ChannelNumber     = 0x000C,
-    Lifetime          = 0x000D,
-    XorPeerAddress    = 0x0012,
-    Data              = 0x0013,
-    XorRelayedAddress = 0x0016,
-    RequestedTransport = 0x0019,
-    DontFragment      = 0x001A,
-    
-    // Comprehension-optional (0x8000-0xFFFF)
-    Software          = 0x8022,
-    AlternateServer   = 0x8023,
-    Fingerprint       = 0x8028
-};
-
-// ============================================================================
-// STUN Error Codes (RFC 5389 Section 15.6)
-// ============================================================================
-
-enum class StunErrorCode : uint16_t {
-    TryAlternate     = 300,
-    BadRequest       = 400,
-    Unauthorized     = 401,
-    Forbidden        = 403,
-    UnknownAttribute = 420,
-    StaleNonce       = 438,
-    ServerError      = 500,
-    
-    // TURN error codes (RFC 5766)
-    AllocationMismatch = 437,
-    WrongCredentials   = 441,
-    UnsupportedTransportProtocol = 442,
-    AllocationQuotaReached = 486,
-    InsufficientCapacity = 508
-};
-
-// ============================================================================
-// STUN Data Structures
-// ============================================================================
 
 /**
- * STUN error information
+ * Attribute types read or written here (RFC 5389 section 15). A message may carry
+ * others: deserialize() keeps them with their numeric type.
  */
-struct StunError {
-    StunErrorCode code;
-    std::string reason;
-    
-    StunError() : code(StunErrorCode::ServerError) {}
-    StunError(StunErrorCode c, const std::string& r = "") : code(c), reason(r) {}
+enum class StunAttributeType : uint16_t {
+    MappedAddress    = 0x0001,
+    XorMappedAddress = 0x0020,
+    Software         = 0x8022,
 };
 
 /**
@@ -215,17 +114,11 @@ struct StunMessage {
     /// Get message class from type
     StunMessageClass get_class() const;
     
-    /// Get method from type
-    StunMethod get_method() const;
-    
     /// Check if this is a request
     bool is_request() const { return get_class() == StunMessageClass::Request; }
     
     /// Check if this is a success response
     bool is_success_response() const { return get_class() == StunMessageClass::SuccessResponse; }
-    
-    /// Check if this is an error response
-    bool is_error_response() const { return get_class() == StunMessageClass::ErrorResponse; }
     
     /// Find attribute by type
     const StunAttribute* find_attribute(StunAttributeType attr_type) const;
@@ -236,71 +129,17 @@ struct StunMessage {
     /// Add XOR-MAPPED-ADDRESS attribute
     void add_xor_mapped_address(const Address& addr);
     
-    /// Add XOR-RELAYED-ADDRESS attribute (TURN)
-    void add_xor_relayed_address(const Address& addr);
-    
-    /// Add ERROR-CODE attribute
-    void add_error_code(StunErrorCode code, const std::string& reason = "");
-    
-    /// Add USERNAME attribute
-    void add_username(const std::string& username);
-    
-    /// Add REALM attribute
-    void add_realm(const std::string& realm);
-    
-    /// Add NONCE attribute
-    void add_nonce(const std::string& nonce);
-    
     /// Add SOFTWARE attribute
     void add_software(const std::string& software);
-    
-    /// Add LIFETIME attribute (TURN)
-    void add_lifetime(uint32_t seconds);
-    
-    /// Add REQUESTED-TRANSPORT attribute (TURN)
-    void add_requested_transport(uint8_t protocol);
-    
-    /// Add XOR-PEER-ADDRESS attribute (TURN)
-    void add_xor_peer_address(const Address& addr);
-    
-    /// Add DATA attribute (TURN)
-    void add_data(const std::vector<uint8_t>& data);
-    
-    /// Add CHANNEL-NUMBER attribute (TURN)
-    void add_channel_number(uint16_t channel);
     
     /// Parse XOR-MAPPED-ADDRESS from attributes
     std::optional<Address> get_xor_mapped_address() const;
     
-    /// Parse MAPPED-ADDRESS from attributes (legacy)
+    /// Parse MAPPED-ADDRESS from attributes (the plain form some servers send)
     std::optional<Address> get_mapped_address() const;
-    
-    /// Parse XOR-RELAYED-ADDRESS from attributes (TURN)
-    std::optional<Address> get_xor_relayed_address() const;
-    
-    /// Parse XOR-PEER-ADDRESS from attributes (TURN)
-    std::optional<Address> get_xor_peer_address() const;
-    
-    /// Parse ERROR-CODE from attributes
-    std::optional<StunError> get_error() const;
-    
-    /// Parse LIFETIME from attributes (TURN)
-    std::optional<uint32_t> get_lifetime() const;
-    
-    /// Parse DATA from attributes (TURN)
-    std::optional<std::vector<uint8_t>> get_data() const;
-    
-    /// Parse REALM from attributes
-    std::optional<std::string> get_realm() const;
-    
-    /// Parse NONCE from attributes
-    std::optional<std::string> get_nonce() const;
     
     /// Serialize message to bytes
     std::vector<uint8_t> serialize() const;
-    
-    /// Serialize message with MESSAGE-INTEGRITY and FINGERPRINT
-    std::vector<uint8_t> serialize_with_integrity(const std::string& key) const;
     
     /// Deserialize message from bytes
     static std::optional<StunMessage> deserialize(ByteView data);
