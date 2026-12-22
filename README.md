@@ -1175,27 +1175,100 @@ There is no central `config.json`: configuration is supplied programmatically vi
 
 librats is **engineered for resource efficiency**, which makes it a good fit for
 **low-power devices**, **edge computing** and **embedded systems** where memory
-and CPU are the scarce things.
+and CPU are the scarce things. It is also built for networks that lose packets.
 
-### vs js-libp2p
+**Environment**: librats 4.0.1, go-libp2p 0.55.0, rust-libp2p 0.57.1, js-libp2p 3.6.0;
+AMD Ryzen AI 9 HX 370, 64 GB RAM, Windows 11, GCC 14.2, Go 1.27.5, Rust 1.100.1,
+Node.js 24.21.0. Encryption on everywhere, two processes over loopback, median of 5
+runs. Measured December 2026. The method, the programs and every run are in
+[`bench/cross`](bench/cross).
 
-**Environment**: Intel Core Ultra 7 265KF (16 cores), 36 GB RAM, Linux, GCC 15.2
-`-O3`, Node.js v24.18.0, js-libp2p 3.3.8. Both sides run **TCP + Noise_XX** over
-loopback, 3 runs per cell, median reported.
+### On a network that loses packets
 
-| Metric | librats (Node.js binding) | js-libp2p | librats advantage |
-|--------|-----------------|----------------|-------------------|
-| **Memory, node started** | **5.0 MB** | 110.9 MB | **22x less** |
-| **Memory per connected peer** | **8.1 KB** | 475.1 KB | **59x less** |
-| **Memory, 100 peers** | **5.8 MB** | 158.4 MB | **27x less** |
-| **Cold start** | **21 ms** | 188 ms | **9x faster** |
-| **Connection setup** | **1 746 /s** | 317 /s | **5.5x faster** |
-| **CPU per handshake** | **1.61 ms** | 9.19 ms | **5.7x less** |
-| **Small messages (256 B)** | **863 517 msg/s** | 92 711 msg/s | **9.3x faster** |
-| **CPU per small message** | **2.27 µs** | 23.38 µs | **10x less** |
-| **Bulk throughput (64 KiB)** | 600 MB/s | **603 MB/s** | *parity* |
-| **CPU per GB** | **3.27 s/GB** | 4.68 s/GB | **1.4x less** |
-| **Runtime dependencies** | **none** |  139 npm packages, 66 MB | — |
+One transfer through an emulated link: 100 Mbit/s, 40 ms round trip, random loss in
+each direction. Mbit/s that arrived, more is better:
+
+| Packets lost | librats UDP | go-libp2p QUIC | rust-libp2p QUIC | librats 2.1.4 UDP |
+|:--|--:|--:|--:|--:|
+| 0 % | 90.4 | **94.0** | 92.3 | 82.3 |
+| 0.5 % | **80.1** | 7.7 | 5.8 | 2.5 |
+| 1 % | **78.8** | 5.0 | 4.0 | 1.8 |
+| 2 % | **76.8** | 3.3 | 2.8 | 1.4 |
+| 5 % | **62.9** | 1.7 | 1.3 | 0.7 |
+
+**librats has a more advanced loss recovery algorithm, so it keeps most of the link where
+the others lose almost all of it.** At 1 % loss it delivers 16 times more than go-libp2p
+and 20 times more than rust-libp2p: a transfer that takes librats a minute takes them a
+quarter of an hour or longer. That makes it a good fit for Wi-Fi, mobile networks and
+long routes, where some loss is normal.
+
+### Against libp2p
+
+| Metric | librats UDP | librats TCP | go TCP | go QUIC | rust TCP | rust QUIC | js TCP |
+|:--|--:|--:|--:|--:|--:|--:|--:|
+| **Memory, node started** (MB) | 7.6 | 7.5 | 17.2 | 17.7 | **7.4** | 8.6 | 75.4 |
+| **Memory, 100 peers** (MB) | 9.2 | **8.9** | 31.5 | 40.7 | 11.7 | 19.5 | 89.8 |
+| **Memory per connected peer** (KB) | 39 | **24** | 135 | 176 | 45 | 104 | 220 |
+| **Cold start** (ms) | 19 | **14** | 38 | 36 | 16 | 16 | 445 |
+| **CPU per handshake** (ms) | 1.62 | **1.35** | 5.60 | 5.90 | 2.33 | 5.16 | 6.35 |
+| **Round trip**, 64 B (µs) | 26 | **22** | 30 | 37 | 34 | 40 | 30 |
+| **Small messages**, 256 B (thousand/s) | **2 595** | 1 633 | 126 | 472 | 442 | 574 | 213 |
+| **… batched by the application** (thousand/s) | – | – | **4 221** | 719 | 442 | 617 | 998 |
+| **Bulk throughput**, 64 KiB (MB/s) | 751 | 703 | **1 194** | 190 | 900 | 519 | 319 |
+| **CPU per GB** (s) | 2.81 | 2.24 | **2.07** | 26.37 | 2.31 | 6.13 | 7.35 |
+
+**librats is the lightest once peers connect, and the fastest over UDP in both throughput
+tests.**
+
+- **Memory**: a connected peer takes 2 to 3 times less than in rust-libp2p, about 5 times
+  less than in go-libp2p and up to 9 times less than in js-libp2p.
+- **Connections**: the cheapest handshake and the shortest round trip of all.
+- **Small messages**: 4.5 times more per second than the nearest libp2p, with a plain
+  `send()` for each. librats joins them on the way out by itself, so there is no batching
+  to write. (An application that does write it gets the most from go-libp2p over TCP.)
+- **Bulk over UDP**, the transport that gets through NATs: 1.4 times faster than
+  rust-libp2p and 4 times faster than go-libp2p. Over TCP those two are ahead.
+
+**From Node.js**, where most js-libp2p users would be coming from (TCP on both sides):
+
+| Metric | librats Node.js binding | js-libp2p |
+|:--|--:|--:|
+| **Memory, node started** (MB) | **39.1** | 75.4 |
+| **Memory per connected peer** (KB) | **20** | 220 |
+| **Cold start**, Node.js included (ms) | **84** | 445 |
+| **Small messages**, one call each (thousand/s) | **967** | 213 |
+| **… batched by the application** (thousand/s) | – | 998 |
+| **Bulk throughput**, 64 KiB (MB/s) | **435** | 319 |
+| **Round trip**, 64 B, median / p99 (µs) | 48 / **95** | **30** / 256 |
+
+**The same JavaScript gets more out of librats**: half the memory, 11 times less for each
+peer, a start 5 times faster, and 4.5 times more small messages without batching them.
+
+### Against librats 2.1.4 (August 2026)
+
+Same machine, same compiler, same programs:
+
+| Metric | 2.1.4 | 4.0.1 | |
+|:--|--:|--:|--:|
+| **UDP at 1 % loss** (Mbit/s) | 1.8 | 78.8 | **43x** |
+| **UDP bulk throughput** (MB/s) | 150 | 751 | **5.0x** |
+| **TCP bulk throughput** (MB/s) | 357 | 703 | **2.0x** |
+| **Small messages, UDP** (thousand/s) | 175 | 2 595 | **15x** |
+| **Small messages, TCP** (thousand/s) | 175 | 1 633 | **9.4x** |
+| **Encrypting 8 KiB**, ChaCha20-Poly1305 (MB/s) | 465 | 1 959 | **4.2x** |
+| **X25519**, the heavy part of a handshake (µs) | 80.6 | 19.3 | **4.2x** |
+| **Memory per UDP peer** (KB) | 27 | 39 | *1.5x more* |
+
+**Transfers got 2 to 5 times faster and small messages 9 to 15 times**, and lossy networks went from
+barely usable to normal. The new transport keeps a little more state for each UDP peer,
+and still needs 2.7 times less than the nearest QUIC implementation in the table above.
+
+The gain on small messages was measured on Windows and is likely to be smaller on Linux.
+Loopback figures are the cost of the code, not a prediction for a network, and results
+from different machines do not compare.
+
+The other suites in [`bench/`](bench) measure the parts: cryptography, JSON, bencode,
+buffers, the DHT, file transfer and an idle node.
 
 ## Contributing
 

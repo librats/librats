@@ -1,0 +1,17 @@
+[package]
+name = "peer_rust"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+futures = "0.3"
+libp2p = { version = "0.57.1", features = ["tokio", "tcp", "noise", "yamux", "quic", "macros"] }
+libp2p-stream = "0.5.0-alpha"
+tokio = { version = "1", features = ["full"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+[workspace]

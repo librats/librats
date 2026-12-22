@@ -35,6 +35,8 @@ bench/
 │   │                     delay, drop-tail queue and loss, in virtual time
 │   ├── bench_file.cpp    FileTransfer between two live Nodes over loopback
 │   └── bench_node.cpp    a node doing nothing: threads, wakeups, CPU, start/stop
+├── cross/            librats against go-, rust- and js-libp2p and its own older releases
+│                     (separate programs, one runner; see cross/README.md)
 ├── run.py            run every suite, keep the JSON (one directory per run)
 ├── compare.py        compare two such directories, with the rounds' spread
 └── CMakeLists.txt
