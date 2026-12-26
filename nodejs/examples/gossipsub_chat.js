@@ -20,6 +20,7 @@ node.onPeerDisconnected((peerId, reason) => console.log(`- peer ${peerId} (${rea
 
 node.enablePubsub();
 node.subscribe(topic, (peerId, name, data) => {
+  if (peerId === node.localId) return;   // publish() also delivers to our own subscription
   const text = data.toString('utf8');
   let msg;
   try {

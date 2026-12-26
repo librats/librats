@@ -5,10 +5,10 @@
 // key, dialing whatever it finds — so two nodes sharing a key find each other
 // with no known addresses, across the open internet.
 //
-//   05_dht_discovery <listen_port> [discovery_key] [data_dir]
+//   dht_discovery <listen_port> [discovery_key] [data_dir]
 //
-//   ./05_dht_discovery 9000 my-app-demo
-//   ./05_dht_discovery 9001 my-app-demo     # on another machine, same key
+//   ./dht_discovery 9000 my-app-demo
+//   ./dht_discovery 9001 my-app-demo     # on another machine, same key
 //
 // Discovery goes through public bootstrap nodes, so give it a minute or two to
 // converge. A shared, non-guessable key namespaces your app's swarm; passing a

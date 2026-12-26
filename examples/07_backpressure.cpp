@@ -17,11 +17,11 @@
 //     mark and this peer may be written to again.
 //   • peer_writable() asks the same question without sending anything.
 //
-//   07_backpressure <listen_port> [connect_host connect_port] [--reckless]
+//   backpressure <listen_port> [connect_host connect_port] [--reckless]
 //
-//   ./07_backpressure 9000                       # terminal 1: receiver
-//   ./07_backpressure 9001 127.0.0.1 9000        # terminal 2: sender, paced
-//   ./07_backpressure 9001 127.0.0.1 9000 --reckless   # sender that ignores it
+//   ./backpressure 9000                             # terminal 1: receiver
+//   ./backpressure 9001 127.0.0.1 9000              # terminal 2: sender, paced
+//   ./backpressure 9001 127.0.0.1 9000 --reckless   # sender that ignores it
 //
 // The paced sender streams indefinitely. The --reckless one keeps calling send()
 // regardless of the answer and is disconnected within seconds — by its OWN side,
@@ -66,12 +66,12 @@ int main(int argc, char** argv) {
         if (a == "--reckless") reckless = true;
         else                   args.push_back(a);
     }
+    const bool sending = args.size() >= 3;
     if (args.empty()) {
         std::cerr << "usage: " << argv[0]
                   << " <listen_port> [connect_host connect_port] [--reckless]\n";
         return 1;
     }
-    const bool sending = args.size() >= 3;
 
     NodeConfig config;
     config.listen_port  = static_cast<uint16_t>(std::stoi(args[0]));
@@ -98,7 +98,6 @@ int main(int argc, char** argv) {
             std::lock_guard<std::mutex> lock(mutex);
             target    = peer.id();
             connected = true;
-            writable  = true;
         }
         cv.notify_all();
         std::cout << "[+] connected: " << peer.id().short_hex() << "\n";
@@ -150,10 +149,16 @@ int main(int argc, char** argv) {
 
     // Wait for the handshake; a peer only exists once it has completed.
     PeerId peer;
+    bool   reached = false;
     {
         std::unique_lock<std::mutex> lock(mutex);
-        cv.wait(lock, [&] { return connected; });
-        peer = target;
+        reached = cv.wait_for(lock, 30s, [&] { return connected; });
+        peer    = target;
+    }
+    if (!reached) {
+        std::cerr << "no connection to " << args[1] << "\n";
+        node.stop();  // before the variables its callbacks use are gone
+        return 1;
     }
 
     std::cout << "sender: streaming " << (kChunkSize / 1024) << " KiB chunks"
@@ -178,16 +183,14 @@ int main(int argc, char** argv) {
         if (!room && !reckless) {
             ++stalls;
             std::unique_lock<std::mutex> lock(mutex);
-            // on_peer_writable is the signal being waited for here. The timeout is
-            // not a substitute for it but a guard for the one case that raises no
-            // event: a queue that filled only with bytes still in transit to the
-            // reactor crossed nothing on the connection, so nothing reports them
-            // draining. Re-testing after 50 ms costs nothing and cannot stall.
+            // Every false is followed by on_peer_writable or by the disconnect, so
+            // this needs no timeout. The event may also come when nobody was
+            // refused; then the next send() just answers false again.
             //
             // What must NOT happen is looping straight back into send(): that
             // starves the very reactor thread whose job it is to drain the queue
             // and raise the event this sender is waiting for.
-            cv.wait_for(lock, 50ms, [&] { return writable || !connected; });
+            cv.wait(lock, [&] { return writable || !connected; });
             writable = false;
         }
 

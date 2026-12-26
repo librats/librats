@@ -5,9 +5,9 @@
 // DhtDiscovery *before* Bittorrent so the BitTorrent client borrows the node's
 // Kademlia swarm instead of standing up a second one — the required ordering.
 //
-//   06_bittorrent_download "<magnet-uri>" [download_dir]
+//   bittorrent_download "<magnet-uri>" [download_dir]
 //
-//   ./06_bittorrent_download "magnet:?xt=urn:btih:...." ./downloads
+//   ./bittorrent_download "magnet:?xt=urn:btih:...." ./downloads
 //
 // It prints download/upload rates and peer counts once a second until the
 // process is interrupted.

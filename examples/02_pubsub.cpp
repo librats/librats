@@ -5,12 +5,12 @@
 // per-topic mesh and relays messages across it, so a message reaches every
 // subscriber even several hops away.
 //
-//   02_pubsub <listen_port> <topic> [connect_host connect_port]
+//   pubsub <listen_port> <topic> [connect_host connect_port]
 //
 // Example — three nodes on the same topic, chained A—B—C:
-//   ./02_pubsub 9000 news
-//   ./02_pubsub 9001 news 127.0.0.1 9000
-//   ./02_pubsub 9002 news 127.0.0.1 9001
+//   ./pubsub 9000 news
+//   ./pubsub 9001 news 127.0.0.1 9000
+//   ./pubsub 9002 news 127.0.0.1 9001
 // A line typed at A is delivered to C even though they never connected directly.
 
 #include <librats/node/node.h>
@@ -43,8 +43,10 @@ int main(int argc, char** argv) {
     });
 
     // Subscribing installs the delivery handler; it also announces our interest
-    // to peers so the topic mesh can form. Safe to call before start().
-    pubsub->subscribe(topic, [topic](const PeerId& from, const std::string&, ByteView data) {
+    // to peers so the topic mesh can form. Safe to call before start(). What we
+    // publish is delivered to our own handler too; here that is only an echo.
+    pubsub->subscribe(topic, [&node, topic](const PeerId& from, const std::string&, ByteView data) {
+        if (from == node.local_id()) return;
         std::cout << "[" << topic << "] " << from.short_hex() << ": "
                   << std::string(reinterpret_cast<const char*>(data.data()), data.size()) << "\n";
     });

@@ -9,7 +9,7 @@
 // No addresses typed in.
 //
 // Wired up here:
-//   • DhtDiscovery  — announce/search a room key on the global Kademlia DHT (WAN)
+//   • DhtDiscovery  — announce/search the room on the global Kademlia DHT (WAN)
 //   • MdnsDiscovery — zero-config discovery of peers on the local network (LAN)
 //   • PeerExchange  — peers gossip the peers they know, so the mesh fills in fast
 //   • PortMappingService — ask the home router (UPnP / NAT-PMP) to forward our port
@@ -28,15 +28,16 @@
 // RelayService, and a circuit that comes up asks HolePunch to try again so the
 // relay can be dropped as soon as a direct link is possible.
 //
-//   08_full_chat <listen_port> [room] [data_dir] [--serve-relay]
+//   full_chat <listen_port> [room] [data_dir] [--serve-relay]
 //
-//   ./08_full_chat 9000 lobby ./node-a     # terminal / machine 1
-//   ./08_full_chat 9001 lobby ./node-b     # terminal / machine 2
+//   ./full_chat 9000 lobby ./node-a     # terminal / machine 1
+//   ./full_chat 9001 lobby ./node-b     # terminal / machine 2
 //
-// Nodes in the same <room> discover each other; the room also namespaces the DHT
-// swarm and the pub/sub topic. Passing a <data_dir> gives each node a stable
-// identity and persists its known-peer list across restarts. LAN peers appear in
-// a second or two (mDNS); WAN peers take a minute or two (DHT bootstrap).
+// Nodes in the same <room> discover each other. The room is part of the protocol
+// name, which the handshake checks and the DHT is searched by. Passing a <data_dir>
+// gives each node a stable identity and persists its known-peer list across
+// restarts. LAN peers appear in a second or two (mDNS); WAN peers take a minute or
+// two (DHT bootstrap).
 //
 // --serve-relay carries OTHER peers' connections through this node. It is off by
 // default because it spends real bandwidth on somebody else's traffic — but a mesh
@@ -81,14 +82,16 @@ int main(int argc, char** argv) {
     config.listen_port  = static_cast<uint16_t>(std::stoi(args[0]));
     config.bind_address = "::";       // dual-stack
     config.data_dir     = data_dir;   // stable identity when set
+    // The protocol is bound into the handshake, so nodes of different rooms cannot
+    // connect, however they find each other: mDNS hears every librats node there is.
+    config.protocol     = "librats-full-chat/" + room;
 
     Node node(config);
 
     // — automatic discovery —
-    // DHT (WAN): the room is the discovery key, so only same-room nodes meet.
+    // DHT (WAN): with no discovery_key it searches by the protocol, i.e. by the room.
     DhtDiscovery::Config dc;
-    dc.discovery_key = room;
-    dc.data_dir      = data_dir;      // co-locate the routing table with the identity
+    dc.data_dir = data_dir;           // co-locate the routing table with the identity
     node.add_subsystem(std::make_unique<DhtDiscovery>(std::move(dc)));
 
     // mDNS (LAN): zero-config discovery of peers on the same local network.
@@ -141,7 +144,9 @@ int main(int argc, char** argv) {
                   << " (" << to_string(reason) << ")\n";
     });
 
-    pubsub->subscribe(room, [room](const PeerId& from, const std::string&, ByteView data) {
+    // Our own messages are delivered here too; they are on the screen already.
+    pubsub->subscribe(room, [&node, room](const PeerId& from, const std::string&, ByteView data) {
+        if (from == node.local_id()) return;
         std::cout << "[" << room << "] " << from.short_hex() << ": "
                   << std::string(reinterpret_cast<const char*>(data.data()), data.size()) << "\n";
     });

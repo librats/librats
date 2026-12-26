@@ -6,10 +6,10 @@
 // The sender identity delivered to a handler is the *authenticated* PeerId from
 // the handshake, never a self-reported field — so it cannot be spoofed.
 //
-//   03_typed_messaging <listen_port> [connect_host connect_port]
+//   typed_messaging <listen_port> [connect_host connect_port]
 //
-//   ./03_typed_messaging 9000
-//   ./03_typed_messaging 9001 127.0.0.1 9000
+//   ./typed_messaging 9000
+//   ./typed_messaging 9001 127.0.0.1 9000
 // Each line you type is sent as a {"text": "..."} payload of type "chat" to all
 // connected peers.
 

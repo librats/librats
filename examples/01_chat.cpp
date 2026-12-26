@@ -5,11 +5,11 @@
 // manually; a bare Node never discovers peers on its own (see 05_dht_discovery
 // for automatic discovery).
 //
-//   01_chat <listen_port> [connect_host connect_port]
+//   chat <listen_port> [connect_host connect_port]
 //
 // Start one node as a listener, then a second that dials it:
-//   ./01_chat 9000
-//   ./01_chat 9001 127.0.0.1 9000
+//   ./chat 9000
+//   ./chat 9001 127.0.0.1 9000
 // Type a line in either terminal; it is broadcast on the "chat" channel to every
 // connected peer. Ctrl-D (EOF) quits.
 
@@ -39,6 +39,10 @@ int main(int argc, char** argv) {
     node.on_peer_disconnected([](const PeerId& id, CloseReason reason) {
         std::cout << "[-] disconnected: " << id.short_hex()
                   << " (" << to_string(reason) << ")\n";
+    });
+    // Only for a numeric address: a dial by host name that fails is just never heard of.
+    node.on_dial_failed([](const Address& address) {
+        std::cout << "[!] could not reach " << address.to_string() << "\n";
     });
     node.on("chat", [](const Peer& peer, ByteView data) {
         std::cout << peer.id().short_hex() << ": "
