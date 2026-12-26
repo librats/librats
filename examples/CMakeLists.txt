@@ -9,13 +9,13 @@ cmake_minimum_required(VERSION 3.25)
 #   cmake -S examples -B build-examples
 #   cmake --build build-examples
 #
-# Each .cpp below becomes one executable named after its file (without the
+# Each source below becomes one executable named after its file (without the
 # leading NN_ index), linked against the rats library.
 
 # Standalone build: pull in the library from the parent directory when the rats
 # target has not already been defined by the top-level project.
 if(NOT TARGET rats)
-    project(librats_examples CXX)
+    project(librats_examples C CXX)
     set(CMAKE_CXX_STANDARD 20)
     set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
@@ -38,7 +38,16 @@ set(RATS_EXAMPLES
     05_dht_discovery.cpp
     07_backpressure.cpp
     08_full_chat.cpp
+    10_live_messages.cpp
+    11_custom_subsystem.cpp
 )
+
+# The C API (RATS_BINDINGS, on by default).
+if(RATS_BINDINGS)
+    list(APPEND RATS_EXAMPLES
+        09_c_chat.c
+    )
+endif()
 
 # Examples that require the BitTorrent subsystem (RATS_BITTORRENT).
 if(RATS_BITTORRENT)

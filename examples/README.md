@@ -35,6 +35,9 @@ cmake --build build-examples -j
 | `bittorrent_download` | `06_bittorrent_download.cpp` | Downloading a magnet link (requires `RATS_BITTORRENT`). |
 | `backpressure` | `07_backpressure.cpp`        | Streaming flat out without being dropped: `send()`'s return value, `on_peer_writable`, and what ignoring them costs. |
 | `full_chat`   | `08_full_chat.cpp`            | "Batteries-included" chat: DHT + mDNS + PEX discovery, the full NAT ladder (port mapping → hole punching → relay), reconnection, ping, and pub/sub — peers find each other with no addresses typed in, from behind a router. |
+| `c_chat`      | `09_c_chat.c`                 | The first chat in plain C, over the C API (`rats.h`): the order of calls, callbacks, errors. |
+| `live_messages` | `10_live_messages.cpp`      | Messages with a lifetime, as for video: on a path too narrow for them, late ones are dropped and the rest stay on time. |
+| `custom_subsystem` | `11_custom_subsystem.cpp` | A `Subsystem` of your own, with its own message type, attached like the built-in ones. |
 
 Each source file's header comment documents its command-line usage; the program is
 named after the file, without the number. A typical

@@ -1147,6 +1147,9 @@ The [`examples/`](examples/) directory holds small, focused programs — one cap
 | `dht_discovery` | `DhtDiscovery` — automatic peer discovery over the Kademlia DHT |
 | `backpressure` | Streaming flat out without being dropped: `send()`'s return value, `on_peer_writable`, and what ignoring them costs |
 | `full_chat` | "Batteries-included" chat: DHT + mDNS + PEX discovery, the full NAT ladder (port mapping → hole punching → relay), reconnection, ping and pub/sub — peers find each other with no addresses typed in, from behind a router |
+| `c_chat` | The first chat in plain C, over the C API (`rats.h`) |
+| `live_messages` | Messages with a lifetime, as for video: late ones are dropped, the rest stay on time |
+| `custom_subsystem` | A `Subsystem` of your own, with its own message type |
 | `bittorrent_download` | Downloading a magnet link (requires `RATS_BITTORRENT`) |
 
 ```bash
