@@ -45,7 +45,11 @@
  * connection, which sees its whole path and goes quiet when either leg does —
  * opened through as it answers; others are waited on for a moment (Config::settle)
  * in case one such comes — unless every peer asked has answered already, yes or
- * no (ProbeNone), and with only noes the attempt ends there. And a relay through which the target was just lost, its
+ * no (ProbeNone), and with only noes the attempt ends there. Of several alike the
+ * shortest whole way is taken: a relay's answer says how far the target is from
+ * it, and how long the answer took, how far it is from here. The best is waited
+ * past only while another could still beat it: one that has not answered by the
+ * time the whole way of the best takes is farther than that by itself. And a relay through which the target was just lost, its
  * connection broken rather than closed, comes last for a while (avoid_lost): a
  * relay whose own leg to the target keeps breaking — a network that blocks it —
  * would otherwise win every attempt and lose every circuit, with another peer of
@@ -197,6 +201,17 @@ public:
         /// What the rate is averaged over.
         std::chrono::milliseconds circuit_burst{2000};
 
+        /// Bits per second this node carries for others in all, everything
+        /// `also_carried` counts included. 0: no cap. At it no more circuits are
+        /// taken — those it has go on —, and from three quarters of it, or of
+        /// max_circuits, it says it is busy, and is taken after others.
+        uint64_t max_carried_rate_bps = 0;
+
+        /// Bytes the application has sent for others beside this node's
+        /// circuits, in all so far (a stream it forwards). Called on the control
+        /// loop.
+        std::function<uint64_t()> also_carried;
+
         /// How long one circuit may live. 0 removes the cap. A circuit is a
         /// fallback that a punch is still trying to replace, so this is a bound
         /// on a forgotten one, not on a call.
@@ -248,6 +263,9 @@ public:
     size_t forwarded_circuits() const;
     /// Bytes forwarded on behalf of other peers.
     uint64_t carried_bytes() const;
+    /// Bits per second carried for others lately, `also_carried` included; 0
+    /// before the first second is over.
+    uint64_t carried_rate_bps() const;
     /// Attempts to reach a peer through a relay that are currently running.
     size_t attempts() const;
 

@@ -65,6 +65,9 @@ public:
     virtual uint8_t             transports() const { return PeerTransportTcp; }
     virtual const std::string&  protocol() const = 0;        ///< app protocol id (e.g. "librats/1.0"); namespaces discovery
     virtual void                connect(const Address& address) = 0;  ///< dial a discovered peer
+    /// Close the connection to a peer a subsystem has no more use for. Default:
+    /// nothing, all a mock that merely moves messages can do.
+    virtual void                disconnect(const PeerId& /*id*/) {}
     /// Send to one peer. @return whether that peer's send queue still has room;
     /// false means "stop and wait for on_peer_writable" — the message is queued
     /// either way, but continuing past this is what gets a peer dropped as a slow

@@ -138,6 +138,9 @@ public:
     /// @copydoc connect(const Address&)
     void connect(const std::string& host, uint16_t port);
 
+    /// Close the connection to a peer, if it is connected.
+    void disconnect(const PeerId& id) override;
+
     /// Number of currently-established peers.
     size_t peer_count() const noexcept;
     /// Links held as standbys now: duplicates the peer table turned down, kept a

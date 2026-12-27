@@ -82,6 +82,29 @@
  * — again and again while no name resolves, the host being offline — then
  * dialed and kept as Config::servers are.
  *
+ * ── A network of servers ────────────────────────────────────────────────────
+ * Servers given as `Config::network` are known by their peer ids, which the
+ * handshake proves, whatever address they answer at; and they are one: a peer
+ * registered with any of them is met by those registered with any other. Each
+ * holds a connection to every other and tells it what is registered here
+ * (Shared: ServerDirectory), all of it as they connect and each change after.
+ * A server speaks for the peers connected to it alone, and is heard only if its
+ * id is in the network. So a registration introduces the peer to those at every
+ * server, each told by its own; a move is told to them; and a watched key counts
+ * the peers under it everywhere, one at two servers once.
+ *
+ * A node that does not serve needs, then, any of them: it dials them all, keeps
+ * the `nearest` that connect first — the race is the measure of near — and
+ * closes the rest; one lost has the others dialed at once. Of a peer told of it
+ * is told too which servers that peer is at (At). Two that no dial joins need a
+ * server both are at to be relayed through, so one still not connected half way
+ * to `punch_after` has its servers joined, if this node is at none of them —
+ * with `Config::share_a_server`, at once, whether it is reached or not: what is
+ * forwarded for several (an application's streams) needs one as well.
+ *
+ * Servers of Config::servers are apart from it: kept, all of them, and only
+ * themselves.
+ *
  * ── Wire format (MessageType::Rendezvous), big-endian ───────────────────────
  *   [u8 ver=1][u8 op]
  *     op=0 Hello    —                                          server → peer
@@ -93,6 +116,13 @@
  *     op=5 Watch    [u16 count] × [32B key]: the whole list      peer → server
  *     op=6 Watched  [u16 count] × { [32B key][u16 registered] } server → peer
  *     op=7 Unregister [32B key]                                peer → server
+ *     op=8 Shared   [u8 part][u8 count] × { [u8 what][32B key][32B id]
+ *                   [u8 n] × { [u8 ip_len][ip][u16 port] } }    server → server
+ *                   part: 1 the first of all it has, 2 the last;
+ *                   what: 0 gone, 1 registered, 2 moved; n = 0 where it is
+ *                   gone, or here with no address known
+ *     op=9 At       [u8 count] × { [32B id][u8 n] × [32B server] }
+ *                   after a Peers or Moved naming them          server → peer
  * The first endpoint of each in Peers is where the server sees its UDP packets
  * come from; the others are what it identified itself with (its listen port at
  * the address seen, and the ones it advertised: another on the same network
@@ -117,6 +147,7 @@
 #include "librats/node/tasks.h"
 #include "librats/peer/peer_id.h"
 #include "librats/peer/peer_info.h"
+#include "librats/subsystems/server_directory.h"
 #include "librats/util/rats_export.h"
 
 #include <array>
@@ -140,6 +171,12 @@ class ServiceRegistry;
 
 class RATS_API Rendezvous final : public Subsystem {
 public:
+    /// A server of a network: who it is, and where it may answer, tried in turn.
+    struct Server {
+        PeerId                   id;
+        std::vector<HostAddress> at;
+    };
+
     struct Config {
         // ── Meeting through servers ─────────────────────────────────────────
 
@@ -150,6 +187,15 @@ public:
         /// is passed over.
         std::vector<HostAddress> candidates;
         size_t                    choose = 2;
+        /// The servers of one network (file comment); set_network() changes them
+        /// as the node runs. A node that serves is one of them if its own id is
+        /// there.
+        std::vector<Server> network;
+        /// How many of them to keep, the first to connect; a node that serves
+        /// keeps every one.
+        size_t nearest = 2;
+        /// Be at a server of each peer told of, reached by a dial or not.
+        bool share_a_server = false;
         /// The keys this node is met under, registered with every server;
         /// set_keys() changes them as it runs.
         std::vector<std::string> keys;
@@ -187,6 +233,10 @@ public:
         size_t max_watches_per_peer = 512;
         size_t max_watchers_per_key = 256;
         size_t max_watches = 65536;
+        /// Registrations kept of each other server of the network.
+        size_t max_shared = 1'000'000;
+        /// How long those of one whose link is lost are kept for it to come back.
+        std::chrono::milliseconds keep_shared{30000};
         /// Registrations one peer may make per window: all its keys at once,
         /// twice (one that becomes another person's takes back as many as it
         /// registers). Taking back costs nothing.
@@ -226,6 +276,12 @@ public:
     /// given, told to every server at once if they differ. A key no longer
     /// watched is no longer told of. Any thread.
     void set_watched(const std::vector<std::string>& keys);
+    /// The servers of the network from now on, in place of Config::network or the
+    /// last given: one left out is let go of, one new dialed. Any thread.
+    void set_network(std::vector<Server> network);
+    /// Config::servers from now on: one left out is let go of. Any thread.
+    void set_servers(const std::vector<HostAddress>& servers);
+
     /// How many are registered under a watched key now, as told: the most of
     /// any server's count; 0 for one not told of, or not watched.
     size_t registered(const std::string& key) const;
@@ -240,7 +296,7 @@ public:
     /// best first.
     std::vector<Address> chosen() const;
     /// Whether `peer` is one of them. Known as it connects, in any connected
-    /// handler, for a server of Config::servers.
+    /// handler, for a server of Config::servers or of the network.
     bool is_server(const PeerId& peer) const;
     /// A peer said Hello that was not known for a server as it connected. Runs
     /// on a reactor thread; register before start().
@@ -249,7 +305,24 @@ public:
     /// dialed. Runs on a reactor thread; register before start().
     void on_servers(std::function<void(const PeerId& server, const std::vector<Address>& servers)> handler);
 
+    /// A server of the network, as this node finds it.
+    struct ServerState {
+        PeerId   id;
+        bool     connected = false;
+        uint32_t unanswered = 0;  ///< dials since it last connected; 0 also for one not needed
+    };
+    std::vector<ServerState> network() const;
+
+    /// One of Config::servers, and whether it is connected.
+    struct GivenState {
+        HostAddress at;
+        bool        connected = false;
+    };
+    std::vector<GivenState> given() const;
+
     // — diagnostics and tests —
+    /// Registrations other servers of the network told this one of.
+    size_t shared() const;
     /// Registrations this node keeps as a server, over every key.
     size_t registrations() const;
     /// Keys registered here now, what Config::max_keys bounds.
@@ -276,11 +349,27 @@ private:
     struct Registered {
         std::unordered_set<PeerId, PeerId::Hash> peers;
     };
+    /// A server of the network, dialed by what it is given at.
+    struct NetworkServer {
+        PeerId                                id;
+        std::vector<HostAddress>              at;
+        size_t                                turn = 0;  ///< the address dialed next
+        std::chrono::steady_clock::time_point next{};
+        std::chrono::milliseconds             backoff{};
+        uint32_t                              unanswered = 0;
+        /// Client: kept past Config::nearest, for a peer that is there.
+        bool                                  wanted = false;
+    };
     /// Client: a peer told of, until it is reached or handed on.
     struct Unreached {
         std::chrono::steady_clock::time_point due;
         bool moved = false;  ///< told of by Moved: reached only once its link answers
+        std::chrono::steady_clock::time_point join{};  ///< its servers are joined then
+        std::chrono::steady_clock::time_point latest{};  ///< handed on, joined or not
+        std::vector<PeerId> servers{};  ///< it is at (At)
+        bool joining = false;
     };
+    using Known = ServerDirectory::Known;
     struct Budget {
         std::chrono::steady_clock::time_point window_started{};
         size_t                                spent = 0;
@@ -327,6 +416,10 @@ private:
     void on_peers(const PeerId& server, ByteView body, bool moved);
     /// Server: `peer` moved; tell those it meets, and it of them.
     void on_moved(const PeerId& peer);
+    /// Client: a server told which servers peers are at.
+    void on_at(const PeerId& server, ByteView body);
+    /// Server: another of the network told what is registered there.
+    void on_shared(const PeerId& server, ByteView body);
     /// Client: a path sample of `peer`'s link; one gone dead — a peer's or a
     /// server's — has the servers spoken to.
     void on_path(const PeerId& peer, const PathStats& path);
@@ -345,9 +438,34 @@ private:
     /// Server: tell `peer` of the other servers, if any came since it was last
     /// told.
     void tell_servers(const PeerId& peer);
-    /// The Peers (or Moved) message naming those of `peers` still connected,
-    /// each with its endpoints.
-    Bytes peers_message(uint8_t op, const std::vector<PeerId>& peers) const;
+    /// Server, under mutex_: every peer registered under `key` at any server but
+    /// `except`; those connected here without their endpoints (locate()).
+    std::vector<Known> known_under(const Key& key, const PeerId& except) const;
+    /// Server, under mutex_: `peer`, connected here, as known_under() gives it.
+    Known known_here(const Key& key, const PeerId& peer) const;
+    /// Server, under mutex_: how many are registered under `key` at any server,
+    /// `except` not counted.
+    size_t count_under(const Key& key, const PeerId& except) const;
+    /// Server: the endpoints of those connected here put in; one gone meanwhile
+    /// is left with none.
+    void locate(std::vector<Known>& peers) const;
+    /// Server: `peers` told of to each of `to`, with the servers they are at.
+    void tell_peers(uint8_t op, const std::vector<PeerId>& to, const std::vector<Known>& peers);
+    /// Server: what the other servers have not been told, as far as each has
+    /// room for it.
+    void share();
+    void share(const PeerId& server);
+    /// Server: `peer`, on another link than before, told of to the other servers
+    /// anew once it has said on that one where it is dialed.
+    void tell_rerouted(const PeerId& peer);
+    /// Server: what became of keys watched, told.
+    void tell_of(const std::vector<ServerDirectory::News>& news);
+    /// The server of the network with that id, under mutex_; null: none.
+    NetworkServer* network_server(const PeerId& id);
+    const NetworkServer* network_server(const PeerId& id) const;
+    /// Client, under mutex_: be at one of `servers`, if at none of them yet.
+    /// Whether it is on its way there.
+    bool join(const std::vector<PeerId>& servers);
 
     // — control loop —
     /// Resolve Config::candidates and add the chosen to the servers dialed.
@@ -361,6 +479,11 @@ private:
     void refresh(std::chrono::steady_clock::time_point now);
     /// Each server's next dial due at once, and its pause the shortest again.
     void dial_afresh();
+    /// Dial those of the network that are due and wanted.
+    void dial_network();
+    degitx::async::Task<void> dial_at(PeerId id, HostAddress at);
+    /// Client: the servers of peers told of joined, as their time comes.
+    void join_unreached(std::chrono::steady_clock::time_point now);
 
     Config                config_;
     std::vector<Key>      keys_;  ///< config_.keys, hashed, or set_keys()'; under mutex_
@@ -372,6 +495,8 @@ private:
     std::atomic<uint64_t> handed_on_{0};
 
     mutable std::mutex mutex_;
+    std::vector<NetworkServer>                           servers_of_network_;
+    std::unordered_set<PeerId, PeerId::Hash>             kept_;  ///< of them, connected and kept
     // Client.
     std::vector<ServerDial>                              server_dials_;
     std::vector<Address>                                 chosen_;
@@ -399,8 +524,16 @@ private:
     std::unordered_map<PeerId, std::vector<Key>, PeerId::Hash>       watches_of_;
     size_t                                                           watch_count_ = 0;
     Refused                                                          refused_;
+    ServerDirectory                                                  directory_;
+    /// Peers registered here whose link was replaced, and when: the other
+    /// servers are yet to be told of them anew (tell_rerouted()).
+    std::unordered_map<PeerId, std::chrono::steady_clock::time_point, PeerId::Hash> rerouted_;
     uint64_t                                                         servers_came_ = 0;  ///< Hellos heard
     std::unordered_map<PeerId, uint64_t, PeerId::Hash>               servers_told_;  ///< servers_came_ as told
+
+    /// Held while telling another server, taken before mutex_: two threads that
+    /// told it of one change each would else do so in either order.
+    std::mutex sharing_;
 
     std::optional<Tasks> tasks_;  ///< while running
 };

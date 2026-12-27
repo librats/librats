@@ -1490,6 +1490,10 @@ const NatStatus&   Node::nat_status() const noexcept { return impl_->nat_status_
 void Node::connect(const Address& address) { connect(address.ip.to_string(), address.port); }
 void Node::connect(const std::string& host, uint16_t port) { impl_->connect(host, port); }
 
+void Node::disconnect(const PeerId& id) {
+    if (const std::optional<PeerRoute> route = impl_->peers_.route(id)) impl_->route_close(*route);
+}
+
 size_t                   Node::peer_count() const noexcept { return impl_->peers_.size(); }
 size_t                   Node::standbys() const { return impl_->standbys(); }
 std::vector<PeerInfo>    Node::peers() const { return impl_->peers_.snapshot(); }

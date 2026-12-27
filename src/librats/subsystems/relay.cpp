@@ -17,6 +17,7 @@
 #include <mutex>
 #include <optional>
 #include <unordered_map>
+#include <tuple>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -38,7 +39,8 @@ namespace {
 //     op=7 Close    [u8 reason]             either end, or the relay (0 orderly,
 //                                           1 error, 2 the relay's cap)
 //     op=8 Probe    [32B dst]               client → relay        (circuit = 0)
-//     op=9 ProbeOk  [32B dst][u8 flags]     relay  → client       (circuit = 0)
+//     op=9 ProbeOk  [32B dst][u8 flags][u16 ms]
+//                                           relay  → client       (circuit = 0)
 //     op=10 Serving —                       relay  → every peer   (circuit = 0)
 //     op=11 ProbeNone [32B dst]             relay  → client       (circuit = 0)
 //
@@ -61,7 +63,10 @@ namespace {
 // ProbeOk's flag kProbeDatagrams says the relay's leg to the target is a datagram
 // connection it can forward: with the client's own leg one too, the circuit will
 // be an end-to-end datagram connection, which the client takes first. An older
-// relay sends no flags, and is taken for one whose leg is not.
+// relay sends no flags, and is taken for one whose leg is not. kProbeBusy says it
+// has little room left for more: taken if no other will do. `ms` is the round trip
+// between the relay and the target, 0xFFFF where it does not know: with the time
+// the answer took, how long the whole way is.
 //
 // ProbeNone is the other answer: this node will not carry a circuit to `dst` now
 // (it does not hold it directly, does not serve, is full, or may not carry the
@@ -102,6 +107,12 @@ constexpr uint8_t kDenyLoop         = 4;  ///< one end is itself only reachable 
 
 constexpr uint8_t kOfferDatagrams = 0x01;  ///< Open: our leg can carry forwarded datagrams
 constexpr uint8_t kProbeDatagrams = 0x01;  ///< ProbeOk: so can the relay's leg to the target
+constexpr uint8_t kProbeBusy      = 0x02;  ///< ProbeOk: near one of its caps
+
+constexpr uint16_t kRttUnknown = 0xFFFF;
+
+/// What is carried is measured over this long at a time.
+constexpr auto kRateOver = std::chrono::seconds(1);
 
 constexpr uint8_t kCloseNormal = 0;  ///< an orderly end of stream
 constexpr uint8_t kCloseError  = 1;  ///< anything else
@@ -236,10 +247,15 @@ struct Relay::State : public std::enable_shared_from_this<Relay::State> {
         PeerId via;
         /// Both legs datagram connections: the circuit would be an end-to-end one.
         bool   datagrams = false;
+        bool   busy = false;
+        /// The round trip through it; to it alone where it knows not the rest.
+        std::chrono::milliseconds way{0};
+        bool   way_known = false;
     };
 
     /// One search for a way to reach a peer.
     struct Attempt {
+        Clock::time_point   asked{};
         Clock::time_point   deadline{};
         std::vector<Answer> ready;              ///< relays that said they hold the target
         /// Relays asked that have not answered yet, either way. Once it is empty
@@ -284,6 +300,10 @@ struct Relay::State : public std::enable_shared_from_this<Relay::State> {
     size_t outbound_circuits = 0;
     size_t inbound_circuits  = 0;
     size_t carried_circuits  = 0;
+    /// What is carried in all, and how fast lately (measure()).
+    uint64_t          rate_bps = 0;
+    uint64_t          measured_bytes = 0;
+    Clock::time_point measured_at{};
 
     // — inbound dispatch (reactor threads) —
     void handle(const Peer& from, ByteView payload);
@@ -320,6 +340,13 @@ struct Relay::State : public std::enable_shared_from_this<Relay::State> {
     void finish_attempt(const PeerId& target, bool succeeded);
 
     // — bookkeeping —
+    /// Bytes carried for others in all. Caller holds the mutex.
+    uint64_t carried() const;
+    /// How fast lately, once a kRateOver. `also`: Config::also_carried's.
+    void     measure(Clock::time_point now, uint64_t also);
+    /// Caller holds the mutex. No room for another circuit / little left.
+    bool     full() const;
+    bool     busy() const;
     /// Caller holds the mutex.
     uint32_t allocate_id(PeerLink& link, const PeerId& peer);
     /// Caller holds the mutex. Whether `peer` may make one more request now.
@@ -495,11 +522,13 @@ void Relay::State::handle_probe(const PeerId& from, ByteView body) {
 
     // Past its budget a peer's probe gets nothing, not even a no: answering costs
     // a message, and a flood of probes must not turn into a flood of answers.
-    bool full = false;
+    bool no_room = false;
+    bool little_room = false;
     {
         std::lock_guard<std::mutex> lock(mutex);
         if (!spend_request(from)) return;
-        full = carried_circuits >= config.max_circuits;
+        no_room     = full();
+        little_room = busy();
     }
 
     // Within it, every probe is answered one way or the other, so the asker
@@ -517,14 +546,20 @@ void Relay::State::handle_probe(const PeerId& from, ByteView body) {
     if (reach_of(dst_wire) != Reach::Direct) return none();
     if (config.may_carry && !config.may_carry(from, *dst)) return none();
     // Only now, so that what is counted is what more room would have carried.
-    if (full) {
+    if (no_room) {
         refused_circuits.fetch_add(1, std::memory_order_relaxed);
         return none();
     }
 
     Bytes msg = message(kOpProbeOk, kNoCircuit, PeerId::kSize + 1);
     append_peer_id(msg, *dst);
-    msg.push_back(circuits && *dst_wire == TransportKind::Udp ? kProbeDatagrams : 0);
+    msg.push_back((circuits && *dst_wire == TransportKind::Udp ? kProbeDatagrams : 0) |
+                  (little_room ? kProbeBusy : 0));
+    const std::optional<PathStats> path = network->path_stats(*dst);
+    degitx::append_be<uint16_t>(
+        msg, path && path->min_rtt_us != 0
+                 ? static_cast<uint16_t>((std::min)(path->min_rtt_us / 1000, uint32_t{kRttUnknown - 1}))
+                 : kRttUnknown);
     send(from, msg);
 }
 
@@ -544,7 +579,7 @@ void Relay::State::handle_open(const PeerId& from, uint32_t circuit, ByteView bo
         std::lock_guard<std::mutex> lock(mutex);
         if (!spend_request(from))            return deny(from, circuit, kDenyResourceLimit);
         PeerLink& link = links[from];        // spend_request just created it if needed
-        if (carried_circuits >= config.max_circuits || link.opened >= config.max_circuits_per_peer) {
+        if (full() || link.opened >= config.max_circuits_per_peer) {
             refused_circuits.fetch_add(1, std::memory_order_relaxed);
             return deny(from, circuit, kDenyResourceLimit);
         }
@@ -596,7 +631,7 @@ void Relay::State::handle_open(const PeerId& from, uint32_t circuit, ByteView bo
         PeerLink& near_link = links[from];
         if (near_link.forwards.count(circuit)) {
             repeat = true;
-        } else if (carried_circuits >= config.max_circuits ||
+        } else if (full() ||
                    near_link.opened >= config.max_circuits_per_peer) {
             refused = true;
         } else {
@@ -939,10 +974,13 @@ void Relay::State::handle_probe_ok(const PeerId& from, ByteView body) {
 
     // End to end over datagrams when the relay's leg to the target is one and
     // ours to the relay is too.
-    const bool relays_datagrams =
-        (in.read_be<uint8_t>().value_or(0) & kProbeDatagrams) != 0;
-    const Answer answer{from, relays_datagrams && circuits &&
-                                  transport_of(*network, from) == TransportKind::Udp};
+    const uint8_t  flags = in.read_be<uint8_t>().value_or(0);
+    const uint16_t rtt   = in.read_be<uint16_t>().value_or(kRttUnknown);
+    Answer answer{from, (flags & kProbeDatagrams) != 0 && circuits &&
+                            transport_of(*network, from) == TransportKind::Udp};
+    answer.busy      = (flags & kProbeBusy) != 0;
+    answer.way_known = rtt != kRttUnknown;
+    answer.way       = std::chrono::milliseconds(answer.way_known ? rtt : 0);
 
     bool open_now = false;
     {
@@ -953,15 +991,18 @@ void Relay::State::handle_probe_ok(const PeerId& from, ByteView body) {
         // Only an answer to a question this attempt asked, and only once: one
         // nobody asked, or a second from a relay already heard, is dropped.
         if (!take_answer(attempt, from)) return;
-        attempt.ready.push_back(answer);
         const auto now = Clock::now();
+        answer.way += std::chrono::ceil<std::chrono::milliseconds>(now - attempt.asked);
+        attempt.ready.push_back(answer);
         if (attempt.settle == (Clock::time_point::max)()) attempt.settle = now + config.settle;
-        // The best answer there can be is acted on at once, and so is the one
-        // that leaves nobody to hear from; any other waits out `settle` (tick)
-        // for a better. The rest are kept in case the one taken refuses or
-        // dies, which is the whole reason for keeping them.
-        open_now = !attempt.opening &&
-                   (rank(*target, answer, now) == 0 || attempt.waiting.empty());
+        // An answer of the best kind is acted on once no other could be nearer —
+        // one still silent when the whole way of this has gone by is not — and
+        // the last of them at once; any other kind waits out `settle` (tick) for
+        // a better. The rest are kept in case the one taken refuses or dies,
+        // which is the whole reason for keeping them.
+        if (rank(*target, answer, now) == 0 && !answer.busy)
+            attempt.settle = (std::min)(attempt.settle, answer.way_known ? attempt.asked + answer.way : now);
+        open_now = !attempt.opening && (now >= attempt.settle || attempt.waiting.empty());
     }
     if (open_now) advance(*target);
 }
@@ -1043,7 +1084,8 @@ Status Relay::State::begin_attempt(const PeerId& target) {
         if (attempts.count(target))                       // another caller got here first
             return Error{Errc::busy, "a relayed connection to the peer is already being set up"};
         Attempt attempt;
-        attempt.deadline = Clock::now() + config.open_timeout;
+        attempt.asked    = Clock::now();
+        attempt.deadline = attempt.asked + config.open_timeout;
         attempt.waiting  = candidates;
         attempts.emplace(target, std::move(attempt));
     }
@@ -1073,11 +1115,13 @@ void Relay::State::advance(const PeerId& target) {
         // against the cap and leave the attempt to time out with relays to spare.
         if (outbound_circuits >= config.max_outbound_circuits) return;
 
-        // The best of those that answered, the first of them among equals.
-        const auto now  = Clock::now();
-        auto       best = it->second.ready.begin();
-        for (auto a = best; a != it->second.ready.end(); ++a)
-            if (rank(target, *a, now) < rank(target, *best, now)) best = a;
+        // The best of those that answered, the first of them among equals: by
+        // kind, one with room before a busy one, the shortest way.
+        const auto now = Clock::now();
+        const auto by  = [&](const Answer& a) { return std::tuple(rank(target, a, now), a.busy, a.way); };
+        const auto best =
+            std::min_element(it->second.ready.begin(), it->second.ready.end(),
+                             [&](const Answer& a, const Answer& b) { return by(a) < by(b); });
         via = best->via;
         it->second.ready.erase(best);
 
@@ -1297,6 +1341,42 @@ bool Relay::State::spend_request(const PeerId& peer) {
     return true;
 }
 
+uint64_t Relay::State::carried() const {
+    uint64_t total = carried_bytes.load(std::memory_order_relaxed);
+    // Forwarded circuits still running count in their meters.
+    for (const auto& [peer, link] : links)
+        for (const auto& [circuit, fwd] : link.forwards)
+            if (fwd.opener && fwd.meter->cid != 0) total += fwd.meter->bytes;
+    return total;
+}
+
+void Relay::State::measure(Clock::time_point now, uint64_t also) {
+    std::lock_guard<std::mutex> lock(mutex);
+    const auto over = now - measured_at;
+    if (over < kRateOver) return;
+    const uint64_t bytes = carried() + also;
+    // The first only marks where to count from. A count that went back — the
+    // application's, of streams that ended — is nothing carried.
+    if (measured_at != Clock::time_point{})
+        rate_bps = bytes > measured_bytes
+                       ? static_cast<uint64_t>(double(bytes - measured_bytes) * 8 /
+                                               std::chrono::duration<double>(over).count())
+                       : 0;
+    measured_bytes = bytes;
+    measured_at    = now;
+}
+
+bool Relay::State::full() const {
+    return carried_circuits >= config.max_circuits ||
+           (config.max_carried_rate_bps != 0 && rate_bps >= config.max_carried_rate_bps);
+}
+
+bool Relay::State::busy() const {
+    return carried_circuits >= config.max_circuits - config.max_circuits / 4 ||
+           (config.max_carried_rate_bps != 0 &&
+            rate_bps >= config.max_carried_rate_bps - config.max_carried_rate_bps / 4);
+}
+
 bool Relay::State::in_cooldown(const PeerId& target) const {
     auto it = cooldown.find(target);
     return it != cooldown.end() && Clock::now() < it->second;
@@ -1421,6 +1501,7 @@ void Relay::State::deny(const PeerId& to, uint32_t circuit, uint8_t reason) {
 void Relay::State::tick() {
     if (!running.load()) return;
     const auto now = Clock::now();
+    if (config.serve) measure(now, config.also_carried ? config.also_carried() : 0);
 
     std::vector<PeerId>                     timed_out;
     std::vector<PeerId>                     to_advance;
@@ -1606,13 +1687,13 @@ size_t Relay::forwarded_circuits() const {
 }
 
 uint64_t Relay::carried_bytes() const {
-    uint64_t total = state_->carried_bytes.load(std::memory_order_relaxed);
-    // Forwarded circuits still running count in their meters.
     std::lock_guard<std::mutex> lock(state_->mutex);
-    for (const auto& [peer, link] : state_->links)
-        for (const auto& [circuit, fwd] : link.forwards)
-            if (fwd.opener && fwd.meter->cid != 0) total += fwd.meter->bytes;
-    return total;
+    return state_->carried();
+}
+
+uint64_t Relay::carried_rate_bps() const {
+    std::lock_guard<std::mutex> lock(state_->mutex);
+    return state_->rate_bps;
 }
 
 bool Relay::serves(const PeerId& peer) const {

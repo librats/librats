@@ -1231,3 +1231,375 @@ TEST(Rendezvous, AWatchPastTheBudgetIsToldAgain) {
     w.stop();
     server.stop();
 }
+
+// ── A network of servers ─────────────────────────────────────────────────────
+
+namespace {
+
+/// Servers of one network on loopback, each told of the others once all listen.
+struct Network {
+    std::vector<std::unique_ptr<Node>> nodes;
+    std::vector<Rendezvous*>           servers;
+
+    explicit Network(size_t count, Rendezvous::Config config = serving()) {
+        config.redial = 200ms;
+        for (size_t i = 0; i < count; ++i) {
+            nodes.push_back(std::make_unique<Node>(node_config()));
+            servers.push_back(nodes.back()->add_subsystem(std::make_unique<Rendezvous>(config)));
+        }
+    }
+    /// Whether every one is up and connected to every other.
+    bool start() {
+        for (auto& node : nodes)
+            if (!node->start()) return false;
+        for (Rendezvous* server : servers) server->set_network(list());
+        return wait_for([&] {
+            return std::all_of(nodes.begin(), nodes.end(),
+                               [&](const auto& node) { return node->peer_count() == nodes.size() - 1; });
+        });
+    }
+    Rendezvous::Server at(size_t i) const {
+        return {nodes[i]->local_id(), {HostAddress{"127.0.0.1", nodes[i]->listen_port()}}};
+    }
+    std::vector<Rendezvous::Server> list() const {
+        std::vector<Rendezvous::Server> all;
+        for (size_t i = 0; i < nodes.size(); ++i) all.push_back(at(i));
+        return all;
+    }
+    ~Network() {
+        for (auto& node : nodes) node->stop();
+    }
+};
+
+/// A client of `servers`, met under `keys`.
+Rendezvous::Config client_of(std::vector<Rendezvous::Server> servers, std::vector<std::string> keys = {}) {
+    Rendezvous::Config c;
+    c.network = std::move(servers);
+    c.keys    = std::move(keys);
+    c.redial  = 200ms;
+    return c;
+}
+
+size_t connected_servers(const Rendezvous& rendezvous) {
+    const auto states = rendezvous.network();
+    return static_cast<size_t>(
+        std::count_if(states.begin(), states.end(), [](const auto& s) { return s.connected; }));
+}
+
+/// An At message: `peer` is at `server`.
+Bytes at_naming(const PeerId& peer, const PeerId& server) {
+    Bytes out{1, 9, 1};
+    out.insert(out.end(), peer.bytes().begin(), peer.bytes().end());
+    out.push_back(1);
+    out.insert(out.end(), server.bytes().begin(), server.bytes().end());
+    return out;
+}
+
+/// A Shared message, the first and last of all it has: `peer` registered under
+/// `key`, at loopback's `port`.
+Bytes shared_naming(const std::string& key, const PeerId& peer, uint16_t port) {
+    Bytes out{1, 8, 3, 1, 1};
+    const Rendezvous::Key hashed = Rendezvous::key_of(key);
+    out.insert(out.end(), hashed.begin(), hashed.end());
+    out.insert(out.end(), peer.bytes().begin(), peer.bytes().end());
+    out.insert(out.end(), {1, 4, 127, 0, 0, 1, static_cast<uint8_t>(port >> 8), static_cast<uint8_t>(port)});
+    return out;
+}
+
+} // namespace
+
+// What the network is for: two that reach a server each, and not the same, meet.
+TEST(RendezvousNetwork, PeersAtDifferentServersMeet) {
+    Network network(2);
+    ASSERT_TRUE(network.start());
+    Node a(node_config()), b(node_config()), other(node_config());
+    a.add_subsystem(std::make_unique<Rendezvous>(client_of({network.at(0)}, {"room"})));
+    b.add_subsystem(std::make_unique<Rendezvous>(client_of({network.at(1)}, {"room"})));
+    other.add_subsystem(std::make_unique<Rendezvous>(client_of({network.at(1)}, {"another room"})));
+    ASSERT_TRUE(a.start() && other.start());
+    ASSERT_TRUE(wait_for([&] { return network.servers[1]->shared() == 1; }));
+    ASSERT_OK(b.start());
+    EXPECT_TRUE(wait_for([&] { return connected(a, b) && connected(b, a); }));
+    EXPECT_FALSE(connected(a, other));
+    other.stop();
+    b.stop();
+    a.stop();
+}
+
+// A key watched at one server counts those registered at any, one at two of them
+// once, and is told as they go.
+TEST(RendezvousNetwork, AWatchedKeyCountsThePeersOfEveryServerOnce) {
+    Network network(2);
+    ASSERT_TRUE(network.start());
+    Node w(node_config()), a(node_config()), b(node_config());
+    Rendezvous::Config watch = client_of({network.at(0)});
+    watch.watched = {"ann"};
+    auto* at_w = w.add_subsystem(std::make_unique<Rendezvous>(watch));
+    a.add_subsystem(std::make_unique<Rendezvous>(client_of(network.list(), {"ann"})));
+    auto* at_b = b.add_subsystem(std::make_unique<Rendezvous>(client_of({network.at(1)}, {"ann"})));
+    ASSERT_TRUE(w.start() && a.start());
+    ASSERT_TRUE(wait_for([&] {
+        return network.servers[0]->registrations() == 1 && network.servers[1]->registrations() == 1 &&
+               network.servers[0]->shared() == 1 && network.servers[1]->shared() == 1;
+    }));
+    EXPECT_TRUE(wait_for([&] { return at_w->registered("ann") == 1; }));
+    ASSERT_OK(b.start());
+    EXPECT_TRUE(wait_for([&] { return at_w->registered("ann") == 2; }));
+    at_b->set_keys({});
+    EXPECT_TRUE(wait_for([&] { return at_w->registered("ann") == 1; }));
+    a.stop();
+    EXPECT_TRUE(wait_for([&] { return at_w->registered("ann") == 0; }));
+    b.stop();
+    w.stop();
+}
+
+// A client keeps the first two to connect, closes the rest, and takes another in
+// the place of one lost.
+TEST(RendezvousNetwork, AClientKeepsTheNearestAndReplacesOneLost) {
+    Network network(3);
+    ASSERT_TRUE(network.start());
+    Node a(node_config());
+    auto* at_a = a.add_subsystem(std::make_unique<Rendezvous>(client_of(network.list(), {"room"})));
+    ASSERT_OK(a.start());
+    ASSERT_TRUE(wait_for([&] { return a.peer_count() == 2 && at_a->servers().size() == 2; }));
+    std::this_thread::sleep_for(700ms);
+    EXPECT_EQ(a.peer_count(), 2u) << "the third was dialed again";
+    EXPECT_EQ(connected_servers(*at_a), 2u);
+
+    size_t lost = 0;
+    while (!connected(a, *network.nodes[lost])) ++lost;
+    network.nodes[lost]->stop();
+    EXPECT_TRUE(wait_for([&] {
+        for (size_t i = 0; i < 3; ++i)
+            if (i != lost && !connected(a, *network.nodes[i])) return false;
+        return connected_servers(*at_a) == 2;
+    }));
+    a.stop();
+}
+
+// One of the network is known for a server as it connects, before its Hello.
+TEST(RendezvousNetwork, AServerIsKnownAsItConnects) {
+    Network network(1);
+    ASSERT_TRUE(network.start());
+    Node a(node_config());
+    Rendezvous* at_a = nullptr;
+    std::atomic<int> servers{0}, others{0};
+    a.on_peer_connected([&](const Peer& peer) { ++(at_a->is_server(peer.id()) ? servers : others); });
+    at_a = a.add_subsystem(std::make_unique<Rendezvous>(client_of(network.list(), {"room"})));
+    ASSERT_OK(a.start());
+    EXPECT_TRUE(wait_for([&] { return servers == 1; }));
+    EXPECT_EQ(others, 0);
+    a.stop();
+}
+
+// A peer whose link to its server is replaced by another is there all along, for
+// those at the other servers too. Over TCP nothing says where it is dialed until
+// it has identified itself on the new link.
+TEST(RendezvousNetwork, APeerOnAnotherLinkIsStillThereForTheOtherServers) {
+    Network network(2);
+    ASSERT_TRUE(network.start());
+    NodeConfig tcp = node_config();
+    tcp.enable_udp = false;
+    Node a(tcp), w(node_config()), b(node_config());
+    a.add_subsystem(std::make_unique<Rendezvous>(client_of({network.at(0)}, {"ann"})));
+    Rendezvous::Config watch = client_of({network.at(1)});
+    watch.watched = {"ann"};
+    auto* at_w = w.add_subsystem(std::make_unique<Rendezvous>(watch));
+    std::atomic<int> least{1};
+    at_w->on_watched([&](const std::string&, size_t n) {
+        if (n == 0) least = 0;
+    });
+    std::atomic<int> rerouted{0};
+    network.nodes[0]->on_peer_rerouted([&](const Peer& peer) { rerouted += peer.id() == a.local_id(); });
+    ASSERT_TRUE(a.start() && w.start());
+    ASSERT_TRUE(wait_for([&] { return at_w->registered("ann") == 1; }));
+
+    a.connect("127.0.0.1", network.nodes[0]->listen_port());
+    ASSERT_TRUE(wait_for([&] { return rerouted > 0; }));
+    std::this_thread::sleep_for(500ms);
+    EXPECT_EQ(at_w->registered("ann"), 1u);
+    EXPECT_EQ(least, 1) << "gone for a moment";
+    // And where it is dialed is known there: one that comes to the other meets it.
+    b.add_subsystem(std::make_unique<Rendezvous>(client_of({network.at(1)}, {"ann"})));
+    ASSERT_OK(b.start());
+    EXPECT_TRUE(wait_for([&] { return connected(a, b); }));
+    b.stop();
+    w.stop();
+    a.stop();
+}
+
+// And every address it has is told of again, not only where its packets come
+// from: one on its own network, at another server, dials the others.
+TEST(RendezvousNetwork, APeerOnAnotherLinkIsToldOfAtAllItsAddresses) {
+    Network network(2);
+    ASSERT_TRUE(network.start());
+    NodeConfig any = node_config();
+    any.bind_address = "0.0.0.0";
+    Node a(any);
+    a.add_subsystem(std::make_unique<Rendezvous>(client_of({network.at(0)}, {"room"})));
+    std::atomic<int> rerouted{0};
+    network.nodes[0]->on_peer_rerouted([&](const Peer& peer) { rerouted += peer.id() == a.local_id(); });
+    ASSERT_OK(a.start());
+    ASSERT_TRUE(wait_for([&] { return network.servers[1]->shared() == 1; }));
+
+    // How many the other server names to one that registers there.
+    const auto told = [&] {
+        std::atomic<int> endpoints{-1};
+        Node x(node_config());
+        x.on(MessageType::Rendezvous, [&](const Peer&, ByteView message) {
+            constexpr size_t kAt = 3 + PeerId::kSize;
+            if (message.size() > kAt && message.data()[1] == kOpPeers) endpoints = message.data()[kAt];
+        });
+        if (!x.start()) return -1;
+        x.connect("127.0.0.1", network.nodes[1]->listen_port());
+        if (!wait_for([&] { return connected(x, *network.nodes[1]); })) return -1;
+        const Bytes message = register_message("room");
+        x.send(network.nodes[1]->local_id(), MessageType::Rendezvous, ByteView(message));
+        wait_for([&] { return endpoints >= 0; }, 5s);
+        x.stop();
+        return endpoints.load();
+    };
+    const int before = told();
+    ASSERT_GE(before, 1);
+    if (before == 1) GTEST_SKIP() << "this host has no address but loopback's";
+    a.connect("127.0.0.1", network.nodes[0]->listen_port());
+    ASSERT_TRUE(wait_for([&] { return rerouted > 0; }));
+    std::this_thread::sleep_for(500ms);
+    EXPECT_EQ(told(), before);
+    a.stop();
+}
+
+// A server that joins later is told all there is, more than one message holds.
+TEST(RendezvousNetwork, AServerThatComesIsToldAllThereIs) {
+    constexpr size_t kKeys = 250;
+    Rendezvous::Config config = serving();
+    config.max_keys_per_peer = kKeys;
+    config.request_budget    = 2 * kKeys;
+    Network network(2, config);
+    ASSERT_OK(network.nodes[0]->start());
+    Node a(node_config());
+    std::vector<std::string> keys;
+    for (size_t i = 0; i < kKeys; ++i) keys.push_back("room " + std::to_string(i));
+    a.add_subsystem(std::make_unique<Rendezvous>(client_of({network.at(0)}, keys)));
+    ASSERT_OK(a.start());
+    ASSERT_TRUE(wait_for([&] { return network.servers[0]->registrations() == kKeys; }));
+
+    ASSERT_OK(network.nodes[1]->start());
+    for (Rendezvous* server : network.servers) server->set_network(network.list());
+    EXPECT_TRUE(wait_for([&] { return network.servers[1]->shared() == kKeys; }));
+    EXPECT_EQ(network.servers[0]->shared(), 0u);
+    a.stop();
+    EXPECT_TRUE(wait_for([&] { return network.servers[1]->shared() == 0; }));
+}
+
+// Servers connected already as each learns that they are a network: told of one
+// another's peers as any others are.
+TEST(RendezvousNetwork, ServersConnectedBeforeTheyWereANetworkShareAlike) {
+    Network network(2);
+    ASSERT_TRUE(network.nodes[0]->start() && network.nodes[1]->start());
+    network.nodes[0]->connect("127.0.0.1", network.nodes[1]->listen_port());
+    ASSERT_TRUE(wait_for([&] {
+        return network.servers[0]->servers().size() == 1 && network.servers[1]->servers().size() == 1;
+    }));
+    for (Rendezvous* server : network.servers) server->set_network(network.list());
+    Node a(node_config()), b(node_config());
+    a.add_subsystem(std::make_unique<Rendezvous>(client_of({network.at(0)}, {"room"})));
+    b.add_subsystem(std::make_unique<Rendezvous>(client_of({network.at(1)}, {"room"})));
+    ASSERT_TRUE(a.start() && b.start());
+    EXPECT_TRUE(wait_for([&] { return connected(a, b); }));
+    EXPECT_EQ(network.servers[0]->shared(), 1u);
+    EXPECT_EQ(network.servers[1]->shared(), 1u);
+    b.stop();
+    a.stop();
+}
+
+// The link between servers lost, what one told stands a while, and then goes.
+TEST(RendezvousNetwork, WhatALostServerToldGoesAfterAWhile) {
+    Rendezvous::Config config = serving();
+    config.keep_shared = 600ms;
+    Network network(2, config);
+    ASSERT_TRUE(network.start());
+    Node a(node_config()), w(node_config());
+    a.add_subsystem(std::make_unique<Rendezvous>(client_of({network.at(0)}, {"ann"})));
+    Rendezvous::Config watch = client_of({network.at(1)});
+    watch.watched = {"ann"};
+    auto* at_w = w.add_subsystem(std::make_unique<Rendezvous>(watch));
+    ASSERT_TRUE(a.start() && w.start());
+    ASSERT_TRUE(wait_for([&] { return at_w->registered("ann") == 1; }));
+
+    network.nodes[0]->stop();
+    ASSERT_TRUE(wait_for([&] { return network.nodes[1]->peer_count() == 1; }));
+    EXPECT_EQ(network.servers[1]->shared(), 1u);
+    EXPECT_TRUE(wait_for([&] { return at_w->registered("ann") == 0; }));
+    EXPECT_EQ(network.servers[1]->shared(), 0u);
+    w.stop();
+    a.stop();
+}
+
+// Only a server of the network is heard: anyone else's word on who is where is
+// dropped, and one taken out of it is let go of with all it told.
+TEST(RendezvousNetwork, OnlyAServerOfTheNetworkIsHeard) {
+    Network network(2);
+    ASSERT_TRUE(network.start());
+    Node stranger(node_config());
+    ASSERT_OK(stranger.start());
+    stranger.connect("127.0.0.1", network.nodes[0]->listen_port());
+    ASSERT_TRUE(wait_for([&] { return connected(stranger, *network.nodes[0]); }));
+    const Bytes told = shared_naming("room", some_id(9), 9);
+    stranger.send(network.nodes[0]->local_id(), MessageType::Rendezvous, ByteView(told));
+    // The same from one of them is kept: what the stranger said was dropped for who it is.
+    network.nodes[1]->send(network.nodes[0]->local_id(), MessageType::Rendezvous, ByteView(told));
+    ASSERT_TRUE(wait_for([&] { return network.servers[0]->shared() == 1; }));
+    std::this_thread::sleep_for(100ms);
+    EXPECT_EQ(network.servers[0]->shared(), 1u);
+
+    network.servers[0]->set_network({network.at(0)});
+    EXPECT_TRUE(wait_for([&] {
+        return network.servers[0]->shared() == 0 && !connected(*network.nodes[0], *network.nodes[1]);
+    }));
+    stranger.stop();
+}
+
+// Told of one no dial reaches, at a server this node is not at: it goes there,
+// and asks for a relay once it has.
+TEST(RendezvousNetwork, TheServerOfAPeerNotReachedIsJoined) {
+    Network network(1);  // the server the peer is at
+    ASSERT_TRUE(network.start());
+    RelayRecorder* relay = nullptr;
+    Unreached one([&](Node& node) { relay = node.add_subsystem(std::make_unique<RelayRecorder>()); });
+    ASSERT_TRUE(one.start());
+    one.hello();
+    // Known, but as good as far away: the one connected already is enough.
+    Rendezvous::Server here{one.server.local_id(), {HostAddress{"127.0.0.1", one.server.listen_port()}}};
+    one.rendezvous->set_network({here});
+    ASSERT_TRUE(wait_for([&] { return connected_servers(*one.rendezvous) == 1; }));
+
+    one.rendezvous->set_network({here, network.at(0)});
+    const Bytes at = at_naming(one.nowhere, network.nodes[0]->local_id());
+    one.tell();
+    one.server.send(one.a.local_id(), MessageType::Rendezvous, ByteView(at));
+    EXPECT_TRUE(wait_for([&] { return !relay->asked().empty(); }));
+    EXPECT_EQ(relay->asked().front(), one.nowhere);
+    EXPECT_TRUE(connected(one.a, *network.nodes[0])) << "asked for a relay before it was there";
+}
+
+// The settings' server changed as a node runs: the one left out is let go of.
+TEST(Rendezvous, ServersGivenAsANodeRunsTakeThePlaceOfThoseBefore) {
+    Node one(node_config()), two(node_config());
+    auto* at_one = one.add_subsystem(std::make_unique<Rendezvous>(serving()));
+    auto* at_two = two.add_subsystem(std::make_unique<Rendezvous>(serving()));
+    ASSERT_TRUE(one.start() && two.start());
+    Node a(node_config());
+    auto* at_a = a.add_subsystem(std::make_unique<Rendezvous>(meeting("room", one.listen_port())));
+    ASSERT_OK(a.start());
+    ASSERT_TRUE(wait_for([&] { return at_one->registrations() == 1; }));
+    ASSERT_EQ(at_a->given().size(), 1u);
+    EXPECT_TRUE(at_a->given()[0].connected);
+
+    at_a->set_servers({HostAddress{"127.0.0.1", two.listen_port()}});
+    EXPECT_TRUE(wait_for([&] { return at_two->registrations() == 1 && at_one->registrations() == 0; }));
+    EXPECT_FALSE(connected(a, one));
+    a.stop();
+    two.stop();
+    one.stop();
+}

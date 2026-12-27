@@ -411,6 +411,8 @@ set(LIBRARY_SOURCES
     src/librats/subsystems/relay_service.h
     src/librats/subsystems/rendezvous.h
     src/librats/subsystems/rendezvous.cpp
+    src/librats/subsystems/server_directory.h
+    src/librats/subsystems/server_directory.cpp
 
 # dht/ — Kademlia DHT + KRPC
     src/librats/dht/dht.h
@@ -858,6 +860,7 @@ if(RATS_BUILD_TESTS)
         tests/test_hole_punch.cpp
         tests/test_relay.cpp
         tests/test_rendezvous.cpp
+        tests/test_server_directory.cpp
     )
 
     # Add BitTorrent tests if RATS_BITTORRENT is enabled

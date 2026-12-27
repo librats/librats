@@ -1415,7 +1415,8 @@ TEST(RelayE2E, TheWireFormatIsTheOneDocumented) {
     EXPECT_EQ(b.next(), hex("01 0a 00000000")) << "Serving";
 
     a.send(hub, hex("01 08 00000000") + bytes_of(b.id()));
-    EXPECT_EQ(a.next(), hex("01 09 00000000") + bytes_of(b.id()) + hex("01")) << "ProbeOk";
+    EXPECT_EQ(a.next(), hex("01 09 00000000") + bytes_of(b.id()) + hex("01 ffff"))
+        << "ProbeOk: datagrams, the round trip not known (no path samples)";
     a.send(hub, hex("01 08 00000000") + Bytes(32, 0x77));
     EXPECT_EQ(a.next(), hex("01 0b 00000000") + Bytes(32, 0x77)) << "ProbeNone";
 
@@ -1446,4 +1447,113 @@ TEST(RelayE2E, TheWireFormatIsTheOneDocumented) {
     a.send(hub, hex("01 01 00010006") + Bytes(32, 0x77) + hex("00010203 00"));
     EXPECT_EQ(a.next(), hex("01 04 00010006 00")) << "Deny";
     hub.stop();
+}
+
+namespace {
+
+/// A relay that is an answer to a probe and no more: what it says of the target,
+/// how long it takes to, and whether it was then asked for a circuit.
+struct SaysProbeOk {
+    Node              node{listening_config()};
+    std::atomic<int>  opened{0};
+    std::thread       later;
+
+    SaysProbeOk(uint8_t flags, uint16_t rtt_ms, std::chrono::milliseconds after = 0ms) {
+        node.on(MessageType::Relay, [=, this](const Peer& peer, ByteView payload) {
+            const Bytes msg(payload.begin(), payload.end());
+            if (msg.size() < 2) return;
+            if (msg[1] == kOpOpen) ++opened;
+            if (msg[1] != kOpProbe) return;
+            Bytes answer = msg;
+            answer[1] = kOpProbeOk;
+            answer.push_back(flags);
+            answer.push_back(static_cast<uint8_t>(rtt_ms >> 8));
+            answer.push_back(static_cast<uint8_t>(rtt_ms));
+            later = std::thread([this, answer, after, to = peer.id()] {
+                std::this_thread::sleep_for(after);
+                node.send(to, MessageType::Relay, ByteView(answer));
+            });
+        });
+    }
+    ~SaysProbeOk() {
+        if (later.joinable()) later.join();
+        node.stop();
+    }
+};
+
+/// Which of `one` and `two` a node that reaches both opens a circuit through.
+void expect_opened(SaysProbeOk& taken, SaysProbeOk& passed_over) {
+    Node a(listening_config());
+    auto* relay = a.add_subsystem(std::make_unique<Relay>(Relay::Config()));
+    ASSERT_TRUE(taken.node.start() && passed_over.node.start() && a.start());
+    a.connect("127.0.0.1", taken.node.listen_port());
+    a.connect("127.0.0.1", passed_over.node.listen_port());
+    ASSERT_TRUE(wait_for([&] { return a.peer_count() == 2; }));
+    std::array<uint8_t, PeerId::kSize> raw{7};
+    ASSERT_TRUE(relay->connect_via_relay(*PeerId::from_bytes(ByteView(raw.data(), raw.size()))));
+    EXPECT_TRUE(wait_for([&] { return taken.opened == 1; }, 5s));
+    EXPECT_EQ(passed_over.opened, 0);
+    a.stop();
+}
+
+} // namespace
+
+// Of two relays, the one with the shorter whole way is taken: here to it and on
+// from it to the target, not the one that answers first.
+TEST(RelayE2E, TheRelayWithTheShortestWholeWayIsTaken) {
+    SaysProbeOk near_us(1, /*rtt_ms=*/900);
+    SaysProbeOk between(1, /*rtt_ms=*/20, /*after=*/60ms);
+    expect_opened(between, near_us);
+}
+
+// Nor is a nearer one that has little room left, while another has.
+TEST(RelayE2E, ABusyRelayIsTakenAfterOneWithRoom) {
+    SaysProbeOk busy(1 | 2, /*rtt_ms=*/5);
+    SaysProbeOk farther(1, /*rtt_ms=*/200, /*after=*/60ms);
+    expect_opened(farther, busy);
+}
+
+// One that never answers holds nobody up longer than it could have mattered.
+TEST(RelayE2E, ASilentRelayIsNotWaitedForPastTheBestsWholeWay) {
+    SaysProbeOk answers(1, /*rtt_ms=*/50);
+    Node silent(listening_config());
+    Node a(listening_config());
+    Relay::Config config;
+    config.settle = 30s;
+    config.tick   = 20ms;
+    auto* relay = a.add_subsystem(std::make_unique<Relay>(config));
+    ASSERT_TRUE(answers.node.start() && silent.start() && a.start());
+    a.connect("127.0.0.1", answers.node.listen_port());
+    a.connect("127.0.0.1", silent.listen_port());
+    ASSERT_TRUE(wait_for([&] { return a.peer_count() == 2; }));
+    std::array<uint8_t, PeerId::kSize> raw{7};
+    ASSERT_TRUE(relay->connect_via_relay(*PeerId::from_bytes(ByteView(raw.data(), raw.size()))));
+    EXPECT_TRUE(wait_for([&] { return answers.opened == 1; }, 5s));
+    a.stop();
+    silent.stop();
+}
+
+// At its rate over everything it carries — the application's own share of it
+// included — a relay takes no more circuits; it says it is busy before that.
+TEST(RelayE2E, ARelayAtItsWholeRateTakesNoMore) {
+    std::atomic<uint64_t> forwarded{0};
+    std::atomic<uint64_t> per_call{0};
+    Relay::Config hub_config = serving();
+    hub_config.max_carried_rate_bps = 8'000'000;
+    hub_config.tick                 = 50ms;
+    // What the application forwards, 50 ms at a time.
+    hub_config.also_carried = [&] { return forwarded += per_call.load(); };
+    Trio trio(hub_config);
+    ASSERT_TRUE(trio.start());
+    EXPECT_EQ(trio.relay_hub->carried_rate_bps(), 0u);
+
+    per_call = 200'000;   // some 32 Mbit/s
+    ASSERT_TRUE(wait_for([&] { return trio.relay_hub->carried_rate_bps() > 8'000'000; }, 10s));
+    trio.a.send(trio.hub.local_id(), MessageType::Relay, ByteView(probe_request(trio.b.local_id())));
+    EXPECT_TRUE(wait_for([&] { return trio.relay_hub->refused_circuits() == 1; }, 5s));
+
+    per_call = 0;
+    ASSERT_TRUE(wait_for([&] { return trio.relay_hub->carried_rate_bps() == 0; }, 10s));
+    ASSERT_TRUE(trio.relay_a->connect_via_relay(trio.b.local_id()));
+    EXPECT_TRUE(wait_for([&] { return relayed(trio.a, trio.b.local_id()); }));
 }
