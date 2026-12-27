@@ -467,7 +467,8 @@ librats/
 │   └── ...
 ├── examples/                   # Focused, self-contained example programs
 ├── bench/                      # Benchmark suites (see bench/README.md)
-├── docs/                       # Doxygen config output + the project website
+├── docs/                       # API reference: its main page, theme and output
+├── website/                    # librats.com (React, prerendered; see website/README.md)
 ├── ports/librats/              # vcpkg port (portfile.cmake, vcpkg.json)
 ├── nodejs/                     # Node.js bindings
 ├── python/                     # Python bindings

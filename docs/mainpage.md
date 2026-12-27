@@ -7,8 +7,8 @@ ABI and language bindings.
 ## Quick Links
 
 - [Main Website](https://librats.com)
-- [GitHub Repository](https://github.com/DEgITx/librats)
-- [Architecture overview](https://github.com/DEgITx/librats/blob/master/ARCHITECTURE.md)
+- [GitHub Repository](https://github.com/librats/librats)
+- [Architecture overview](https://github.com/librats/librats/blob/master/ARCHITECTURE.md)
 
 ## The model in one minute
 

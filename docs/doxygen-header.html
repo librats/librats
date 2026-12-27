@@ -6,21 +6,18 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>$title - librats API Reference</title>
     <link rel="icon" type="image/png" href="$relpath^favicon.png" />
+    <!-- The navigation tree, the menu and the search box need these three. -->
+    <link href="$relpath^tabs.css" rel="stylesheet" type="text/css" />
+    <script type="text/javascript" src="$relpath^jquery.js"></script>
+    <script type="text/javascript" src="$relpath^dynsections.js"></script>
     $treeview
     $search
     $mathjax
     <link href="$relpath^$stylesheet" rel="stylesheet" type="text/css" />
     $extrastylesheet
-    <script>
-        // Initialize dark mode early to prevent flash
-        (function() {
-            const savedMode = localStorage.getItem('doxygen-awesome-dark-mode');
-            const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-            if (savedMode === 'dark' || (savedMode === null && prefersDark)) {
-                document.documentElement.classList.add('dark-mode');
-            }
-        })();
-    </script>
+    <!-- In the head, so the page is dark before it is first painted. -->
+    <script type="text/javascript" src="$relpath^doxygen-awesome-darkmode-toggle.js"></script>
+    <script type="text/javascript">DoxygenAwesomeDarkModeToggle.init()</script>
 </head>
 <body>
 
@@ -35,11 +32,10 @@
             <a href="$relpath^../index.html#features">Features</a>
             <a href="$relpath^../index.html#quickstart">Quick Start</a>
             <a href="$relpath^index.html" class="active">API Reference</a>
-            <a href="https://github.com/DEgITx/librats" target="_blank">GitHub</a>
+            <a href="https://github.com/librats/librats" target="_blank">GitHub</a>
         </nav>
     </div>
     <div class="librats-header-right">
-        <doxygen-awesome-dark-mode-toggle></doxygen-awesome-dark-mode-toggle>
         <a href="$relpath^../index.html" class="back-to-site">
             <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <line x1="19" y1="12" x2="5" y2="12"></line>

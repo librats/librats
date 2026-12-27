@@ -5,9 +5,43 @@
 
 /* Custom primary color to match librats branding */
 html {
-    --primary-color: #3b82f6;
-    --primary-dark-color: #2563eb;
-    --primary-light-color: #60a5fa;
+    --primary-color: #4050f5;
+    --primary-dark-color: #2a37c4;
+    --primary-light-color: #6d7bff;
+}
+
+html.dark-mode {
+    --primary-color: #a3b0ff;
+    --primary-dark-color: #c5cdff;
+    --primary-light-color: #b5bfff;
+}
+
+/* The theme sizes its layout to the window. Leave room for the site header above
+   it, and none for the project title, which the site header replaces. */
+@media screen and (min-width: 768px) {
+    html {
+        --site-header: 63px;
+        --top-height: 52px;
+    }
+
+    .librats-header {
+        box-sizing: border-box;
+        height: var(--site-header);
+    }
+
+    #container,
+    #doc-content {
+        height: calc(100vh - var(--site-header)) !important;
+    }
+
+    #side-nav {
+        top: calc(var(--site-header) + var(--top-height)) !important;
+    }
+
+    #side-nav,
+    #nav-tree {
+        height: calc(100vh - var(--site-header) - var(--top-height)) !important;
+    }
 }
 
 /* Project logo styling */
@@ -35,14 +69,18 @@ html {
     gap: 12px;
 }
 
-.librats-header-logo {
+.librats-header a.librats-header-logo {
     display: flex;
     align-items: center;
     gap: 8px;
     text-decoration: none;
-    color: var(--page-foreground-color);
+    color: var(--page-foreground-color) !important;
     font-weight: 600;
     font-size: 1.1em;
+}
+
+html.dark-mode .librats-header-logo img {
+    filter: invert(1);
 }
 
 .librats-header-logo img {
@@ -57,7 +95,7 @@ html {
 }
 
 .librats-header-nav a {
-    color: var(--page-secondary-foreground-color);
+    color: var(--page-secondary-foreground-color) !important;
     text-decoration: none;
     font-size: 14px;
     padding: 6px 12px;
@@ -67,12 +105,12 @@ html {
 
 .librats-header-nav a:hover {
     background: var(--menu-focus-background);
-    color: var(--page-foreground-color);
+    color: var(--page-foreground-color) !important;
 }
 
 .librats-header-nav a.active {
     background: var(--menu-selected-background);
-    color: var(--primary-color);
+    color: var(--primary-color) !important;
 }
 
 .librats-header-right {
@@ -82,13 +120,13 @@ html {
 }
 
 /* Back to main site button */
-.back-to-site {
+.librats-header a.back-to-site {
     display: inline-flex;
     align-items: center;
     gap: 6px;
     padding: 8px 16px;
     background: var(--primary-color);
-    color: white !important;
+    color: var(--page-background-color) !important;
     border-radius: 6px;
     text-decoration: none;
     font-size: 14px;
@@ -96,7 +134,7 @@ html {
     transition: all 0.15s ease-in-out;
 }
 
-.back-to-site:hover {
+.librats-header a.back-to-site:hover {
     background: var(--primary-dark-color);
     text-decoration: none;
 }
@@ -186,7 +224,7 @@ table.memberdecls tr:first-child td {
 
 #MSearchBox:focus-within {
     border-color: var(--primary-color);
-    box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.1);
+    box-shadow: 0 0 0 3px rgba(64, 80, 245, 0.2);
 }
 
 /* Footer styling */

@@ -1,101 +1,36 @@
+// SPDX-License-Identifier: MIT
 /**
- * Doxygen Awesome Paragraph Link
- * https://github.com/jothepro/doxygen-awesome-css
- * MIT License
- * 
- * Adds anchor links to headings for easy linking
- */
 
-class DoxygenAwesomeParagraphLink extends HTMLElement {
-    static icon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg>`;
+Doxygen Awesome
+https://github.com/jothepro/doxygen-awesome-css
 
-    constructor() {
-        super();
-        this.attachShadow({ mode: 'open' });
-        
-        const style = document.createElement('style');
-        style.textContent = `
-            :host {
-                display: inline-block;
-                margin-left: 8px;
-                vertical-align: middle;
-                opacity: 0;
-                transition: opacity 0.15s ease-in-out;
-            }
-            
-            :host-context(:hover) {
-                opacity: 1;
-            }
-            
-            a {
-                display: flex;
-                align-items: center;
-                justify-content: center;
-                color: var(--primary-color, #3b82f6);
-                text-decoration: none;
-            }
-            
-            a:hover {
-                color: var(--primary-dark-color, #2563eb);
-            }
-            
-            svg {
-                width: 16px;
-                height: 16px;
-            }
-        `;
-        
-        const link = document.createElement('a');
-        link.innerHTML = DoxygenAwesomeParagraphLink.icon;
-        link.title = 'Permalink';
-        
-        this.shadowRoot.appendChild(style);
-        this.shadowRoot.appendChild(link);
-    }
-    
-    connectedCallback() {
-        const link = this.shadowRoot.querySelector('a');
-        const heading = this.closest('h1, h2, h3, h4, h5, h6, .memtitle');
-        
-        if (heading) {
-            // Find the anchor element
-            const anchor = heading.querySelector('a[id], a[name]') || heading.closest('[id]');
-            if (anchor) {
-                const id = anchor.id || anchor.name || anchor.getAttribute('id');
-                if (id) {
-                    link.href = '#' + id;
-                }
-            }
+Copyright (c) 2022 - 2025 jothepro
+
+*/
+
+class DoxygenAwesomeParagraphLink {
+    // Icon from https://fonts.google.com/icons
+    // Licensed under the Apache 2.0 license:
+    // https://www.apache.org/licenses/LICENSE-2.0.html
+    static icon = `<svg xmlns="http://www.w3.org/2000/svg" height="20px" viewBox="0 0 24 24" width="20px"><path d="M0 0h24v24H0V0z" fill="none"/><path d="M17 7h-4v2h4c1.65 0 3 1.35 3 3s-1.35 3-3 3h-4v2h4c2.76 0 5-2.24 5-5s-2.24-5-5-5zm-6 8H7c-1.65 0-3-1.35-3-3s1.35-3 3-3h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-2zm-3-4h8v2H8z"/></svg>`
+    static title = "Permanent Link"
+    static init() {
+        const initParagraphLinks = () => {
+            document.querySelectorAll(".contents a.anchor[id], .contents .groupheader > a[id]").forEach((node) => {
+                let anchorlink = document.createElement("a")
+                anchorlink.setAttribute("href", `#${node.getAttribute("id")}`)
+                anchorlink.setAttribute("title", DoxygenAwesomeParagraphLink.title)
+                anchorlink.classList.add("anchorlink")
+                node.classList.add("anchor")
+                anchorlink.innerHTML = DoxygenAwesomeParagraphLink.icon
+                node.parentElement.appendChild(anchorlink)
+            })
+        }
+
+        if (document.readyState === "loading") {
+            document.addEventListener("DOMContentLoaded", initParagraphLinks)
+        } else {
+            initParagraphLinks()
         }
     }
-}
-
-// Initialize: Add paragraph links to headings
-function initParagraphLinks() {
-    const selectors = [
-        '.contents h1',
-        '.contents h2', 
-        '.contents h3',
-        '.contents h4',
-        '.contents h5',
-        '.contents h6',
-        '.memtitle'
-    ];
-    
-    document.querySelectorAll(selectors.join(', ')).forEach(heading => {
-        if (!heading.querySelector('doxygen-awesome-paragraph-link')) {
-            const paragraphLink = document.createElement('doxygen-awesome-paragraph-link');
-            heading.appendChild(paragraphLink);
-        }
-    });
-}
-
-// Register the custom element
-customElements.define('doxygen-awesome-paragraph-link', DoxygenAwesomeParagraphLink);
-
-// Initialize when DOM is ready
-if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', initParagraphLinks);
-} else {
-    initParagraphLinks();
 }

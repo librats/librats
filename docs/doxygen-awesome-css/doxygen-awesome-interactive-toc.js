@@ -1,53 +1,72 @@
+// SPDX-License-Identifier: MIT
 /**
- * Doxygen Awesome Interactive Table of Contents
- * https://github.com/jothepro/doxygen-awesome-css
- * MIT License
- * 
- * Highlights the current section in the table of contents while scrolling
- */
+
+Doxygen Awesome
+https://github.com/jothepro/doxygen-awesome-css
+
+Copyright (c) 2022 - 2025 jothepro
+
+*/
 
 class DoxygenAwesomeInteractiveToc {
-    static init() {
-        const toc = document.querySelector('.contents-toc, #toc');
-        if (!toc) return;
-        
-        const tocLinks = toc.querySelectorAll('a[href^="#"]');
-        if (tocLinks.length === 0) return;
-        
-        const headings = [];
-        tocLinks.forEach(link => {
-            const id = link.getAttribute('href').substring(1);
-            const heading = document.getElementById(id);
-            if (heading) {
-                headings.push({ element: heading, link: link });
-            }
-        });
-        
-        if (headings.length === 0) return;
-        
-        const observer = new IntersectionObserver((entries) => {
-            entries.forEach(entry => {
-                if (entry.isIntersecting) {
-                    const heading = headings.find(h => h.element === entry.target);
-                    if (heading) {
-                        tocLinks.forEach(l => l.classList.remove('active'));
-                        heading.link.classList.add('active');
-                    }
-                }
-            });
-        }, {
-            rootMargin: '-20% 0px -80% 0px'
-        });
-        
-        headings.forEach(heading => {
-            observer.observe(heading.element);
-        });
-    }
-}
+    static topOffset = 38
+    static hideMobileMenu = true
+    static headers = []
 
-// Initialize when DOM is ready
-if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => DoxygenAwesomeInteractiveToc.init());
-} else {
-    DoxygenAwesomeInteractiveToc.init();
+    static init() {
+        window.addEventListener("load", () => {
+            let toc = document.querySelector(".contents > .toc")
+            if(toc) {
+                toc.classList.add("interactive")
+                if(!DoxygenAwesomeInteractiveToc.hideMobileMenu) {
+                    toc.classList.add("open")
+                }
+                document.querySelector(".contents > .toc > h3")?.addEventListener("click", () => {
+                    if(toc.classList.contains("open")) {
+                        toc.classList.remove("open")
+                    } else {
+                        toc.classList.add("open")
+                    }
+                })
+
+                document.querySelectorAll(".contents > .toc > ul a").forEach((node) => {
+                    let id = node.getAttribute("href").substring(1)
+                    DoxygenAwesomeInteractiveToc.headers.push({
+                        node: node,
+                        headerNode: document.getElementById(id)
+                    })
+
+                    document.getElementById("doc-content")?.addEventListener("scroll",this.throttle(DoxygenAwesomeInteractiveToc.update, 100))
+                })
+                DoxygenAwesomeInteractiveToc.update()
+            }
+        })
+    }
+
+    static update() {
+        let active = DoxygenAwesomeInteractiveToc.headers[0]?.node
+        DoxygenAwesomeInteractiveToc.headers.forEach((header) => {
+            let position = header.headerNode.getBoundingClientRect().top
+            header.node.classList.remove("active")
+            header.node.classList.remove("aboveActive")
+            if(position < DoxygenAwesomeInteractiveToc.topOffset) {
+                active = header.node
+                active?.classList.add("aboveActive")
+            }
+        })
+        active?.classList.add("active")
+        active?.classList.remove("aboveActive")
+    }
+
+    static throttle(func, delay) {
+        let lastCall = 0;
+        return function (...args) {
+            const now = new Date().getTime();
+            if (now - lastCall < delay) {
+                return;
+            }
+            lastCall = now;
+            return setTimeout(() => {func(...args)}, delay);
+        };
+    }
 }
