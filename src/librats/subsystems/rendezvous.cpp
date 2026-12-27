@@ -189,6 +189,7 @@ void Rendezvous::stop() {
     std::lock_guard<std::mutex> lock(mutex_);
     servers_.clear();
     at_servers_.clear();
+    leaving_.clear();
     unreached_.clear();
     registered_.clear();
     keys_of_.clear();
@@ -366,8 +367,16 @@ void Rendezvous::on_connected(const PeerId& peer) {
         at_servers_.insert(peer);
     }
     bool spare = false;
+    bool left  = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        // One let go of has come on another link than the one being closed: this
+        // one is closed too, unless the peer is a server again.
+        if (at_servers_.count(peer) != 0 || network_server(peer)) {
+            leaving_.erase(peer);
+        } else {
+            left = leaving_.count(peer) != 0;
+        }
         if (NetworkServer* server = network_server(peer)) {
             server->backoff    = config_.redial;
             server->unanswered = 0;
@@ -378,7 +387,7 @@ void Rendezvous::on_connected(const PeerId& peer) {
             if (!spare) kept_.insert(peer);
         }
     }
-    if (spare) {
+    if (spare || left) {
         network_->disconnect(peer);
         return;
     }
@@ -461,6 +470,7 @@ void Rendezvous::on_disconnected(const PeerId& peer) {
         rerouted_.erase(peer);
         servers_.erase(peer);
         at_servers_.erase(peer);
+        leaving_.erase(peer);
         budgets_.erase(peer);
         watch_budgets_.erase(peer);
         servers_told_.erase(peer);
@@ -497,11 +507,18 @@ void Rendezvous::on_disconnected(const PeerId& peer) {
     share();
 }
 
+void Rendezvous::leave(const PeerId& server) {
+    servers_.erase(server);
+    at_servers_.erase(server);
+    leaving_.insert(server);
+}
+
 void Rendezvous::on_hello(const PeerId& server) {
     bool found = false;
     bool again = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (leaving_.count(server) != 0) return;
         const bool of_network = network_server(server) != nullptr;
         if (of_network && kept_.count(server) == 0) return;  // being closed
         // All that is registered here, again as well: what was on its way on a
@@ -1183,7 +1200,10 @@ void Rendezvous::set_network(std::vector<Server> network) {
         std::swap(servers, servers_of_network_);
         for (const NetworkServer& was : servers) {
             if (network_server(was.id)) continue;
-            if (kept_.erase(was.id) != 0 && at_servers_.count(was.id) == 0) let_go.push_back(was.id);
+            if (kept_.erase(was.id) != 0 && at_servers_.count(was.id) == 0) {
+                leave(was.id);
+                let_go.push_back(was.id);
+            }
             const std::vector<ServerDirectory::News> gone = directory_.forget(was.id);
             news.insert(news.end(), gone.begin(), gone.end());
         }
@@ -1235,9 +1255,15 @@ void Rendezvous::set_servers(const std::vector<HostAddress>& servers) {
             for (const PeerId& server : at_servers_)
                 if (kept_.count(server) == 0) let_go.push_back(server);
     }
-    // Those at an address still given stay.
-    for (const PeerId& server : let_go)
-        if (!at_server_address(server)) network_->disconnect(server);
+    for (const PeerId& server : let_go) {
+        if (at_server_address(server)) continue;  // still given: it stays
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (at_servers_.count(server) == 0) continue;  // gone by itself
+            leave(server);
+        }
+        network_->disconnect(server);
+    }
 }
 
 bool Rendezvous::join(const std::vector<PeerId>& servers) {

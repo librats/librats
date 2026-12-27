@@ -13,6 +13,7 @@
 #include "librats/subsystems/rendezvous.h"
 #include "librats/wire/frame.h"
 #include "test_address.h"
+#include "test_meddled_network.h"
 #include "test_sockets.h"
 
 #include <algorithm>
@@ -1629,4 +1630,48 @@ TEST(Rendezvous, ServersGivenAsANodeRunsTakeThePlaceOfThoseBefore) {
     a.stop();
     two.stop();
     one.stop();
+}
+
+// A server let go of hears nothing more, though its Hello comes before the link
+// is closed: here nothing closes it (MeddledNetwork has no disconnect()).
+TEST(Rendezvous, AServerLetGoOfIsNotRegisteredWithOnItsWayOut) {
+    for (const bool of_network : {false, true}) {
+        SCOPED_TRACE(of_network ? "of the network" : "given");
+        Node server(node_config());  // speaks the wire by hand
+        Heard heard(server);
+        ASSERT_OK(server.start());
+        const HostAddress at{"127.0.0.1", server.listen_port()};
+
+        Rendezvous::Config config = meeting("room", 0);
+        if (of_network) {
+            config.network = {{.id = server.local_id(), .at = {at}}};
+        } else {
+            config.servers = {at};
+        }
+        test::MeddledNetwork network;
+        Node a(node_config());
+        auto& rendezvous =
+            a.add_subsystem(std::make_unique<test::Meddled<Rendezvous>>(network, config))->subsystem;
+        ASSERT_OK(a.start());
+        ASSERT_TRUE(wait_for([&] {
+            return of_network ? rendezvous.network()[0].connected : rendezvous.given()[0].connected;
+        }));
+
+        if (of_network) {
+            rendezvous.set_network({});
+        } else {
+            rendezvous.set_servers({});
+        }
+        EXPECT_FALSE(rendezvous.is_server(server.local_id()));
+        const Bytes hi = hello();
+        server.send(a.local_id(), MessageType::Rendezvous, ByteView(hi));
+        std::this_thread::sleep_for(300ms);
+        rendezvous.set_keys({"room", "another"});
+        std::this_thread::sleep_for(200ms);
+        EXPECT_EQ(heard.count(kOpRegister), 0u) << "keys told to a server let go of";
+        EXPECT_FALSE(rendezvous.is_server(server.local_id()));
+
+        a.stop();
+        server.stop();
+    }
 }

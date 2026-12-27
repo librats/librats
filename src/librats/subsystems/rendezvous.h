@@ -400,6 +400,9 @@ private:
     /// Client: whether `peer` connected at an address of Config::servers.
     bool at_server_address(const PeerId& peer) const;
     void on_disconnected(const PeerId& peer);
+    /// Under mutex_: `server`, connected, is one no more, though its link is yet
+    /// to close. The caller disconnects it.
+    void leave(const PeerId& server);
     /// Client: a server said Hello.
     void on_hello(const PeerId& server);
     /// Server: `peer` registered `key`.
@@ -511,6 +514,8 @@ private:
     std::vector<Address>                                 chosen_;
     std::unordered_set<PeerId, PeerId::Hash>             servers_;     ///< said Hello
     std::unordered_set<PeerId, PeerId::Hash>             at_servers_;  ///< at a server address
+    /// Let go of (leave()) and not closed yet: a Hello on its way is not answered.
+    std::unordered_set<PeerId, PeerId::Hash>             leaving_;
     std::vector<std::function<void(const PeerId&)>>      found_handlers_;
     std::vector<std::function<void(const PeerId&, const std::vector<Address>&)>> servers_handlers_;
     std::vector<std::function<void(const std::string&, size_t)>> watched_handlers_;
