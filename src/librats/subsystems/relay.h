@@ -241,7 +241,10 @@ public:
     size_t circuits() const;
     /// Circuits this node is carrying on behalf of other peers.
     size_t carried_circuits() const;
-    /// Of those, the ones whose datagrams it forwards rather than carrying a stream.
+    /// Circuits asked of this node and not carried for Config::max_circuits or
+    /// max_circuits_per_peer, so far. Requests: one asked again counts again.
+    uint64_t refused_circuits() const noexcept;
+    /// Of those carried, the ones whose datagrams it forwards rather than carrying a stream.
     size_t forwarded_circuits() const;
     /// Bytes forwarded on behalf of other peers.
     uint64_t carried_bytes() const;

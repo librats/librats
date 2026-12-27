@@ -453,6 +453,40 @@ TEST(RelayE2E, OnePeerCannotTakeMoreCircuitsThanItsShare) {
     ASSERT_TRUE(wait_for([&] { return watcher.deny_reason().has_value(); }, 5s));
     EXPECT_EQ(*watcher.deny_reason(), kDenyResourceLimit);
     EXPECT_EQ(hub.subsystem<Relay>()->carried_circuits(), 1u);
+    EXPECT_EQ(hub.subsystem<Relay>()->refused_circuits(), 1u);
+
+    target.stop();
+    client.stop();
+    hub.stop();
+}
+
+// A relay that is full says no to a probe, and counts it — but only for a peer it
+// holds: one it could not have carried anyway is no sign that it needs more room.
+TEST(RelayE2E, AFullRelayCountsWhatItTurnsDown) {
+    Relay::Config hub_config = serving();
+    hub_config.max_circuits = 0;
+
+    Node hub(listening_config());
+    Node client(listening_config());
+    Node target(listening_config());
+    Node stranger(listening_config());
+    hub.add_subsystem(std::make_unique<Relay>(hub_config));
+
+    Watcher watcher(client);
+    ASSERT_OK(hub.start());
+    ASSERT_OK(client.start());
+    ASSERT_OK(target.start());
+    client.connect("127.0.0.1", hub.listen_port());
+    target.connect("127.0.0.1", hub.listen_port());
+    ASSERT_TRUE(wait_for([&] { return hub.peer_count() == 2; }));
+
+    client.send(hub.local_id(), MessageType::Relay, ByteView(probe_request(stranger.local_id())));
+    ASSERT_TRUE(wait_for([&] { return watcher.count_of(kOpProbeNone) == 1u; }, 5s));
+    EXPECT_EQ(hub.subsystem<Relay>()->refused_circuits(), 0u);
+
+    client.send(hub.local_id(), MessageType::Relay, ByteView(probe_request(target.local_id())));
+    ASSERT_TRUE(wait_for([&] { return watcher.count_of(kOpProbeNone) == 2u; }, 5s));
+    EXPECT_EQ(hub.subsystem<Relay>()->refused_circuits(), 1u);
 
     target.stop();
     client.stop();

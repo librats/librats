@@ -252,6 +252,15 @@ public:
     // — diagnostics and tests —
     /// Registrations this node keeps as a server, over every key.
     size_t registrations() const;
+    /// Keys registered here now, what Config::max_keys bounds.
+    size_t registered_keys() const;
+    /// What this node, as a server, did not keep for one of its bounds, so far.
+    /// Requests, not peers: one that asks again (Config::refresh) counts again.
+    struct Refused {
+        uint64_t registrations = 0;  ///< of a key: nobody is told of the peer there
+        uint64_t watches = 0;        ///< of a key: the peer is told nothing of it
+    };
+    Refused refused() const;
     /// Watches this node keeps as a server, over every key.
     size_t watches() const;
     /// Peers told of by servers and handed on, unreached, to a relay or a punch.
@@ -336,10 +345,9 @@ private:
     /// Server: tell `peer` of the other servers, if any came since it was last
     /// told.
     void tell_servers(const PeerId& peer);
-    /// The Peers (or Moved) message naming `peers`, each with its endpoints
-    /// from `known`.
-    Bytes peers_message(uint8_t op, const std::vector<PeerId>& peers,
-                        const std::unordered_map<PeerId, PeerInfo, PeerId::Hash>& known) const;
+    /// The Peers (or Moved) message naming those of `peers` still connected,
+    /// each with its endpoints.
+    Bytes peers_message(uint8_t op, const std::vector<PeerId>& peers) const;
 
     // — control loop —
     /// Resolve Config::candidates and add the chosen to the servers dialed.
@@ -390,6 +398,7 @@ private:
     std::map<Key, std::unordered_set<PeerId, PeerId::Hash>>          watchers_;
     std::unordered_map<PeerId, std::vector<Key>, PeerId::Hash>       watches_of_;
     size_t                                                           watch_count_ = 0;
+    Refused                                                          refused_;
     uint64_t                                                         servers_came_ = 0;  ///< Hellos heard
     std::unordered_map<PeerId, uint64_t, PeerId::Hash>               servers_told_;  ///< servers_came_ as told
 

@@ -157,11 +157,10 @@ enum class Reach { None, Direct, Relayed };
 
 /// The wire `id` is reached over, nullopt when it is not a peer.
 std::optional<TransportKind> transport_of(PeerNetwork& network, const PeerId& id) {
-    // A snapshot, which is not free — so this is only ever called on the rare
-    // paths (opening a circuit, answering a request), never per data message.
-    for (const PeerInfo& info : network.peers())
-        if (info.id == id) return info.transport;
-    return std::nullopt;
+    // A lookup under the peer table's lock: for the rare paths (opening a
+    // circuit, answering a request), never per data message.
+    const std::optional<PeerInfo> info = network.peer_info(id);
+    return info ? std::optional(info->transport) : std::nullopt;
 }
 
 Reach reach_of(std::optional<TransportKind> transport) {
@@ -266,6 +265,7 @@ struct Relay::State : public std::enable_shared_from_this<Relay::State> {
     /// Bytes of byte-stream circuits, and of forwarded ones that have ended (a
     /// live one's are its meter's).
     std::atomic<uint64_t>          carried_bytes{0};
+    std::atomic<uint64_t>          refused_circuits{0};  ///< for max_circuits or a peer's share
 
     mutable std::mutex                                          mutex;
     std::unordered_map<PeerId, PeerLink, PeerId::Hash>          links;
@@ -509,13 +509,18 @@ void Relay::State::handle_probe(const PeerId& from, ByteView body) {
         append_peer_id(msg, *dst);
         send(from, msg);
     };
-    if (!config.serve || full) return none();
+    if (!config.serve) return none();
 
     // Only a peer we hold DIRECTLY counts. Answering for a peer we ourselves reach
     // through a relay would offer a chain, and the open would be refused anyway.
     const auto dst_wire = transport_of(*network, *dst);
     if (reach_of(dst_wire) != Reach::Direct) return none();
     if (config.may_carry && !config.may_carry(from, *dst)) return none();
+    // Only now, so that what is counted is what more room would have carried.
+    if (full) {
+        refused_circuits.fetch_add(1, std::memory_order_relaxed);
+        return none();
+    }
 
     Bytes msg = message(kOpProbeOk, kNoCircuit, PeerId::kSize + 1);
     append_peer_id(msg, *dst);
@@ -538,11 +543,11 @@ void Relay::State::handle_open(const PeerId& from, uint32_t circuit, ByteView bo
     {
         std::lock_guard<std::mutex> lock(mutex);
         if (!spend_request(from))            return deny(from, circuit, kDenyResourceLimit);
-        if (carried_circuits >= config.max_circuits)
-                                             return deny(from, circuit, kDenyResourceLimit);
         PeerLink& link = links[from];        // spend_request just created it if needed
-        if (link.opened >= config.max_circuits_per_peer)
-                                             return deny(from, circuit, kDenyResourceLimit);
+        if (carried_circuits >= config.max_circuits || link.opened >= config.max_circuits_per_peer) {
+            refused_circuits.fetch_add(1, std::memory_order_relaxed);
+            return deny(from, circuit, kDenyResourceLimit);
+        }
         // Already known: a retransmitted Open, or a peer reusing an id it still has
         // a circuit on. Either way there is nothing new to set up.
         if (link.forwards.count(circuit) || link.legs.count(circuit)) return;
@@ -609,7 +614,10 @@ void Relay::State::handle_open(const PeerId& from, uint32_t circuit, ByteView bo
     }
     if (refused || repeat) {
         retire(*meter);
-        if (refused) deny(from, circuit, kDenyResourceLimit);
+        if (refused) {
+            refused_circuits.fetch_add(1, std::memory_order_relaxed);
+            deny(from, circuit, kDenyResourceLimit);
+        }
         return;
     }
 
@@ -1582,6 +1590,10 @@ size_t Relay::circuits() const {
 size_t Relay::carried_circuits() const {
     std::lock_guard<std::mutex> lock(state_->mutex);
     return state_->carried_circuits;
+}
+
+uint64_t Relay::refused_circuits() const noexcept {
+    return state_->refused_circuits.load(std::memory_order_relaxed);
 }
 
 size_t Relay::forwarded_circuits() const {

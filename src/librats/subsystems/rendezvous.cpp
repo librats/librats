@@ -209,6 +209,16 @@ size_t Rendezvous::registrations() const {
     return n;
 }
 
+size_t Rendezvous::registered_keys() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return registered_.size();
+}
+
+Rendezvous::Refused Rendezvous::refused() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return refused_;
+}
+
 size_t Rendezvous::watches() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return watch_count_;
@@ -289,12 +299,10 @@ bool Rendezvous::at_server_address(const PeerId& peer) const {
             if (server.resolved) servers.push_back(*server.resolved);
     }
     if (servers.empty()) return false;
-    for (const PeerInfo& info : network_->peers()) {
-        if (info.id != peer) continue;
-        for (const Address& a : info.addresses)
-            if (std::find(servers.begin(), servers.end(), a) != servers.end()) return true;
-    }
-    return false;
+    const std::optional<PeerInfo> info = network_->peer_info(peer);
+    return info && std::any_of(info->addresses.begin(), info->addresses.end(), [&](const Address& a) {
+        return std::find(servers.begin(), servers.end(), a) != servers.end();
+    });
 }
 
 void Rendezvous::on_server_found(std::function<void(const PeerId&)> handler) {
@@ -533,6 +541,7 @@ void Rendezvous::on_register(const PeerId& peer, const Key& key) {
                 registered_.erase(it);
             }
         }
+        if (!has_key && !kept) ++refused_.registrations;
         if (keys.empty()) keys_of_.erase(peer);
         if (kept) tell_watchers(key, tell);
     }
@@ -540,15 +549,13 @@ void Rendezvous::on_register(const PeerId& peer, const Key& key) {
     tell_servers(peer);
     if (others.empty() && !kept) return;
 
-    std::unordered_map<PeerId, PeerInfo, PeerId::Hash> known;
-    for (PeerInfo& info : network_->peers()) known.emplace(info.id, std::move(info));
     // The newcomer and the others hear of each other at once: their dials cross.
     if (!others.empty()) {
-        const Bytes answer = peers_message(kOpPeers, others, known);
+        const Bytes answer = peers_message(kOpPeers, others);
         network_->send(peer, MessageType::Rendezvous, ByteView(answer));
     }
     if (kept) {
-        const Bytes told = peers_message(kOpPeers, {peer}, known);
+        const Bytes told = peers_message(kOpPeers, {peer});
         for (const PeerId& other : others) network_->send(other, MessageType::Rendezvous, ByteView(told));
     }
     DEGITX_LOG_DEBUG(kLogRendezvous, "Peer {} registered, meeting {} other(s)", peer.short_hex(),
@@ -604,12 +611,15 @@ void Rendezvous::on_watch(const PeerId& peer, ByteView body) {
             const auto key_in = in.read_bytes(key.size());
             if (!key_in) break;
             std::memcpy(key.data(), key_in->data(), key.size());
-            if (kept.size() >= config_.max_watches_per_peer || watch_count_ >= config_.max_watches)
+            if (kept.size() >= config_.max_watches_per_peer || watch_count_ >= config_.max_watches) {
+                refused_.watches += *count - i;  // and none after it
                 break;
+            }
             if (std::find(kept.begin(), kept.end(), key) != kept.end()) continue;
             auto& watchers = watchers_[key];
             if (watchers.size() >= config_.max_watchers_per_key) {
                 if (watchers.empty()) watchers_.erase(key);
+                ++refused_.watches;
                 continue;
             }
             watchers.insert(peer);
@@ -734,13 +744,11 @@ void Rendezvous::on_moved(const PeerId& peer) {
     }
     if (others.empty()) return;
 
-    std::unordered_map<PeerId, PeerInfo, PeerId::Hash> known;
-    for (PeerInfo& info : network_->peers()) known.emplace(info.id, std::move(info));
     // As a newcomer's meeting: each side told of the other at once, their dials
     // crossing — the old links between them gone dead or not.
-    const Bytes told = peers_message(kOpMoved, {peer}, known);
+    const Bytes told = peers_message(kOpMoved, {peer});
     for (const PeerId& other : others) network_->send(other, MessageType::Rendezvous, ByteView(told));
-    const Bytes answer = peers_message(kOpMoved, others, known);
+    const Bytes answer = peers_message(kOpMoved, others);
     network_->send(peer, MessageType::Rendezvous, ByteView(answer));
     DEGITX_LOG_INFO(kLogRendezvous, "Peer {} moved; telling {} other(s)", peer.short_hex(),
                     others.size());
@@ -775,11 +783,11 @@ void Rendezvous::tell_servers(const PeerId& peer) {
     }
     Bytes out{kVersion, kOpServers, 0};
     uint8_t count = 0;
-    for (const PeerInfo& info : network_->peers()) {
-        if (count == kMaxServersPerMessage ||
-            std::find(servers.begin(), servers.end(), info.id) == servers.end())
-            continue;
-        const std::vector<Address> endpoints = endpoints_of(info);
+    for (const PeerId& server : servers) {
+        if (count == kMaxServersPerMessage) break;
+        const std::optional<PeerInfo> info = network_->peer_info(server);
+        if (!info) continue;
+        const std::vector<Address> endpoints = endpoints_of(*info);
         if (endpoints.empty()) continue;
         append_address(out, endpoints.front());
         ++count;
@@ -789,15 +797,13 @@ void Rendezvous::tell_servers(const PeerId& peer) {
     network_->send(peer, MessageType::Rendezvous, ByteView(out));
 }
 
-Bytes Rendezvous::peers_message(
-    uint8_t op, const std::vector<PeerId>& peers,
-    const std::unordered_map<PeerId, PeerInfo, PeerId::Hash>& known) const {
+Bytes Rendezvous::peers_message(uint8_t op, const std::vector<PeerId>& peers) const {
     Bytes out{kVersion, op, 0};
     uint8_t count = 0;
     for (const PeerId& id : peers) {
-        const auto info = known.find(id);
-        if (info == known.end()) continue;
-        const std::vector<Address> endpoints = endpoints_of(info->second);
+        const std::optional<PeerInfo> info = network_->peer_info(id);
+        if (!info) continue;
+        const std::vector<Address> endpoints = endpoints_of(*info);
         if (endpoints.empty()) continue;
         append_peer_id(out, id);
         out.push_back(static_cast<uint8_t>(endpoints.size()));

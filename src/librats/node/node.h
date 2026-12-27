@@ -146,6 +146,8 @@ public:
     size_t standbys() const;
     /// Snapshot of all established peers (id, addresses, direction, timing).
     std::vector<PeerInfo> peers() const override;
+    /// One established peer's, or std::nullopt if it is not connected.
+    std::optional<PeerInfo> peer_info(const PeerId& id) const override;
     /// Handle to a connected peer by id, or std::nullopt if not connected.
     std::optional<Peer> peer(const PeerId& id);
 
@@ -164,6 +166,9 @@ public:
     size_t max_peers() const noexcept;
     void set_max_peers(size_t n) noexcept;
     bool peer_limit_reached() const noexcept;
+    /// Inbound connections turned away at the limit so far. Attempts, not peers:
+    /// one that tries again counts again.
+    uint64_t refused_peers() const noexcept;
 
     // — application messaging (raw bytes on a named channel) —
     /// Send raw bytes to one peer on a named channel. Non-blocking; the payload

@@ -79,6 +79,13 @@ public:
     virtual bool                broadcast(MessageType type, ByteView payload, SendOptions options = {}) = 0;
     virtual std::vector<PeerId>  connected_peers() const = 0;
     virtual std::vector<PeerInfo> peers() const = 0;  ///< snapshot incl. dialable addresses
+    /// One connected peer's, without a copy of everyone else's: what a node
+    /// that serves thousands asks for each request. nullopt: not connected.
+    virtual std::optional<PeerInfo> peer_info(const PeerId& id) const {
+        for (PeerInfo& info : peers())
+            if (info.id == id) return std::move(info);
+        return std::nullopt;
+    }
     /// Messages of `type`. Additive, as every handler here.
     virtual void                on(MessageType type, MessageHandler handler) = 0;
     /// on(), with each message's deadline.

@@ -403,6 +403,38 @@ TEST(Rendezvous, AServerKeepsSoManyPeersUnderAKey) {
     server.stop();
 }
 
+// A server keeps so many keys; one past them is kept nowhere, and counted. A key
+// it has already takes another peer all the same.
+TEST(Rendezvous, AServerFullOfKeysCountsThoseItTurnsDown) {
+    Rendezvous::Config config = serving();
+    config.max_keys = 1;
+    Node server(node_config());
+    auto* rendezvous = server.add_subsystem(std::make_unique<Rendezvous>(config));
+    ASSERT_OK(server.start());
+    const uint16_t port = server.listen_port();
+
+    Node a(node_config()), b(node_config()), c(node_config());
+    a.add_subsystem(std::make_unique<Rendezvous>(meeting("room", port)));
+    ASSERT_OK(a.start());
+    ASSERT_TRUE(wait_for([&] { return rendezvous->registrations() == 1; }));
+    EXPECT_EQ(rendezvous->refused().registrations, 0u);
+
+    b.add_subsystem(std::make_unique<Rendezvous>(meeting("another room", port)));
+    ASSERT_OK(b.start());
+    EXPECT_TRUE(wait_for([&] { return rendezvous->refused().registrations >= 1; }));
+    EXPECT_EQ(rendezvous->registered_keys(), 1u);
+    EXPECT_EQ(rendezvous->registrations(), 1u);
+
+    c.add_subsystem(std::make_unique<Rendezvous>(meeting("room", port)));
+    ASSERT_OK(c.start());
+    EXPECT_TRUE(wait_for([&] { return rendezvous->registrations() == 2 && connected(a, c); }));
+    EXPECT_EQ(rendezvous->registered_keys(), 1u);
+    c.stop();
+    b.stop();
+    a.stop();
+    server.stop();
+}
+
 /// A node met at a hand-made server, told of a peer nowhere anyone answers
 /// (TEST-NET-1): who it asks to reach it, once the dials have had their time.
 struct Unreached {
@@ -1142,6 +1174,8 @@ TEST(Rendezvous, AServerKeepsSoManyWatches) {
     EXPECT_TRUE(wait_for([&] { return rendezvous->watches() == 3; })) << "dan alone of the second";
     std::this_thread::sleep_for(200ms);
     EXPECT_EQ(rendezvous->watches(), 3u);
+    EXPECT_GE(rendezvous->refused().watches, 2u) << "cat of the first, ann of the second";
+    EXPECT_EQ(rendezvous->refused().registrations, 0u);
 
     v.stop();
     w.stop();

@@ -175,6 +175,33 @@ TEST(NodeTest, MaxPeersRejectsInbound) {
     std::this_thread::sleep_for(700ms);
     EXPECT_EQ(server.peer_count(), 1u);
     EXPECT_EQ(b.peer_count(), 0u);
+    EXPECT_GE(server.refused_peers(), 1u);
+    EXPECT_EQ(a.refused_peers(), 0u);
+
+    a.stop();
+    b.stop();
+    server.stop();
+}
+
+// One peer's info is what the snapshot of all says of it; nothing for another.
+TEST(NodeTest, OnePeersInfoIsThatOfTheSnapshot) {
+    Node server(server_config());
+    Node a(client_config());
+    Node b(client_config());
+    ASSERT_OK(server.start());
+    ASSERT_OK(a.start());
+    ASSERT_OK(b.start());
+    a.connect("127.0.0.1", server.listen_port());
+    ASSERT_TRUE(wait_for([&] { return server.peer_count() == 1 && a.peer_count() == 1; }));
+
+    const auto info = a.peer_info(server.local_id());
+    ASSERT_TRUE(info.has_value());
+    const std::vector<PeerInfo> all = a.peers();
+    ASSERT_EQ(all.size(), 1u);
+    EXPECT_EQ(info->id, all.front().id);
+    EXPECT_EQ(info->transport, all.front().transport);
+    EXPECT_EQ(info->endpoint, all.front().endpoint);
+    EXPECT_FALSE(a.peer_info(b.local_id()).has_value());
 
     a.stop();
     b.stop();

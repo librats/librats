@@ -190,6 +190,7 @@ public:
     uint8_t             transports_    = 0;   ///< PeerTransports bitmask actually running
     std::atomic<bool>   running_{false};
     std::atomic<size_t> max_peers_{0};  ///< established-peer cap; 0 = unlimited
+    std::atomic<uint64_t> refused_peers_{0};  ///< inbound turned away at it
 
     HandlerList<const Peer&>                     peer_connected_;
     HandlerList<const PeerId&, CloseReason>      peer_disconnected_;
@@ -958,7 +959,9 @@ bool Node::Impl::admit_inbound() {
     // handshake cost. The exact per-peer cap (which can tell a reconnect of a
     // known peer from a brand-new one) is enforced in on_established below.
     const size_t cap = max_peers_.load(std::memory_order_relaxed);
-    return cap == 0 || peers_.size() < cap;
+    if (cap == 0 || peers_.size() < cap) return true;
+    refused_peers_.fetch_add(1, std::memory_order_relaxed);
+    return false;
 }
 
 void Node::Impl::on_established(Connection& conn) {
@@ -990,6 +993,7 @@ void Node::Impl::on_established(Connection& conn) {
         peers_.size() >= cap && !peers_.contains(conn.remote_id())) {
         DEGITX_LOG_DEBUG(kLogNode, "Rejecting inbound peer {}; peer limit ({}) reached",
                          conn.remote_id().short_hex(), cap);
+        refused_peers_.fetch_add(1, std::memory_order_relaxed);
         reactors_->by_index(conn.reactor_index()).close(conn.id(), CloseReason::PeerLimit);
         return;
     }
@@ -1489,6 +1493,7 @@ void Node::connect(const std::string& host, uint16_t port) { impl_->connect(host
 size_t                   Node::peer_count() const noexcept { return impl_->peers_.size(); }
 size_t                   Node::standbys() const { return impl_->standbys(); }
 std::vector<PeerInfo>    Node::peers() const { return impl_->peers_.snapshot(); }
+std::optional<PeerInfo>  Node::peer_info(const PeerId& id) const { return impl_->peers_.info(id); }
 std::optional<Peer>      Node::peer(const PeerId& id) { return impl_->peer(id); }
 std::vector<Address>     Node::observed_addresses() const { return impl_->observed_addresses(); }
 std::optional<PathStats> Node::path_stats(const PeerId& id) const { return impl_->peers_.path(id); }
@@ -1501,6 +1506,7 @@ std::vector<PeerId> Node::connected_peers() const {
 
 size_t Node::max_peers() const noexcept { return impl_->max_peers_.load(std::memory_order_relaxed); }
 void   Node::set_max_peers(size_t n) noexcept { impl_->max_peers_.store(n, std::memory_order_relaxed); }
+uint64_t Node::refused_peers() const noexcept { return impl_->refused_peers_.load(std::memory_order_relaxed); }
 bool   Node::peer_limit_reached() const noexcept {
     const size_t cap = max_peers();
     return cap != 0 && peer_count() >= cap;
