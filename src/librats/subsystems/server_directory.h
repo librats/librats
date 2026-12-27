@@ -99,6 +99,12 @@ public:
     std::vector<PeerId> servers_of(const Key& key, const PeerId& peer) const;
     /// Records kept, over every server.
     size_t size() const noexcept { return size_; }
+    /// Registrations told and not kept, their server's `most` being reached, so
+    /// far: each counted again as that server tells all it has anew.
+    uint64_t refused() const noexcept { return refused_; }
+    /// The peers told of under `least` keys or more. Looks at every record: for
+    /// a report now and then, not for each request.
+    std::vector<PeerId> peers(size_t least) const;
 
     // ── To tell ─────────────────────────────────────────────────────────────
 
@@ -146,6 +152,7 @@ private:
 
     const size_t                                         most_;
     size_t                                               size_ = 0;
+    uint64_t                                             refused_ = 0;
     std::map<Key, Peers>                                 heard_;
     std::unordered_map<PeerId, Server, PeerId::Hash>     servers_;
     std::unordered_map<PeerId, Following, PeerId::Hash>  following_;

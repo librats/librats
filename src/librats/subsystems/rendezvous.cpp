@@ -268,6 +268,19 @@ size_t Rendezvous::registrations() const {
     return n;
 }
 
+Rendezvous::Peers Rendezvous::registered_peers(size_t least) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto here = [&](const PeerId& peer) {
+        const auto keys = keys_of_.find(peer);
+        return keys != keys_of_.end() && keys->second.size() >= least;
+    };
+    Peers peers;
+    for (const auto& [peer, keys] : keys_of_) peers.here += here(peer);
+    peers.anywhere = peers.here;
+    for (const PeerId& peer : directory_.peers(least)) peers.anywhere += !here(peer);
+    return peers;
+}
+
 size_t Rendezvous::registered_keys() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return registered_.size();
@@ -275,7 +288,9 @@ size_t Rendezvous::registered_keys() const {
 
 Rendezvous::Refused Rendezvous::refused() const {
     std::lock_guard<std::mutex> lock(mutex_);
-    return refused_;
+    Refused refused = refused_;
+    refused.shared  = directory_.refused();
+    return refused;
 }
 
 size_t Rendezvous::watches() const {

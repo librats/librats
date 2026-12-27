@@ -40,7 +40,10 @@ std::vector<ServerDirectory::News> ServerDirectory::hear(const PeerId& server, b
                 continue;
             }
         }
-        if (from.records >= most_) continue;
+        if (from.records >= most_) {
+            ++refused_;
+            continue;
+        }
         heard_[entry.key][entry.peer].push_back({server, std::move(entry.endpoints), from.telling});
         ++from.records;
         ++size_;
@@ -135,6 +138,16 @@ size_t ServerDirectory::count(const Key& key, const std::function<bool(const Pee
     if (peers == heard_.end()) return 0;
     return static_cast<size_t>(std::count_if(peers->second.begin(), peers->second.end(),
                                              [&](const auto& peer) { return counts(peer.first); }));
+}
+
+std::vector<PeerId> ServerDirectory::peers(size_t least) const {
+    std::unordered_map<PeerId, size_t, PeerId::Hash> keys;
+    for (const auto& [key, peers] : heard_)
+        for (const auto& [peer, held] : peers) ++keys[peer];
+    std::vector<PeerId> out;
+    for (const auto& [peer, n] : keys)
+        if (n >= least) out.push_back(peer);
+    return out;
 }
 
 std::vector<PeerId> ServerDirectory::servers_of(const Key& key, const PeerId& peer) const {

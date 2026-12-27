@@ -107,8 +107,23 @@ TEST(ServerDirectory, OneServerIsHeardUpToItsMost) {
     directory.hear(kOne, true, true,
                    {{What::Registered, kRoom, kAnn, {at(1)}}, {What::Registered, kRoom, kBob, {at(2)}}});
     EXPECT_EQ(directory.size(), 1u);
+    EXPECT_EQ(directory.refused(), 1u);
     directory.hear(kTwo, true, true, {{What::Registered, kRoom, kBob, {at(2)}}});
     EXPECT_EQ(directory.size(), 2u) << "one server's share taken by another's";
+    EXPECT_EQ(directory.refused(), 1u);
+}
+
+// A key counts once for a peer, however many servers told of it.
+TEST(ServerDirectory, PeersAreFoundByHowManyKeysTheyAreUnder) {
+    ServerDirectory directory(100);
+    directory.hear(kOne, true, true,
+                   {{What::Registered, kRoom, kAnn, {at(1)}},
+                    {What::Registered, kOther, kAnn, {at(1)}},
+                    {What::Registered, kRoom, kBob, {at(2)}}});
+    directory.hear(kTwo, true, true, {{What::Registered, kRoom, kBob, {at(2)}}});
+    EXPECT_EQ(directory.peers(1).size(), 2u);
+    EXPECT_EQ(directory.peers(2), std::vector<PeerId>{kAnn});
+    EXPECT_TRUE(directory.peers(3).empty());
 }
 
 TEST(ServerDirectory, AFollowerIsToldAllThenEachChangeOnce) {

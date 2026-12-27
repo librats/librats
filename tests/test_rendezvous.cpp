@@ -1353,6 +1353,33 @@ TEST(RendezvousNetwork, AWatchedKeyCountsThePeersOfEveryServerOnce) {
     w.stop();
 }
 
+// The peers of a network are counted at any of its servers: one at two of them
+// once, and one under a single key apart from one under more.
+TEST(RendezvousNetwork, ItsPeersAreCountedOnceWhereverTheyAre) {
+    Network network(2);
+    ASSERT_TRUE(network.start());
+    Node both(node_config()), far(node_config()), room(node_config());
+    both.add_subsystem(std::make_unique<Rendezvous>(client_of(network.list(), {"ann", "ann's"})));
+    far.add_subsystem(std::make_unique<Rendezvous>(client_of({network.at(1)}, {"bob", "bob's"})));
+    room.add_subsystem(std::make_unique<Rendezvous>(client_of({network.at(1)}, {"room"})));
+    ASSERT_TRUE(both.start() && far.start() && room.start());
+    ASSERT_TRUE(wait_for([&] {
+        return network.servers[0]->registrations() == 2 && network.servers[0]->shared() == 5 &&
+               network.servers[1]->registrations() == 5 && network.servers[1]->shared() == 2;
+    }));
+    EXPECT_EQ(network.servers[0]->registered_peers(2).here, 1u);
+    EXPECT_EQ(network.servers[1]->registered_peers(2).here, 2u);
+    EXPECT_EQ(network.servers[1]->registered_peers().here, 3u);
+    for (const Rendezvous* server : network.servers) {
+        EXPECT_EQ(server->registered_peers(2).anywhere, 2u);
+        EXPECT_EQ(server->registered_peers().anywhere, 3u);
+        EXPECT_EQ(server->refused().shared, 0u);
+    }
+    room.stop();
+    far.stop();
+    both.stop();
+}
+
 // A client keeps the first two to connect, closes the rest, and takes another in
 // the place of one lost.
 TEST(RendezvousNetwork, AClientKeepsTheNearestAndReplacesOneLost) {

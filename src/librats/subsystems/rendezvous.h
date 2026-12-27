@@ -325,6 +325,14 @@ public:
     size_t shared() const;
     /// Registrations this node keeps as a server, over every key.
     size_t registrations() const;
+    /// Peers registered under `least` keys or more: with this node as a server,
+    /// and with any server of the network, one at several of them once. Looks at
+    /// every registration: for a report now and then.
+    struct Peers {
+        size_t here = 0;
+        size_t anywhere = 0;
+    };
+    Peers registered_peers(size_t least = 1) const;
     /// Keys registered here now, what Config::max_keys bounds.
     size_t registered_keys() const;
     /// What this node, as a server, did not keep for one of its bounds, so far.
@@ -332,6 +340,7 @@ public:
     struct Refused {
         uint64_t registrations = 0;  ///< of a key: nobody is told of the peer there
         uint64_t watches = 0;        ///< of a key: the peer is told nothing of it
+        uint64_t shared = 0;         ///< told by another server (Config::max_shared): not met here
     };
     Refused refused() const;
     /// Watches this node keeps as a server, over every key.
