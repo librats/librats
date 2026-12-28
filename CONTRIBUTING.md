@@ -406,6 +406,18 @@ This enables direct connections through restrictive NATs.
 Closes #123
 ```
 
+A release's notes on GitHub are made from the commits since the one before
+(`.github/scripts/release-notes.py`; run it to see what the next release would say).
+A commit that touches the library, its bindings or packages is told by its subject.
+Where the subject would not do for a user of the library, say it in trailers at the
+end of the message, one for each thing to tell (`breaking`, `new`, `fixed`,
+`changed`), or `none`:
+
+```
+Changelog: breaking: Building needs a C++20 compiler
+Changelog: none
+```
+
 ## Reporting Issues
 
 ### Bug Reports

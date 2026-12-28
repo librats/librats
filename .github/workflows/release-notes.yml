@@ -1,0 +1,46 @@
+name: Release notes
+
+# What a release says is new, from the commits since the one before
+# (scripts/release-notes.py). A release published with an empty description is
+# given them; one written by hand is left as it is. Every push leaves in the
+# run's summary what the next release would say, and a manual run writes a
+# release's notes anew.
+
+on:
+  push:
+    branches: [main, master]
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release whose description to replace (empty: only show what the next one would say)'
+        required: false
+
+permissions: {}
+
+jobs:
+  notes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # to edit the release
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The script as it is now, also for a tag from before it; every commit and tag.
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+
+      - name: Make the notes
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          python3 .github/scripts/release-notes.py "${TAG:-HEAD}" > notes.md
+          cat notes.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Write them into the release
+        if: (github.event_name == 'release' && !github.event.release.body) || inputs.tag
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
