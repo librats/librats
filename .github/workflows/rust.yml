@@ -56,4 +56,4 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           python3 prepare-package.py
-          cargo package --workspace
+          cargo package --workspace --allow-dirty   # the copies are not in git

@@ -4,8 +4,12 @@
 `cargo publish` packs only a crate's own directory, while librats-sys builds the
 C++ core from the repository around it. This puts a copy of the core's sources
 into librats-sys/native-src (build.rs uses it where there is no repository) and
-the license into both crates. The copies are ignored by git; run this right
-before `cargo package` or `cargo publish`, as they do not follow later changes.
+the license into both crates. Run this right before `cargo package` or
+`cargo publish`, as the copies do not follow later changes.
+
+git ignores the copies, and cargo counts packaged files that git does not track as
+uncommitted, so both commands need `--allow-dirty`. The check it turns off is made
+here instead, for the crates and for the sources copied.
 
     python3 prepare-package.py [--allow-dirty]
 """
@@ -51,7 +55,7 @@ def copy_tracked(source, paths, destination):
 def main():
     parser = argparse.ArgumentParser(description="Prepare the Rust crates for publishing.")
     parser.add_argument(
-        "--allow-dirty", action="store_true", help="copy sources with uncommitted changes"
+        "--allow-dirty", action="store_true", help="go on with uncommitted changes"
     )
     args = parser.parse_args()
 
@@ -60,10 +64,9 @@ def main():
         sys.exit(f"error: {DEGITX} is missing: run `git submodule update --init`")
 
     # Covers the submodule too: another commit checked out, or changes inside it.
-    # cargo's own check does not see the copies, which git ignores.
-    dirty = git("status", "--porcelain", "--", *CORE, DEGITX)
+    dirty = git("status", "--porcelain", "--", "rust", *CORE, DEGITX)
     if dirty and not args.allow_dirty:
-        sys.exit(f"error: uncommitted changes (--allow-dirty copies them anyway):\n{dirty}")
+        sys.exit(f"error: uncommitted changes (--allow-dirty goes on anyway):\n{dirty}")
 
     # The package has no git history for CMake to read the core's version from.
     tag = git("describe", "--tags", "--abbrev=0").strip()

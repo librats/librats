@@ -210,7 +210,10 @@ the version of the Rust API, not of the core. From a clean checkout with the
 submodule and the tags:
 
 ```sh
-python3 prepare-package.py            # copy the core's sources into librats-sys
-cargo publish --workspace --dry-run   # build both crates from their archives
-cargo publish --workspace
+python3 prepare-package.py                          # copy the core's sources into librats-sys
+cargo publish --workspace --allow-dirty --dry-run   # build both crates from their archives
+cargo publish --workspace --allow-dirty
 ```
+
+`--allow-dirty` is for the copies, which git does not track; `prepare-package.py`
+itself refuses to run with uncommitted changes.
