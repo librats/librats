@@ -1,8 +1,7 @@
 use std::sync::Arc;
 use librats::{Config, Node};
 
-// librats = { git = "https://github.com/librats/librats" }
-// The build script compiles the C++ core with CMake.
+// cargo add librats: the first build compiles the C++ core with CMake.
 let node = Arc::new(Node::new(&Config {
     protocol: Some("myapp/1.0".into()),
     listen_port: 8080,

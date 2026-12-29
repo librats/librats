@@ -20,4 +20,4 @@ all-features = true
 bittorrent = ["librats-sys/bittorrent"]
 
 [dependencies]
-librats-sys = { path = "../librats-sys", version = "0.1.0" }
+librats-sys = { path = "../librats-sys", version = "4.0.1" }

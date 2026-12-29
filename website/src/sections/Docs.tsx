@@ -9,6 +9,7 @@ const docs = [
   { href: dir('examples'), title: 'Examples', text: 'Small programs, one feature each, and a chat that uses all of them.' },
   { href: `${dir('nodejs')}#readme`, title: 'Node.js guide', text: 'From npm install to file transfer, with TypeScript definitions.' },
   { href: `${dir('python')}#readme`, title: 'Python guide', text: 'From pip install to a chat with no server.' },
+  { href: `${dir('rust')}#readme`, title: 'Rust guide', text: 'From cargo add to handlers, errors and backpressure.' },
   { href: `${dir('android')}#readme`, title: 'Android guide', text: 'Gradle setup and the Java API.' },
   { href: file('CONTRIBUTING.md'), title: 'Contributing', text: 'Development setup, code style and tests.' },
 ]
@@ -46,6 +47,7 @@ export function Footer() {
           <Ext href={`${REPO}/releases`}>Releases</Ext>
           <Ext href="https://www.npmjs.com/package/librats">npm</Ext>
           <Ext href="https://pypi.org/project/librats/">PyPI</Ext>
+          <Ext href="https://crates.io/crates/librats">crates.io</Ext>
           <Ext href="https://vcpkg.io/en/package/librats">vcpkg</Ext>
           <Ext href="https://conan.io/center/recipes/librats">Conan</Ext>
         </nav>

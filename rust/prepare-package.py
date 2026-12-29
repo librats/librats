@@ -74,6 +74,15 @@ def main():
     if not version:
         sys.exit(f"error: the latest tag, {tag}, is not a version X.Y.Z")
 
+    # The crates carry the version of the release whose core is inside.
+    crates = re.search(r'^version = "(.+)"', (RUST / "Cargo.toml").read_text(encoding="utf-8"), re.M)
+    if crates[1] != version[1]:
+        print(f"warning: the crates are {crates[1]}, the latest release is {version[1]}")
+    changed = git("diff", "--name-only", tag, "--", *CORE, DEGITX).splitlines()
+    if changed:
+        print(f"warning: {len(changed)} files of the core differ from release {tag}: "
+              "fine for a test, not for publishing")
+
     if NATIVE.exists():
         shutil.rmtree(NATIVE)
     count = copy_tracked(ROOT, CORE, NATIVE)

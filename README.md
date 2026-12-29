@@ -7,6 +7,7 @@
 [![Build Status](https://img.shields.io/badge/build-passing-brightgreen.svg)]()
 [![Release](https://img.shields.io/github/release/DEgITx/librats.svg)](https://github.com/DEgITx/librats/releases)
 [![npm](https://img.shields.io/npm/v/librats.svg)](https://www.npmjs.com/package/librats)
+[![crates.io](https://img.shields.io/crates/v/librats.svg)](https://crates.io/crates/librats)
 [![vcpkg](https://img.shields.io/vcpkg/v/librats)](https://vcpkg.io/en/package/librats)
 [![Conan Center](https://img.shields.io/conan/v/librats)](https://conan.io/center/recipes/librats)
 
@@ -98,7 +99,7 @@ Projects and companies building on librats:
 - **Node.js**: N-API native addon (`RatsNode`) with TypeScript definitions ([npm package](https://www.npmjs.com/package/librats))
 - **Java/Android**: JNI wrapper with a high-level Java API (`com.librats.RatsNode`)
 - **Python**: ctypes package with a Pythonic `RatsNode`
-- **Rust**: [`rust/`](rust), a safe `librats` crate over the C ABI; its build script compiles the core with CMake
+- **Rust**: a safe `librats` crate over the C ABI ([crates.io](https://crates.io/crates/librats), [docs.rs](https://docs.rs/librats), [guide](rust/README.md)); its build script compiles the core with CMake
 - **Swift (iOS, macOS)**: [`ios/`](ios), a Swift package (`Librats`) over the C ABI, with the core linked in as an `XCFramework`
 - **React Native**: [`react-native/`](react-native), a [Nitro Modules](https://nitro.margelo.com) module written once in C++ and shared by iOS and Android, with a TypeScript `RatsNode` on top
 
@@ -866,13 +867,13 @@ if (!node.start()) return 1;   // discovery uses a hash derived from your protoc
 | **Python** | ctypes Package | ✅ **Fully Supported** | `RatsNode` with context-manager lifecycle |
 | **React Native** | Nitro Modules (C++) | 🔶 **In Development** | One C++ implementation for both platforms ([`react-native/`](react-native)); everything the C ABI offers but BitTorrent and storage. The C++ is exercised on a desktop host; not yet run on a device |
 | **iOS / Swift** | Swift package over the C ABI | 🔶 **In Development** | `Librats` package ([`ios/`](ios)) covering the C ABI but BitTorrent, with tests that run on the Mac and on a simulator; not yet compiled in this form |
-| **Rust** | Crate over the C ABI | 🔶 **In Development** | `librats` crate ([`rust/`](rust)) covering every node call of the C ABI, BitTorrent behind a feature. Tested in CI on Windows, Linux and macOS. `cargo add librats` |
+| **Rust** | Crate over the C ABI | ✅ **Fully Supported** | Safe `librats` crate ([crates.io](https://crates.io/crates/librats)) covering every node call of the C ABI, BitTorrent behind a feature. Tested in CI on Windows, Linux and macOS |
 | **Go** | CGO Bindings | 📋 **Future** | CGO wrapper for Go applications |
 | **C#/.NET** | P/Invoke | 📋 **Future** | .NET bindings for Windows/Linux/macOS |
 
 **Legend:** ✅ Fully Supported · 🔶 In Development · 📋 Planned/Future/Research
 
-Need another language? Anything with a C FFI (Rust, Go, C#, Zig, …) binds [`rats.h`](src/librats/bindings/rats.h) the same way the shipped bindings do: one opaque pointer, no C++ across the boundary.
+Need another language? Anything with a C FFI (Go, C#, Zig, …) binds [`rats.h`](src/librats/bindings/rats.h) the same way the shipped bindings do: one opaque pointer, no C++ across the boundary.
 
 ### Prerequisites
 - **CMake 3.25+**

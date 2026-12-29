@@ -29,14 +29,14 @@ checksum = "3e44f110d1777dc6559a51e7d45083945ded4f1bf3305494350f693b6d20b9c8"
 
 [[package]]
 name = "librats"
-version = "0.1.0"
+version = "4.0.1"
 dependencies = [
  "librats-sys",
 ]
 
 [[package]]
 name = "librats-sys"
-version = "0.1.0"
+version = "4.0.1"
 dependencies = [
  "cc",
  "cmake",

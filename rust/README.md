@@ -204,10 +204,10 @@ Run the tests from this directory with `cargo test`.
 
 ## Publishing
 
-The version of both crates is in `Cargo.toml` here, in `[workspace.package]`, and
-again in `librats/Cargo.toml`, as the version of `librats-sys` it depends on. It is
-the version of the Rust API, not of the core. From a clean checkout with the
-submodule and the tags:
+The crates have the version of the librats release they carry. It is in `Cargo.toml`
+here, in `[workspace.package]`, and again in `librats/Cargo.toml`, as the version of
+`librats-sys` it depends on: raise both before tagging a release. Then, from a clean
+checkout of the tag, with the submodule:
 
 ```sh
 python3 prepare-package.py                          # copy the core's sources into librats-sys
@@ -216,4 +216,5 @@ cargo publish --workspace --allow-dirty
 ```
 
 `--allow-dirty` is for the copies, which git does not track; `prepare-package.py`
-itself refuses to run with uncommitted changes.
+itself refuses to run with uncommitted changes, and warns when the core or the
+version is not the latest release's.

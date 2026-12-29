@@ -11,6 +11,7 @@ export const asset = (name: string, ext: string) =>
 export const INSTALL = [
   { id: 'npm', command: 'npm install librats' },
   { id: 'pip', command: 'pip install librats' },
+  { id: 'cargo', command: 'cargo add librats' },
   { id: 'vcpkg', command: 'vcpkg install librats' },
   { id: 'conan', command: `conan install --requires=librats/4.0.0 --build=missing` },
 ] as const
@@ -131,7 +132,7 @@ export const LANGUAGES: { name: string; icon: string; path: string; how: string;
   { name: 'Node.js', icon: 'node', path: 'nodejs', how: 'Native addon with TypeScript definitions, on npm', support: 'full' },
   { name: 'Python', icon: 'python', path: 'python', how: 'Compiled wheels on PyPI, nothing to build', support: 'full' },
   { name: 'Java, Android', icon: 'java', path: 'android', how: 'Java API over JNI, as an AAR with every release', support: 'full' },
-  { name: 'Rust', icon: 'rust', path: 'rust', how: 'Safe crate tested on Windows, Linux and macOS, from the repository', support: 'dev' },
+  { name: 'Rust', icon: 'rust', path: 'rust', how: 'Safe crate on crates.io, covering the whole C API', support: 'full' },
   { name: 'React Native', icon: 'react', path: 'react-native', how: 'One Nitro module for iOS and Android, not yet run on a device', support: 'dev' },
   { name: 'Swift', icon: 'swift', path: 'ios', how: 'Swift package over an XCFramework of the core', support: 'dev' },
 ]
