@@ -24,6 +24,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive   # libdegitx, in external/libdegitx
+          fetch-depth: 0          # the tags: the package records the core's version
 
       - name: GCC 14 (Linux)
         if: runner.os == 'Linux'
@@ -48,3 +49,11 @@ jobs:
 
       - name: Test (release, BitTorrent)
         run: cargo test --release --features librats/bittorrent
+
+      # Builds the crates from their archives, away from the repository: a source
+      # file the package misses fails here and not for whoever installs it.
+      - name: Package
+        if: runner.os == 'Linux'
+        run: |
+          python3 prepare-package.py
+          cargo package --workspace

@@ -3,10 +3,17 @@ name = "librats"
 description = "Safe Rust API for librats: encrypted peer-to-peer networking"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 keywords = ["p2p", "networking", "dht", "nat-traversal", "noise"]
 categories = ["network-programming", "api-bindings"]
+readme = "../README.md"
+# LICENSE is a copy made by ../prepare-package.py, which git ignores.
+include = ["/src", "/examples", "/tests", "/LICENSE"]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [features]
 # Build the core with its BitTorrent client and expose Node::enable_bittorrent.

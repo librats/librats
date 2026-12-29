@@ -10,6 +10,9 @@
 //! lists them, in link order, in `lib/pkgconfig/rats.pc`; that list is what gets
 //! linked, so it is never repeated here.
 //!
+//! The published crate has no repository around it and carries a copy of the
+//! core's sources in `native-src` instead (`prepare-package.py` makes it).
+//!
 //! Environment:
 //! - `LIBRATS_DIR`: link an existing install prefix (`<dir>/lib`,
 //!   `<dir>/include`) instead of building from source.
@@ -27,6 +30,13 @@ fn main() {
     println!("cargo:rerun-if-env-changed=LIBRATS_DIR");
     println!("cargo:rerun-if-env-changed=LIBRATS_LINK");
     println!("cargo:rerun-if-env-changed=CXXSTDLIB");
+    println!("cargo:rerun-if-env-changed=DOCS_RS");
+
+    // docs.rs only documents the crate, which links nothing, and its builders
+    // need not have the compiler the core asks for.
+    if env::var_os("DOCS_RS").is_some() {
+        return;
+    }
 
     let include = match env::var_os("LIBRATS_DIR") {
         Some(prefix) => link_prebuilt(Path::new(&prefix)),
@@ -41,13 +51,19 @@ fn main() {
 
 fn build_from_source() -> PathBuf {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-    let root = manifest.join("..").join("..");
-    if !root.join("CMakeLists.txt").is_file() || !root.join("src/librats").is_dir() {
+    // The repository first: a copy left in it by an earlier publish is stale.
+    let repository = manifest.join("..").join("..");
+    let packaged = manifest.join("native-src");
+    let has_core =
+        |dir: &Path| dir.join("CMakeLists.txt").is_file() && dir.join("src/librats").is_dir();
+    let in_repository = has_core(&repository);
+    let root = if in_repository { repository } else { packaged };
+    if !has_core(&root) {
         panic!(
-            "librats-sys builds the C++ core from the librats repository it sits in, \
-             and found none at {}. Depend on it from a checkout (a path or git \
-             dependency), or set LIBRATS_DIR to an installed librats.",
-            root.display()
+            "librats-sys found no sources of the C++ core: neither a librats repository \
+             around {} nor a copy in its native-src (prepare-package.py makes it before \
+             publishing). LIBRATS_DIR can name an installed librats instead.",
+            manifest.display()
         );
     }
     if !root.join("external/libdegitx/CMakeLists.txt").is_file() {
@@ -101,6 +117,12 @@ fn build_from_source() -> PathBuf {
             "CMAKE_MSVC_RUNTIME_LIBRARY",
             if crt_static { "MultiThreaded" } else { "MultiThreadedDLL" },
         );
+    }
+
+    // In the repository CMake reads the version from git.
+    if !in_repository {
+        let version = fs::read_to_string(root.join("VERSION")).expect("native-src/VERSION");
+        cmake.define("RATS_VERSION_OVERRIDE", version.trim());
     }
 
     let prefix = cmake.build();

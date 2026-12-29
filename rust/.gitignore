@@ -1,1 +1,6 @@
 /target
+
+# Copies made by prepare-package.py for publishing
+/librats-sys/native-src/
+/librats-sys/LICENSE
+/librats/LICENSE

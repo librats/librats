@@ -164,7 +164,7 @@ pub struct rats_peer_info_t {
     pub transport: rats_transport_t,
     pub transports: u32,
     pub direction: rats_direction_t,
-    /// NUL-terminated "ip:port" or "[ip]:port"; empty until known.
+    /// NUL-terminated `ip:port` or `[ip]:port`; empty until known.
     pub address: [c_char; 64],
 }
 

@@ -32,8 +32,8 @@
 //! The order matters: create the node, enable subsystems and register
 //! handlers, then [`Node::start`]. See [`Node`] for threading and lifetime.
 //!
-//! The crate builds the C++ core from the repository it sits in, with CMake;
-//! see the README for what that needs.
+//! The first build compiles the C++ core with CMake; see the README for what
+//! that needs.
 
 mod config;
 mod error;

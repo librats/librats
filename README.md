@@ -866,7 +866,7 @@ if (!node.start()) return 1;   // discovery uses a hash derived from your protoc
 | **Python** | ctypes Package | ✅ **Fully Supported** | `RatsNode` with context-manager lifecycle |
 | **React Native** | Nitro Modules (C++) | 🔶 **In Development** | One C++ implementation for both platforms ([`react-native/`](react-native)); everything the C ABI offers but BitTorrent and storage. The C++ is exercised on a desktop host; not yet run on a device |
 | **iOS / Swift** | Swift package over the C ABI | 🔶 **In Development** | `Librats` package ([`ios/`](ios)) covering the C ABI but BitTorrent, with tests that run on the Mac and on a simulator; not yet compiled in this form |
-| **Rust** | Crate over the C ABI | 🔶 **In Development** | `librats` crate ([`rust/`](rust)) covering every node call of the C ABI, BitTorrent behind a feature. Tested in CI on Windows, Linux and macOS. Not on crates.io |
+| **Rust** | Crate over the C ABI | 🔶 **In Development** | `librats` crate ([`rust/`](rust)) covering every node call of the C ABI, BitTorrent behind a feature. Tested in CI on Windows, Linux and macOS. `cargo add librats` |
 | **Go** | CGO Bindings | 📋 **Future** | CGO wrapper for Go applications |
 | **C#/.NET** | P/Invoke | 📋 **Future** | .NET bindings for Windows/Linux/macOS |
 

@@ -3,10 +3,17 @@ name = "librats-sys"
 description = "Raw FFI bindings to the librats C ABI, and a build of the C++ core"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+readme = "../README.md"
+keywords = ["p2p", "networking", "ffi"]
+categories = ["external-ffi-bindings", "network-programming"]
 links = "rats"
 build = "build.rs"
+# native-src and LICENSE are copies made by ../prepare-package.py. git ignores
+# them, so without this list cargo would leave them out.
+include = ["/src", "/build.rs", "/layout.c", "/native-src", "/LICENSE"]
 
 [features]
 # Compile the core with RATS_BITTORRENT (the BitTorrent client). Without it

@@ -65,8 +65,23 @@ How far it has been checked:
 
 ## Using it
 
-The crates are not on crates.io: `librats-sys` builds the core from the
-repository around it. Depend on a checkout:
+```sh
+cargo add librats                         # or: --features bittorrent
+```
+
+It needs Rust 1.74 or newer.
+
+The first build compiles the C++ core with CMake. It needs CMake 3.25 or newer
+and a C++20 compiler: MSVC 19.44 (Visual Studio 2022 17.14) or newer, GCC 14+,
+Clang 19+ or Xcode 16+. The `cmake` crate reads `CC` / `CXX`, so on a Linux whose
+default `g++` is older (Ubuntu 24.04) build with `CC=gcc-14 CXX=g++-14`. On Windows, the build uses
+the Visual Studio that Rust's MSVC toolchain already needs. The core is built once per
+profile and cached in `target/`. It is optimised even in a debug build, and
+linked statically: librats, libdegitx's archives and the system libraries, in the
+order the install's `lib/pkgconfig/rats.pc` lists them.
+
+The published `librats-sys` carries the core's sources. To follow the repository
+instead, depend on it:
 
 ```toml
 [dependencies]
@@ -78,15 +93,6 @@ The core is built on libdegitx, the repository's `external/libdegitx` git
 submodule. Cargo fetches submodules of a git dependency by itself; a path
 dependency needs a checkout made with `git clone --recursive` (or
 `git submodule update --init`).
-
-The first build compiles the C++ core with CMake. It needs CMake 3.25 or newer
-and a C++20 compiler: MSVC 19.44 (Visual Studio 2022 17.14) or newer, GCC 14+,
-Clang 19+ or Xcode 16+. The `cmake` crate reads `CC` / `CXX`, so on a Linux whose
-default `g++` is older (Ubuntu 24.04) set `CXX=g++-14`. On Windows, the build uses
-the Visual Studio that Rust's MSVC toolchain already needs. The core is built once per
-profile and cached in `target/`. It is optimised even in a debug build, and
-linked statically: librats, libdegitx's archives and the system libraries, in the
-order the install's `lib/pkgconfig/rats.pc` lists them.
 
 **Order.** The configuration is fixed when the node is created. Next, call the
 `enable_…` methods and register the node-level handlers, then call `start()`.
@@ -184,6 +190,7 @@ with `-C target-feature=+crt-static`.
 |------|------------|
 | `librats-sys/src/lib.rs` | `extern "C"` declarations of `rats.h`, and the layout test |
 | `librats-sys/build.rs`, `layout.c` | build the core with the root `CMakeLists.txt`; the C side of the layout test |
+| `prepare-package.py` | copies the core's sources into `librats-sys` for publishing |
 | `librats/src/node.rs` | `Node`: lifecycle, peers, messaging, events |
 | `librats/src/subsystems.rs` | discovery, NAT traversal, pub/sub, JSON, files, ping, reconnection, BitTorrent |
 | `librats/src/handlers.rs` | how C callbacks reach closures, and how long the closures live |
@@ -194,3 +201,16 @@ with `-C target-feature=+crt-static`.
 | `librats/examples/chat.rs` | the terminal chat |
 
 Run the tests from this directory with `cargo test`.
+
+## Publishing
+
+The version of both crates is in `Cargo.toml` here, in `[workspace.package]`, and
+again in `librats/Cargo.toml`, as the version of `librats-sys` it depends on. It is
+the version of the Rust API, not of the core. From a clean checkout with the
+submodule and the tags:
+
+```sh
+python3 prepare-package.py            # copy the core's sources into librats-sys
+cargo publish --workspace --dry-run   # build both crates from their archives
+cargo publish --workspace
+```
