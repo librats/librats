@@ -234,6 +234,33 @@ TEST(DhtDiscoveryTest, RedialsPunchOnTheirOwnTimeInTheFirstStretch) {
     EXPECT_TRUE(redials.due(t0 + 35s).empty());
 }
 
+// Woken only once the first stretch is over (a process frozen in the background,
+// a slow lookup before the round), the last punch of it is still made: after
+// due() nothing is left due by then. Passed over, it stayed next_due(), and
+// discover() went round on the node's loop without ever waiting — nothing else
+// ran there, and the node's stop() never returned.
+TEST(DhtDiscoveryTest, RedialsLeaveNothingDueAfterALateWake) {
+    using Clock = DhtDiscovery::Redials::Clock;
+    DhtDiscovery::Redials redials(5s, 20s, 25s);
+    const Address a = make_address("203.0.113.1", 4000);
+    const Clock::time_point t0{};
+
+    redials.found(a, t0);
+    EXPECT_EQ(redials.next_due(), t0 + 5s);
+    const auto woken = t0 + 3min;
+    EXPECT_EQ(redials.due(woken), std::vector<Address>{a});
+    EXPECT_FALSE(redials.next_due().has_value());
+    EXPECT_TRUE(redials.due(woken + 5s).empty());
+
+    // By a hair, as any timer is late.
+    redials.connected(a);
+    redials.found(a, t0);
+    for (auto at = t0 + 5s; at <= t0 + 15s; at += 5s) redials.due(at);
+    EXPECT_EQ(redials.next_due(), t0 + 20s);
+    redials.due(t0 + 20s + 1ms);
+    EXPECT_FALSE(redials.next_due().has_value());
+}
+
 // A peer found while it was away — the DHT keeps its announce half an hour —
 // and back later at the same address is still punched, once a round for as
 // long as it is found: its own punches, every few seconds, then land while

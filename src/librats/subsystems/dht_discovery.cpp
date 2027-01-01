@@ -64,10 +64,20 @@ DhtDiscovery::Redials::Dial DhtDiscovery::Redials::found(const Address& address,
     return Dial::Again;
 }
 
+std::optional<DhtDiscovery::Redials::Clock::time_point> DhtDiscovery::Redials::next_punch(
+    const Dialed& dialed) const {
+    const Clock::time_point at = dialed.last + every_;
+    if (at - dialed.first > for_) return std::nullopt;  // past its first stretch
+    return at;
+}
+
 std::vector<Address> DhtDiscovery::Redials::due(Clock::time_point now) {
     std::vector<Address> out;
     for (auto& [address, dialed] : found_) {
-        if (now - dialed.first > for_ || now - dialed.last < every_) continue;
+        // By when the punch was to be, not by `now`: one passed over for coming
+        // late would stay next_due() for ever, and discover() never sleep.
+        const auto at = next_punch(dialed);
+        if (!at || now < *at) continue;
         dialed.last = now;
         out.push_back(address);
     }
@@ -77,9 +87,8 @@ std::vector<Address> DhtDiscovery::Redials::due(Clock::time_point now) {
 std::optional<DhtDiscovery::Redials::Clock::time_point> DhtDiscovery::Redials::next_due() const {
     std::optional<Clock::time_point> next;
     for (const auto& [address, dialed] : found_) {
-        const Clock::time_point at = dialed.last + every_;
-        if (at - dialed.first > for_) continue;  // past its first stretch
-        if (!next || at < *next) next = at;
+        const auto at = next_punch(dialed);
+        if (at && (!next || *at < *next)) next = at;
     }
     return next;
 }

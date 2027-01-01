@@ -153,7 +153,9 @@ public:
         Dial found(const Address& address, Clock::time_point now);
         /// The addresses whose punch is due at `now` in their first stretch
         /// (`dial_for` after first found), found again or not — each marked
-        /// punched.
+        /// punched. One whose time came within the stretch is due however late
+        /// it is asked for (a process frozen meanwhile), so that next_due() is
+        /// past `now` after this.
         std::vector<Address> due(Clock::time_point now);
         /// When the next of those is due; none: none is in its first stretch.
         std::optional<Clock::time_point> next_due() const;
@@ -171,6 +173,9 @@ public:
             Clock::time_point last;
             Clock::time_point seen;
         };
+        /// When `dialed` is punched next in its first stretch; none: past it.
+        std::optional<Clock::time_point> next_punch(const Dialed& dialed) const;
+
         std::chrono::milliseconds every_;
         std::chrono::milliseconds for_;
         std::chrono::milliseconds slow_;
