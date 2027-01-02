@@ -470,7 +470,8 @@ private:
     /// `end`, and move `p` past it.
     bool     put_parity(uint8_t*& p, uint8_t* end, const udp::LiveSender::Piece& piece,
                         Clock::time_point now);
-    /// Settle how the live message `piece` begins is protected (udp_live.h).
+    /// Settle how the live message `piece` begins is protected (udp_live.h), and
+    /// when the copy of a small one goes, apart from it.
     void     protect_live(const udp::LiveSender::Piece& piece, Clock::time_point now);
     /// Repair symbols per block for a live message of `layout` due at `deadline`:
     /// enough that a block is lost with the path's loss rate seldom — rarely, if

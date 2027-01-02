@@ -95,7 +95,8 @@ const LiveSender::Message* LiveSender::find(uint64_t id) const noexcept {
 void LiveSender::resolve(Message& m, bool given_up) {
     unsent_ -= m.data.size() - m.sent;
     lost_   -= m.lost_bytes;
-    if (m.coding) parity_ -= uint64_t{m.coding->repairs() - m.coding->next} * m.coding->layout.symbol;
+    if (m.coding && !m.coding->held_back)
+        parity_ -= uint64_t{m.coding->repairs() - m.coding->next} * m.coding->layout.symbol;
     if (given_up) {
         ++expired_;
         if (m.sent == 0) ++unstarted_;
@@ -143,6 +144,11 @@ void LiveSender::settle() noexcept {
 }
 
 void LiveSender::expire(Clock::time_point now, Clock::duration one_way, cc::PacingRate rate) {
+    while (!held_back_.empty() && held_back_.front().deadline <= now) {
+        const uint64_t id = held_back_.front().id;
+        held_back_.pop_front();
+        if (Message* m = find(id)) queue_parity(id, *m);   // else settled without them
+    }
     for (;;) {
         settle();
         // Repairs first: dropping them can leave their message owing what they
@@ -214,6 +220,7 @@ std::optional<LiveSender::Clock::time_point> LiveSender::next_expiry(Clock::dura
     std::optional<Clock::time_point> due;
     if (const size_t rank = first_due(); rank < kRanks) due = orders_[rank].front().deadline - one_way;
     if (!repairs_.empty()) due = (std::min)(due.value_or((Clock::time_point::max)()), repairs_.front().deadline - one_way);
+    if (!held_back_.empty()) due = (std::min)(due.value_or((Clock::time_point::max)()), held_back_.front().deadline);
     return due;
 }
 
@@ -251,7 +258,8 @@ bool LiveSender::peek(Piece& out) noexcept {
     return true;
 }
 
-void LiveSender::protect(uint64_t id, const fec::Layout& layout, uint32_t rows) {
+void LiveSender::protect(uint64_t id, const fec::Layout& layout, uint32_t rows,
+                         std::optional<Clock::time_point> from) {
     Message* m = find(id);
     if (!m || m->decided) return;
     m->decided = true;
@@ -264,9 +272,19 @@ void LiveSender::protect(uint64_t id, const fec::Layout& layout, uint32_t rows) 
     c->state.assign(layout.count + c->repairs(), kOpen);
     c->acked.assign(layout.blocks, 0);
     c->lost.assign(layout.blocks, 0);
-    parity_ += c->parity.size();
     m->coding = std::move(c);
-    insert(repairs_, Entry{m->deadline, id});
+    if (from) {
+        m->coding->held_back = true;
+        insert(held_back_, Entry{*from, id});
+    } else {
+        queue_parity(id, *m);
+    }
+}
+
+void LiveSender::queue_parity(uint64_t id, Message& m) {
+    m.coding->held_back = false;
+    parity_ += m.coding->parity.size();
+    insert(repairs_, Entry{m.deadline, id});
 }
 
 void LiveSender::take(const Piece& piece, size_t len) {
@@ -435,6 +453,7 @@ void LiveSender::clear() {
     messages_ = degitx::RingBuffer<Message>();
     for (degitx::RingBuffer<Entry>& order : orders_) order = degitx::RingBuffer<Entry>();
     repairs_  = degitx::RingBuffer<Entry>();
+    held_back_ = degitx::RingBuffer<Entry>();
     unsent_   = parity_ = lost_ = 0;
     held_     = 0;
     outcomes_.clear();
@@ -474,6 +493,7 @@ void LiveSender::release_memory() noexcept {
         if (order.empty()) order.shrink_to_fit();
     shed_scratch_ = std::vector<Message*>();
     if (repairs_.empty()) repairs_.shrink_to_fit();
+    if (held_back_.empty()) held_back_.shrink_to_fit();
 }
 
 // ── LiveReceiver ────────────────────────────────────────────────────────────

@@ -365,6 +365,54 @@ TEST(LiveSenderTest, RepairSymbolsGoAfterEveryMessagesData) {
     EXPECT_EQ(s.unsent(), 0u);
 }
 
+// The repair of a one-symbol message is a copy of it, which must not share its
+// packet: held back, it is nothing to send until its time comes.
+TEST(LiveSenderTest, ACopyHeldBackIsNotSentBeforeItsTime) {
+    const auto start = [](LiveSender& s) {
+        s.push(FrameHeader{}, ByteView(std::string(96, 'v')), kT0 + 100ms);
+        LiveSender::Piece p;
+        ASSERT_TRUE(s.peek(p));
+        s.protect(p.id, udp::fec::Layout::fit(p.size, 1000), 1, kT0 + 10ms);
+        ASSERT_TRUE(s.peek(p));
+        EXPECT_FALSE(p.parity);
+        s.take(p, p.len);
+        EXPECT_FALSE(s.peek(p));
+        EXPECT_FALSE(s.has_pending());
+        EXPECT_EQ(s.parity_unsent(), 0u);
+    };
+    LiveSender s;
+    start(s);
+    ASSERT_TRUE(s.next_expiry(30ms));
+    EXPECT_EQ(*s.next_expiry(30ms), kT0 + 10ms) << "nobody would wake to send it";
+    s.expire(kT0 + 9ms, 30ms);
+    EXPECT_FALSE(s.has_pending());
+    s.expire(kT0 + 10ms, 30ms);
+    EXPECT_EQ(s.parity_unsent(), 100u);
+    LiveSender::Piece p;
+    ASSERT_TRUE(s.peek(p));
+    EXPECT_TRUE(p.parity);
+    s.take(p, p.len);
+    EXPECT_FALSE(s.has_pending());
+    s.on_lost(0, 0, 100);
+    s.on_parity_acked(0, 0);
+    EXPECT_TRUE(s.empty()) << "the copy is the message";
+
+    // Acknowledged before its time, it never goes; nor once it is too late.
+    LiveSender acked;
+    start(acked);
+    acked.on_acked(0, 0, 100);
+    EXPECT_TRUE(acked.empty());
+    acked.expire(kT0 + 10ms, 30ms);
+    EXPECT_FALSE(acked.has_pending());
+    EXPECT_EQ(acked.parity_unsent(), 0u);
+    EXPECT_FALSE(acked.next_expiry(30ms));
+    LiveSender late;
+    start(late);
+    late.expire(kT0 + 70ms, 30ms);
+    EXPECT_FALSE(late.has_pending());
+    EXPECT_EQ(late.parity_sent(), 0u);
+}
+
 // To the sender a message is delivered once the receiver can put it together:
 // as many of a block's symbols acknowledged as it has source symbols.
 TEST(LiveSenderTest, AMessageIsDeliveredOnceEnoughOfItsSymbolsAreAcknowledged) {
@@ -1144,6 +1192,71 @@ TEST(UdpLiveTest, OnALongLossyPathRepairSymbolsDeliverWhatARepairCannot) {
     EXPECT_LT(with.repair_bytes, with.sent * 15000 / 4) << "far more repairs than the loss needs";
     EXPECT_NEAR(double(with.expired), double(with.sent - with.arrived), 2)
         << "the sender's count of what was given up is wrong";
+}
+
+namespace {
+
+/// A voice: 80 bytes every 20 ms over a 200 ms round trip, where nothing lost can
+/// be sent again in time. The share of its messages that `lost` (told when a
+/// datagram leaves) cost for good, counted once the path's loss is known.
+struct Voice {
+    double missing = 0;      ///< of the messages sent
+    size_t with_own = 0;     ///< datagrams that carried a message and its copy
+    uint64_t copies = 0;     ///< bytes
+};
+
+Voice run_voice(const std::function<bool(Clock::time_point)>& lost) {
+    Pair p(false, 100ms);
+    EXPECT_TRUE(p.connect());
+    p.run(300ms);
+    Voice out;
+    p.net.hook = [&](Bytes& d, const Address& from, const Address&) {
+        if (from != p.a.addr()) return false;
+        std::vector<uint64_t> ids;
+        for (const auto& f : frames_of(d)) {
+            if (f.type == udp::kLive) ids.push_back(f.live.id);
+            if (f.type == udp::kLiveRepair && std::count(ids.begin(), ids.end(), f.repair.id)) ++out.with_own;
+        }
+        return lost(p.now);
+    };
+    constexpr int kWarmUp = 2500, kFrames = 2000;
+    uint64_t before = 0;
+    for (int i = 0; i < kWarmUp + kFrames; ++i) {
+        if (i == kWarmUp) before = p.a.conn->path_stats().live_repair_bytes;
+        send_live(p, std::to_string(i) + "|" + std::string(74, 'v'), 200ms);
+        p.run(20ms);
+    }
+    p.run(1s);
+    size_t arrived = 0;
+    for (const Message& m : p.b.messages) arrived += std::stoi(m.payload) >= kWarmUp;
+    out.missing = 1 - double(arrived) / kFrames;
+    out.copies  = p.a.conn->path_stats().live_repair_bytes - before;
+    return out;
+}
+
+} // namespace
+
+// A small message and its copy fit one packet, and were lost together: a voice
+// lost what the path did, however many copies it paid for.
+TEST(UdpLiveTest, ASmallMessagesCopyIsNotLostWithIt) {
+    uint32_t rng = 7;
+    const Voice voice = run_voice([&](Clock::time_point) {
+        rng = rng * 1664525 + 1013904223;
+        return (rng >> 16) % 100 < 5;
+    });
+    EXPECT_GT(voice.copies, 0u);
+    EXPECT_EQ(voice.with_own, 0u);
+    EXPECT_LT(voice.missing, 0.01) << "of the 5% the path loses";
+}
+
+// Nor in the same outage, a radio's few milliseconds.
+TEST(UdpLiveTest, AShortOutageDoesNotTakeAMessageAndItsCopy) {
+    // 5 ms of every 103: each lands on another part of the 20 ms between messages.
+    const Voice voice = run_voice([](Clock::time_point now) {
+        return now.time_since_epoch() % Clock::duration(103ms) < Clock::duration(5ms);
+    });
+    EXPECT_GT(voice.copies, 0u);
+    EXPECT_LT(voice.missing, 0.005);
 }
 
 // A protected message goes out as fast as an unprotected one — its repairs are

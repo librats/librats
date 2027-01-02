@@ -39,7 +39,11 @@
  * it (udp_fec.h), so the receiver can rebuild what was lost without asking. How
  * many is the connection's call, made as the message starts (protect()). They go
  * after the data of every message waiting — what is being repaired never holds up
- * what is new — and are not sent once they could only land too late. A loss is
+ * what is new — and are not sent once they could only land too late. The repair of
+ * a message of a single symbol is a copy of it, small enough to fit the packet
+ * the message goes in and be lost with it: it is held back until a moment the
+ * connection names, and goes then, in a packet of its own or behind other
+ * messages' data. Till then it is nothing waiting to be sent. A loss is
  * still sent again while there is time, since a repair can be lost as well; once
  * there is not, the message is not given up while every block has lost no more
  * symbols (repairs included) than it has repairs — the receiver can still put it
@@ -123,10 +127,11 @@ public:
     /// every repair symbol still to send of such a message. And, if the
     /// connection paces at `rate`, every message not started yet that would leave
     /// too late for that behind the bytes queued ahead of it, unless it is the last
-    /// one waiting (see the file comment).
+    /// one waiting (see the file comment). Repair symbols held back until `now` are
+    /// waiting to be sent from here on.
     void expire(Clock::time_point now, Clock::duration one_way, cc::PacingRate rate = {});
-    /// When expire() will next drop something, given the same `one_way`; nullopt
-    /// when nothing is waiting to be sent.
+    /// When expire() will next drop something, given the same `one_way`, or find a
+    /// repair symbol held back until then; nullopt when neither is to come.
     std::optional<Clock::time_point> next_expiry(Clock::duration one_way) const noexcept;
 
     /// What would go next: from the message of the lowest rank whose deadline is
@@ -154,8 +159,10 @@ public:
     };
     bool peek(Piece& out) noexcept;
     /// Settle how message `id`, about to start, is protected: `rows` repair symbols
-    /// per block of `layout` (whose size is the message's), or none for rows 0.
-    void protect(uint64_t id, const fec::Layout& layout, uint32_t rows);
+    /// per block of `layout` (whose size is the message's), or none for rows 0 —
+    /// held back until `from`, if given (see the file comment).
+    void protect(uint64_t id, const fec::Layout& layout, uint32_t rows,
+                 std::optional<Clock::time_point> from = std::nullopt);
     /// Commit the first `len` bytes of a piece peek() returned (of a repair
     /// symbol, all of it).
     void take(const Piece& piece, size_t len);
@@ -221,6 +228,7 @@ private:
         uint32_t    rows = 0;           ///< repair symbols per block
         Bytes       parity;             ///< repair `index` at index * symbol
         uint32_t    next = 0;           ///< repairs below were sent, or never will be
+        bool        held_back = false;  ///< in held_back_: not to be sent yet
         /// Per source symbol, then per repair symbol.
         std::vector<uint8_t>  state;
         std::vector<uint16_t> acked;    ///< per block: symbols of either kind acknowledged
@@ -279,6 +287,8 @@ private:
     void           drop_parity(uint64_t id, Message& m);
     /// Stop holding `m`: delivered, or given up on — which its outcome says.
     void           resolve(Message& m, bool given_up);
+    /// Queue the repair symbols of `m`, its message `id`, to be sent.
+    void           queue_parity(uint64_t id, Message& m);
     /// Pop resolved messages off the front, and stale entries off the orders.
     void           settle() noexcept;
     /// The overload half of expire().
@@ -293,6 +303,9 @@ private:
     /// Messages with repair symbols still to send, by deadline: what goes once
     /// nothing in orders_ does, whatever its rank. Stale entries as in orders_.
     degitx::RingBuffer<Entry> repairs_;
+    /// Messages whose repair symbols are held back, by when they may go: an
+    /// entry's `deadline` is that here. Stale entries as in orders_.
+    degitx::RingBuffer<Entry> held_back_;
     uint64_t            unsent_  = 0;
     uint64_t            parity_  = 0;   ///< bytes of repair symbols still to send
     uint64_t            lost_    = 0;

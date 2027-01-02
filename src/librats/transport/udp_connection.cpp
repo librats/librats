@@ -43,6 +43,13 @@ constexpr double kLiveLossTargetWithArq = 0.1;
 /// overloaded a link the video nearly filled; a frame of a few Mbit/s is a dozen
 /// symbols and more.
 constexpr uint32_t kQueuedRepairShare = 6;
+/// How long after a live message of a single symbol its repair, a copy of it,
+/// goes: in the packet of the message itself — where both fit, sound's being a
+/// hundred bytes — it would be lost with it, and right behind it in the same few
+/// milliseconds' outage of a radio. Half a 20 ms frame of sound: before the next
+/// frame, which a voice's Opus puts a copy of this one in, so that the two are
+/// lost apart; and in time for a jitter buffer that waits for a frame.
+constexpr Clock::duration kCopyAfter = std::chrono::milliseconds(10);
 
 template <typename A, typename B>
 Clock::duration clamp_duration(Clock::duration v, A lo, B hi) {
@@ -1377,7 +1384,11 @@ bool UdpConnection::put_parity(uint8_t*& p, uint8_t* end, const LiveSender::Piec
 void UdpConnection::protect_live(const LiveSender::Piece& piece, Clock::time_point now) {
     const size_t symbol = kMaxDatagram - kShortHeaderSize - kMaxPnLength - session_->overhead() - kLiveFrameRoom;
     const fec::Layout layout = fec::Layout::fit(piece.size, static_cast<uint32_t>(symbol));
-    live_send_.protect(piece.id, layout, live_repairs(layout, piece.deadline, now));
+    std::optional<Clock::time_point> from;
+    // No later than halfway to where it could only land too late.
+    if (layout.count == 1)
+        from = now + (std::min)(kCopyAfter, (std::max)((piece.deadline - one_way() - now) / 2, Clock::duration::zero()));
+    live_send_.protect(piece.id, layout, live_repairs(layout, piece.deadline, now), from);
 }
 
 uint32_t UdpConnection::live_repairs(const fec::Layout& layout, Clock::time_point deadline,
